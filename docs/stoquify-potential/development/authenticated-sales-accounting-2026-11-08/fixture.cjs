@@ -2,7 +2,8 @@
 const { randomBytes, createHash } = require('node:crypto');
 const path = require('node:path');
 
-async function seedFixture({ root, db, id }) {
+async function seedFixture({ root, db, id, databaseUrl }) {
+  await require('../../../../scripts/reviewed-stock-fixture-guards.cjs').verifySalesFixture(db, id, databaseUrl);
   const argon2 = require(path.join(root, 'node_modules/argon2'));
   const organizationId = `auth-sales-${id}`;
   const common = ['dashboard.read', 'customers.read', 'sales.read', 'finance.receivables.read'];

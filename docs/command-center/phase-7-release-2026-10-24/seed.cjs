@@ -3,7 +3,7 @@ const {PrismaClient}=require('@prisma/client');
 const {state,redact}=require('./environment.cjs');
 async function main(){
  const s=state();if(s.migrationExitCode!==0)throw Error('Fresh catalog replay must succeed before seeding');
- const db=new PrismaClient({datasources:{db:{url:s.url}}});
+ const db=new PrismaClient({datasources:{db:{url:require('../../../scripts/reviewed-stock-fixture-guards.cjs').commandCenterTarget(s,7)}}});
  try{
   const identity=await db.$queryRaw`SELECT current_database() AS name,current_setting('data_directory') AS directory`;
   if(identity[0].name!==s.database||path.resolve(identity[0].directory).toLowerCase()!==s.cluster.toLowerCase())throw Error('Wrong disposable target');

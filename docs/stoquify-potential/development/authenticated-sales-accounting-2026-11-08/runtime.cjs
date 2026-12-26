@@ -81,7 +81,7 @@ async function prepare() {
     run('schema-apply', path.join(bin, 'psql.exe'), ['-X', '-h', record.host, '-p', String(record.port), '-U', record.user, '-d', record.database, '-v', 'ON_ERROR_STOP=1', '-f', path.join(record.clusterDirectory, 'schema.sql')]);
     const { PrismaClient } = require(schema.client), db = new PrismaClient({ datasources: { db: { url: url(record) } } });
     try {
-      const fixture = await require('./fixture.cjs').seedFixture({ root, db, id });
+      const fixture = await require('./fixture.cjs').seedFixture({ root, db, id, databaseUrl: url(record) });
       privateWrite(path.join(record.directory, 'credentials.private.json'), { origin, database: record.database, users: fixture.users });
       const publicFixture = { ...fixture, users: Object.fromEntries(Object.entries(fixture.users).map(([role, user]) => [role, { userId: user.userId, email: user.email, permissions: user.permissions }])) };
       write('FIXTURE.json', publicFixture);
