@@ -26,14 +26,32 @@ function writeReadyFixture(root) {
     'sourceCode: "LEDGER_JOURNAL_REVERSED"',
     "new Set([input.originalPeriodId, input.reversalPeriodId])",
     "originalPeriodId reversalPeriodId",
+    "export async function recordOrderedReversedJournalCloseInvalidationsInTx(",
+    "new Set(input.affectedPeriodIds)].sort()",
+    "[input.originalPeriodId, input.reversalPeriodId].every(id => periodIds.includes(id))",
+    "throw new ConflictError(",
+    "return recordCloseCertificationInvalidationsForSourceInTx(tx, organizationId, {",
+    "sourceCode: \"LEDGER_JOURNAL_REVERSED\"",
+    "sourceId: input.originalJournalEntryId,",
+    "periodIds,",
+    "newEvidenceHash: input.reversalJournalEntryId",
+    "correlationId: input.correlationId",
   ].join("\n"))
   write(root, "services/accounting/posting.service.ts", [
     "await linkAccountingSource(",
     "await postingAudit(tx,",
     "await recordPostedJournalCloseInvalidationInTx(",
+    "export async function reverseJournalEntry(",
+    "const affectedPeriodIds = await lockJournalReversalClosePeriodsInTx(tx, organizationId, {",
     "originalPeriodId: original.periodId",
     "reversalPeriodId: period.id",
-    "await recordReversedJournalCloseInvalidationsInTx(",
+    "const reversal = await tx.journalEntry.create(",
+    "await recordOrderedReversedJournalCloseInvalidationsInTx(tx, organizationId, {",
+    "originalJournalEntryId: original.id",
+    "reversalJournalEntryId: reversal.id",
+    "originalPeriodId: original.periodId",
+    "reversalPeriodId: period.id",
+    "affectedPeriodIds,",
     "correlationId: postedBatch.id",
   ].join("\n"))
   for (const [file, audit] of [
@@ -95,5 +113,26 @@ describe("ledger close truth gate", () => {
     const report = buildLedgerCloseTruthReadiness(root, { mode: "fail" })
 
     expect(report.blockers).toContain("same_period_reversal_deduplication")
+  })
+})
+
+describe("ordered manual reversal evidence", () => {
+  it.each([
+    ["posting", "await lockJournalReversalClosePeriodsInTx("],
+    ["posting", "await recordOrderedReversedJournalCloseInvalidationsInTx("],
+    ["posting", "affectedPeriodIds,"],
+    ["journal-close-invalidation", "new Set(input.affectedPeriodIds)"],
+    ["journal-close-invalidation", "periodIds.includes(id)"],
+    ["journal-close-invalidation", "return recordCloseCertificationInvalidationsForSourceInTx("],
+  ])("rejects %s without %s", (name, marker) => {
+    const root = makeTempRepo()
+    try {
+      writeReadyFixture(root)
+      const file = "services/accounting/" + name + ".service.ts"
+      write(root, file, fs.readFileSync(path.join(root, file), "utf8").replace(marker, ""))
+      expect(buildLedgerCloseTruthReadiness(root).blockers).toContain("manual_reversal_invalidation")
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
   })
 })
