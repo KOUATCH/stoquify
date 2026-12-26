@@ -84,7 +84,7 @@ export async function seedDeliveryScenario(org: string, actors: Record<string, A
   if (existsSync(proofPath)) requireFact(readFileSync(proofPath, 'utf8') === proofBytes, 'retained fictional document differs from fixture');
   else writeFileSync(proofPath, proofBytes);
   const proofSha256 = sha(readFileSync(proofPath));
-  const base = { organizationId: org, actorId: actor?.actorId };
+  const base = { organizationId: org, actorId: actor?.actorId, sessionId: actor?.sessionId, sessionToken: actor?.sessionToken };
   const createInput = createDeliveryOrderSchema.parse({
     commandId: `${marker}:create`, customerId, locationId,
     dueDate: new Date('2026-11-11T20:00:00Z'),
@@ -130,7 +130,8 @@ export async function seedDeliveryScenario(org: string, actors: Record<string, A
     const reservation = order.deliveryReservations[0];
     requireFact(reservation.lines.length === lines.length && reservation.lines.every(line => line.consumedQuantity.eq(line.quantity)), 'reservation consumption is incomplete');
     requireFact(order.deliveryGoodsIssues.length === 1 && order.deliveryGoodsIssues[0].kind === 'ISSUE', 'exactly one goods issue required');
-    const issue = order.deliveryGoodsIssues[0], billing = order.deliveryBillingOutcome;
+    requireFact(order.deliveryBillingOutcomes.length === 1 && order.deliveryBillingOutcomes[0].invoiceSourceKey === null, 'expected one whole-order invoice');
+    const issue = order.deliveryGoodsIssues[0], billing = order.deliveryBillingOutcomes[0];
     requireFact(issue.lines.length === lines.length && issue.journalEntryId && issue.ledgerPostingBatchId, 'goods issue lacks stock or accounting evidence');
     requireFact(billing && billing.status === 'POSTED' && billing.lines.length === lines.length
       && billing.journalEntryId && billing.ledgerPostingBatchId && billing.customerLedgerEntryId
@@ -177,7 +178,8 @@ export async function seedDeliveryScenario(org: string, actors: Record<string, A
     ];
     requireFact(replays.every(result => result.replayed && result.order.id === order.id
       && result.order.version === 3 && result.order.deliveryGoodsIssues.length === 1
-      && result.order.deliveryReservations.length === 1 && result.order.deliveryBillingOutcome?.id === billing.id), 'exact replay changed delivery identity or lifecycle');
+      && result.order.deliveryReservations.length === 1 && result.order.deliveryBillingOutcomes.length === 1
+      && result.order.deliveryBillingOutcomes[0].id === billing.id), 'exact replay changed delivery identity or lifecycle');
     const [movementCount, journalCount, receivableCount, ledgerCount] = await Promise.all([
       db.inventoryTransaction.count({ where: { organizationId: org, referenceType: 'SALES_ORDER', referenceId: { in: order.lines.map(line => line.id) } } }),
       db.journalEntry.count({ where: { organizationId: org, OR: [{ sourceType: 'DELIVERY_GOODS_ISSUE', sourceId: issue.id }, { sourceType: 'DELIVERY_INVOICE', sourceId: billing.id }] } }),

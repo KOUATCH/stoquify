@@ -1,4 +1,6 @@
 import "server-only"
+import { treasuryQueueKeysInTx } from "./payment-bank-route-binding"
+import { historicalPaymentExceptionsInTx } from "./historical-payment-exceptions"
 import { Prisma } from "@prisma/client"
 import { db } from "@/prisma/db"
 import { hasRbacPermission } from "@/lib/security/rbac-permissions"
@@ -8,10 +10,10 @@ import { paymentRequestScopeSchema, type PaymentRequestScope } from "./payment-r
 import { paymentReconciliationAuthority, type PaymentReconciliationOperation } from "./payment-reconciliation-authority"
 import { lockPaymentReconciliationCloseScopeInTx, invalidatePaymentReconciliationCloseScopeInTx } from "./payment-reconciliation-close"
 import { PAYMENT_RECONCILIATION_EVENT, paymentReconciliationRequired, reconciliationJson, reconciliationRecord as record,
-  readPaymentReconciliationSourceInTx, readPaymentReconciliationHistoryInTx, readPaymentReconciliationBankEvidenceInTx,
+  findSupplierBankDebitInTx, readPaymentReconciliationSourceInTx, readPaymentReconciliationHistoryInTx, readPaymentReconciliationBankEvidenceInTx,
   paymentReconciliationEvidenceSnapshotInTx, readPaymentReconciliationMatchInTx, readCurrentPaymentReconciliationEvidenceInTx,
   type PaymentReconciliationSource } from "./payment-reconciliation-evidence"
-import { paymentReconciliationDraftSchema, paymentReconciliationCommandSchema, paymentReconciliationDecisionSchema,
+import { supplierBankTimingSchema, paymentReconciliationDraftSchema, paymentReconciliationCommandSchema, paymentReconciliationDecisionSchema,
   paymentReconciliationReopenSchema, paymentReconciliationFinalizeSchema, paymentReconciliationQuerySchema,
   type PaymentReconciliationDraft, type PaymentReconciliationCommand, type PaymentReconciliationDecision,
   type PaymentReconciliationReopen, type PaymentReconciliationFinalize, type PaymentReconciliationQuery,
@@ -44,12 +46,12 @@ async function view(tx: Tx, id: string, scope: PaymentRequestScope, authority: A
     try {
       if (status !== "ADMITTED") { if (!await readCurrentPaymentReconciliationEvidenceInTx(tx, scope.organizationId, id)) throw paymentReconciliationRequired() }
       else {
-        const bank = draft?.evidence.kind === "BANK_STATEMENT" ? await readPaymentReconciliationBankEvidenceInTx(tx, source, draft.evidence.statementLineId, false) : null
+        const bank = draft?.evidence.kind === "BANK_STATEMENT" ? await readPaymentReconciliationBankEvidenceInTx(tx, source, draft.evidence.statementLineId, false, data.evidenceSnapshot) : null
         if (!draft || draft.evidence.kind !== "BANK_STATEMENT" || source.sourceHash !== data.sourceHash || source.transaction.state !== "CONFIRMED"
           || record(source.transaction.metadata).paymentReconciliationReceiptId !== last?.id || source.exception.status !== "OPEN"
           || !bank || source.transaction.providerAccountId !== bank.provider.id || source.transaction.providerReference !== source.execution.command.draft.executionReference
           || source.transaction.providerTransactionId !== bank.line.providerTransactionId || source.transaction.providerAuthorityEventId
-          || hash(await paymentReconciliationEvidenceSnapshotInTx(tx, source, draft.evidence, false)) !== data.evidenceHash) throw paymentReconciliationRequired()
+          || bank.evidenceHash !== data.evidenceHash) throw paymentReconciliationRequired()
       }
     } catch (error) { if (!(error instanceof BusinessRuleError) && !(error instanceof ConflictError)) throw error; evidenceCurrent = false }
   }
@@ -59,12 +61,13 @@ async function view(tx: Tx, id: string, scope: PaymentRequestScope, authority: A
   }
   const revision = hash({ sourceHash: source.sourceHash, batchStatus: source.batch.status, journalStatus: source.journal.status, transaction: source.transaction, exception: source.exception,
     history: history.map(row => ({ id: row.id, hash: row.payloadHash })), destination, matchEvidence, evidenceCurrent, statement })
+  const timing = supplierBankTimingSchema.safeParse(record(data.evidenceSnapshot).timing)
   const result: PaymentReconciliationView = { organizationId: scope.organizationId, actorId: scope.actorId, paymentRequestId: id,
     paymentNumber: source.payment.paymentNumber, supplierName: source.supplier.name, total: source.payment.amount.toFixed(2), currency: source.payment.currency,
     method: source.payment.method, destinationLabel: source.payment.method === "CASH" ? "CASH" : [destination?.bankName, destination?.accountNumberMasked].filter(Boolean).join(" · ") || "UNAVAILABLE",
     executionReference: source.execution.command.draft.executionReference, executedAt: source.execution.command.draft.executedAt,
     status, revision, proposalId, receiptId: last?.id ?? null, evidence: draft?.evidence ?? null, fresh: authority.fresh, checkedAt: new Date().toISOString(),
-    statementEvidence: statement && statement.statementFile.organizationId === scope.organizationId && statement.providerAccount.organizationId === scope.organizationId ? { statementLineId: statement.id, providerName: statement.providerAccount.displayName, fileName: statement.statementFile.fileName, reference: statement.providerReference ?? "", total: statement.amount.toFixed(2), currency: statement.currencyCode, occurredAt: statement.occurredAt.toISOString() } : null,
+    statementEvidence: statement && statement.statementFile.organizationId === scope.organizationId && statement.providerAccount.organizationId === scope.organizationId ? { statementLineId: statement.id, providerName: statement.providerAccount.displayName, fileName: statement.statementFile.fileName, reference: statement.providerReference ?? "", total: statement.amount.toFixed(2), currency: statement.currencyCode, occurredAt: statement.occurredAt.toISOString(), ...(timing.success ? {timing:timing.data} : {}) } : null,
     evidenceCurrent, evidenceIssue: evidenceCurrent ? null : "REVIEW_REQUIRED", bankMatch: matchEvidence ? { matchId: matchEvidence.matchId, runId: matchEvidence.runId } : null,
     canPropose: canResolve && ["AWAITING_EVIDENCE", "REJECTED", "REOPENED"].includes(status),
     canDecide: canResolve && canSign && status === "PROPOSED" && independent(source, scope.actorId, proposal?.actorId),
@@ -169,7 +172,7 @@ async function commit(operation: Exclude<PaymentReconciliationOperation, "read">
       } else if (operation === "finalize") {
         if (!current.result.canFinalize || draft.evidence.kind !== "BANK_STATEMENT") throw new BusinessRuleError("Independent review of an admitted bank payment is required.", "SOD_VIOLATION")
         const source = await readPaymentReconciliationSourceInTx(tx, scope.organizationId, id)
-        snapshot = await paymentReconciliationEvidenceSnapshotInTx(tx, source, draft.evidence, false)
+        snapshot = await paymentReconciliationEvidenceSnapshotInTx(tx, source, draft.evidence, false, current.data.evidenceSnapshot)
         if (hash(snapshot) !== evidenceHash || source.sourceHash !== current.data.sourceHash || source.transaction.state !== "CONFIRMED" || source.exception.status !== "OPEN") throw paymentReconciliationRequired()
         match = await readPaymentReconciliationMatchInTx(tx, source, draft.evidence.statementLineId)
         approvalId = current.last!.id; nextStatus = "RECONCILED"
@@ -193,7 +196,7 @@ async function commit(operation: Exclude<PaymentReconciliationOperation, "read">
     if (!savedEvent.created) throw new ConflictError("Evidence already exists. Retry the same request.")
     const receiptId = savedEvent.event.id
     if (["ADMITTED", "CASH_REVIEWED", "RECONCILED", "REOPENED"].includes(nextStatus)) {
-      const bank = draft.evidence.kind === "BANK_STATEMENT" && nextStatus !== "REOPENED" ? await readPaymentReconciliationBankEvidenceInTx(tx, current.source, draft.evidence.statementLineId, nextStatus === "ADMITTED") : null
+      const bank = draft.evidence.kind === "BANK_STATEMENT" && nextStatus !== "REOPENED" ? await readPaymentReconciliationBankEvidenceInTx(tx, current.source, draft.evidence.statementLineId, nextStatus === "ADMITTED", snapshot) : null
       const changed = await tx.paymentTransaction.updateMany({ where: { id: current.source.transaction.id, organizationId: scope.organizationId, state: current.source.transaction.state, updatedAt: current.source.transaction.updatedAt }, data: {
         state: nextStatus === "REOPENED" ? "PENDING" : "CONFIRMED", confirmedAt: nextStatus === "REOPENED" ? null : current.source.transaction.confirmedAt ?? recordedAt,
         providerAccountId: bank?.provider.id ?? null, providerReference: bank ? current.source.execution.command.draft.executionReference : current.source.payment.paymentNumber,
@@ -227,12 +230,13 @@ export async function loadPaymentReconciliationSources(input: PaymentReconciliat
   const query = paymentReconciliationQuerySchema.parse(input), scope = paymentRequestScopeSchema.parse(scopeInput)
   return transaction(async tx => {
     await paymentReconciliationAuthority(tx, scope, "read", false)
-    const payments = await tx.supplierPayment.findMany({ where: { organizationId: scope.organizationId, deletedAt: null, status: { in: ["RELEASED", "POSTED"] }, method: { in: ["CASH", "BANK_TRANSFER"] },
-      ...(query.after ? { id: { gt: query.after } } : {}), OR: [{ paymentNumber: { contains: query.search, mode: "insensitive" } }, { supplier: { organizationId: scope.organizationId, name: { contains: query.search, mode: "insensitive" } } }] },
+    const eligible = await treasuryQueueKeysInTx(tx, scope.organizationId, query.search, query.after, "reconcile", [])
+    const payments = await tx.supplierPayment.findMany({ where: { organizationId: scope.organizationId, deletedAt: null, id:{ in: eligible.map(row => row.id) }, supplier:{ organizationId:scope.organizationId } },
       select: { id: true, paymentNumber: true, amount: true, currency: true, method: true, supplier: { select: { name: true } } }, orderBy: { id: "asc" }, take: 26 })
     const rows = await Promise.all(payments.slice(0, 25).map(async payment => ({ id: payment.id, number: payment.paymentNumber, supplierName: payment.supplier.name, total: payment.amount.toFixed(2), currency: payment.currency, method: payment.method,
       status: statusOf(await readPaymentReconciliationHistoryInTx(tx, scope.organizationId, payment.id)) })))
-    return { organizationId: scope.organizationId, actorId: scope.actorId, checkedAt: new Date().toISOString(), next: payments.length > 25 ? payments[24].id : null, rows }
+    const exceptions = await historicalPaymentExceptionsInTx(tx,scope.organizationId,query.search,query.exceptionAfter)
+    return { organizationId: scope.organizationId, actorId: scope.actorId, checkedAt: new Date().toISOString(), next: payments.length > 25 ? payments[24].id : null, rows, exceptions }
   })
 }
 export async function loadPaymentReconciliationEvidenceChoices(id: string, scopeInput: PaymentRequestScope) {
@@ -240,12 +244,8 @@ export async function loadPaymentReconciliationEvidenceChoices(id: string, scope
   return transaction(async tx => {
     await paymentReconciliationAuthority(tx, scope, "read", false)
     const source = await readPaymentReconciliationSourceInTx(tx, scope.organizationId, id)
-    const candidates = source.payment.method === "BANK_TRANSFER" ? await tx.statementLine.findMany({ where: { organizationId: scope.organizationId, status: "UNMATCHED", direction: "DEBIT", amount: source.payment.amount, currencyCode: source.payment.currency, providerReference: source.execution.command.draft.executionReference, archivedAt: null }, orderBy: { id: "asc" }, take: 51 }) : []
-    const rows: Array<{ statementLineId: string; providerName: string; fileName: string | null; reference: string; total: string; currency: string; occurredAt: string }> = []
-    for (const line of candidates.slice(0, 50)) {
-      try { const proof = await readPaymentReconciliationBankEvidenceInTx(tx, source, line.id, true); rows.push({ statementLineId: line.id, providerName: proof.provider.displayName, fileName: proof.line.statementFile.fileName, reference: line.providerReference!, total: line.amount.toFixed(2), currency: line.currencyCode, occurredAt: line.occurredAt.toISOString() }) }
-      catch (error) { if (!(error instanceof BusinessRuleError)) throw error }
-    }
-    return { organizationId: scope.organizationId, actorId: scope.actorId, paymentRequestId: id, checkedAt: new Date().toISOString(), truncated: candidates.length > 50, rows }
+    const {proof,ambiguous,dateReview}=await findSupplierBankDebitInTx(tx,source,true)
+    const rows=proof ? [{statementLineId:proof.line.id,providerName:proof.provider.displayName,fileName:proof.line.statementFile.fileName,reference:proof.line.providerReference!,total:proof.line.amount.toFixed(2),currency:proof.line.currencyCode,occurredAt:proof.line.occurredAt.toISOString(), ...(proof.snapshot.timing ? {timing:proof.snapshot.timing} : {})}] : []
+    return {organizationId:scope.organizationId,actorId:scope.actorId,paymentRequestId:id,checkedAt:new Date().toISOString(),truncated:false,ambiguous,dateReview:!!dateReview,rows}
   })
 }

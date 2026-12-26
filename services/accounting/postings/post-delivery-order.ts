@@ -31,8 +31,10 @@ type DeliveryPostingInput = {
   postingDate: Date
   grossAmount?: Prisma.Decimal.Value
   netAmount?: Prisma.Decimal.Value
+  freight?: { net: Prisma.Decimal; tax: Prisma.Decimal }
   taxAmount?: Prisma.Decimal.Value
   costAmount?: Prisma.Decimal.Value
+  originalGoodsIssueId?: string
   idempotencyKey: string
 }
 
@@ -59,6 +61,7 @@ function compactDate(value: Date) {
 }
 
 function entryPrefix(input: DeliveryPostingInput) {
+  if (input.originalGoodsIssueId) return "RT"
   return input.postingPurpose === AccountingPostingPurpose.GOODS_ISSUE ? "GI" : "VT"
 }
 
@@ -96,6 +99,8 @@ async function postDeliveryAccountingInTx(
   tx: Prisma.TransactionClient,
   input: DeliveryPostingInput,
 ) {
+  if (input.originalGoodsIssueId && (input.sourceType !== AccountingSourceType.DELIVERY_GOODS_ISSUE
+    || input.postingPurpose !== AccountingPostingPurpose.REVERSAL)) throw new BusinessRuleError("A refused delivery must use its compensating goods-issue posting.")
   const order = await tx.salesOrder.findFirst({
     where: {
       id: input.salesOrderId,
@@ -113,9 +118,10 @@ async function postDeliveryAccountingInTx(
   })
   if (!order) throw new NotFoundError("Tenant-scoped delivery order not found")
 
+  const rulePurpose = input.originalGoodsIssueId ? AccountingPostingPurpose.GOODS_ISSUE : input.postingPurpose
   await ensureDefaultDeliveryOrderPostingRule(
     input.organizationId,
-    { sourceType: input.sourceType, postingPurpose: input.postingPurpose },
+    { sourceType: input.sourceType, postingPurpose: rulePurpose },
     input.actorId,
     tx,
   )
@@ -161,7 +167,7 @@ async function postDeliveryAccountingInTx(
     input.organizationId,
     {
       sourceType: input.sourceType,
-      postingPurpose: input.postingPurpose,
+      postingPurpose: rulePurpose,
       effectiveAt: input.postingDate,
     },
     tx,
@@ -169,6 +175,12 @@ async function postDeliveryAccountingInTx(
   const mappingKeys = Array.from(
     new Set(rule.lines.map((line) => line.mappingKey?.trim().toUpperCase()).filter(Boolean)),
   ) as string[]
+  const freightComponents = input.freight ? [
+    { mappingKey: "FREIGHT_REVENUE", amount: input.freight.net },
+    { mappingKey: "OUTPUT_FREIGHT_VAT", amount: input.freight.tax },
+  ].filter(component => !component.amount.isZero()) : []
+  if (input.freight && (input.sourceType !== AccountingSourceType.DELIVERY_INVOICE || input.postingPurpose !== AccountingPostingPurpose.SALES_INVOICE)) throw new BusinessRuleError("Freight requires the original delivery invoice.")
+  mappingKeys.push(...freightComponents.map(component => component.mappingKey))
   const accounts = await tx.chartOfAccount.findMany({
     where: {
       organizationId: input.organizationId,
@@ -196,8 +208,9 @@ async function postDeliveryAccountingInTx(
       .toDecimalPlaces(2)
     if (amount.lt(0)) throw new BusinessRuleError("Delivery posting amount cannot be negative")
     if (amount.eq(0)) return []
-    const debit = ruleLine.side === PostingRuleLineSide.DEBIT ? amount : new Prisma.Decimal(0)
-    const credit = ruleLine.side === PostingRuleLineSide.CREDIT ? amount : new Prisma.Decimal(0)
+    const debitSide = input.originalGoodsIssueId ? PostingRuleLineSide.CREDIT : PostingRuleLineSide.DEBIT
+    const debit = ruleLine.side === debitSide ? amount : new Prisma.Decimal(0)
+    const credit = ruleLine.side !== debitSide ? amount : new Prisma.Decimal(0)
     return [{
       accountId: account.id,
       lineNumber: 0,
@@ -213,14 +226,36 @@ async function postDeliveryAccountingInTx(
         salesOrderId: order.id,
         postingRuleId: rule.id,
         postingRuleLineId: ruleLine.id,
-      },
+      } as Prisma.InputJsonObject,
     }]
   }).map((line, index) => ({ ...line, lineNumber: index + 1 }))
 
+  for (const component of freightComponents) {
+    const account = accountsByMapping.get(component.mappingKey)
+    if (!account || account._count.children || account.currency !== currency || component.amount.lt(0)) throw new BusinessRuleError("Review the original freight posting accounts.", "REVIEW_REQUIRED")
+    journalLines.push({ accountId: account.id, lineNumber: journalLines.length + 1, description: input.sourceNumber + " " + component.mappingKey, debit: money(0), credit: component.amount, currency, locationId: order.locationId, customerId: order.customerId, metadata: { sourceType: input.sourceType, sourceId: input.sourceId, salesOrderId: order.id, postingRuleId: rule.id, chargeComponent: component.mappingKey } })
+  }
   if (journalLines.length < 2) {
     throw new BusinessRuleError("Delivery posting did not produce a balanced journal")
   }
   assertBalancedJournalEntry(journalLines)
+  if (input.originalGoodsIssueId) {
+    const original = await tx.deliveryGoodsIssue.findFirst({
+      where: { id: input.originalGoodsIssueId, organizationId: input.organizationId, salesOrderId: order.id, kind: "ISSUE" },
+      select: { journalEntryId: true, ledgerPostingBatchId: true, totalCost: true },
+    })
+    const journal = original?.journalEntryId && await tx.journalEntry.findFirst({
+      where: { id: original.journalEntryId, organizationId: input.organizationId, postingBatchId: original.ledgerPostingBatchId,
+        sourceId: input.originalGoodsIssueId, sourceType: "DELIVERY_GOODS_ISSUE", postingPurpose: "GOODS_ISSUE", status: "POSTED", currency },
+      select: { lines: { orderBy: { lineNumber: "asc" }, select: { accountId: true, debit: true, credit: true } } },
+    })
+    if (!original || !journal || journal.lines.length !== journalLines.length || original.totalCost.lt(money(input.costAmount))
+      || journal.lines.some((line, index) => {
+        const next = journalLines[index]
+        return next.accountId !== line.accountId || !line.credit.times(money(input.costAmount)).div(original.totalCost).toDecimalPlaces(2).eq(next.debit)
+          || !line.debit.times(money(input.costAmount)).div(original.totalCost).toDecimalPlaces(2).eq(next.credit)
+      })) throw new ConflictError("The original goods-issue accounts and value must reconcile before returning this stock.")
+  }
 
   const journal = await tx.journal.findFirst({
     where: { organizationId: input.organizationId, type: JournalType.SALES, isActive: true },
@@ -243,6 +278,7 @@ async function postDeliveryAccountingInTx(
       status: JournalEntryStatus.POSTED,
       currency,
       memo:
+        input.originalGoodsIssueId ? `Inspected return ${input.sourceNumber} against goods issue ${input.originalGoodsIssueId}` :
         input.postingPurpose === AccountingPostingPurpose.GOODS_ISSUE
           ? `Delivery goods issue ${input.sourceNumber}`
           : `Delivery invoice ${input.sourceNumber}`,
@@ -292,6 +328,7 @@ async function postDeliveryAccountingInTx(
       organizationId: input.organizationId,
       actorId: input.actorId,
       action:
+        input.originalGoodsIssueId ? "DELIVERY_REFUSAL_RESTOCK_POST" :
         input.postingPurpose === AccountingPostingPurpose.GOODS_ISSUE
           ? "DELIVERY_GOODS_ISSUE_POST"
           : "DELIVERY_INVOICE_POST",
@@ -338,6 +375,14 @@ export function postDeliveryInvoiceAccounting(
     ...input,
     sourceType: AccountingSourceType.DELIVERY_INVOICE,
     postingPurpose: AccountingPostingPurpose.SALES_INVOICE,
+  })
+}
+
+export function postInspectedDeliveryReturnAccounting(
+  input: PostDeliveryGoodsIssueAccountingInput & { originalGoodsIssueId: string }, tx: Prisma.TransactionClient,
+) {
+  return postDeliveryAccountingInTx(tx, {
+    ...input, sourceType: AccountingSourceType.DELIVERY_GOODS_ISSUE, postingPurpose: AccountingPostingPurpose.REVERSAL,
   })
 }
 

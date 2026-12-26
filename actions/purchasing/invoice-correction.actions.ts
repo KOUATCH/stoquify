@@ -9,7 +9,7 @@ import { loadInvoiceCorrectionSource } from "@/services/purchasing/invoice-corre
 import { invoiceCorrectionSourceSchema, type InvoiceCorrectionSourceQuery } from "@/services/purchasing/invoice-correction-contracts"
 
 async function scope() {
-  const actor = await requirePermission("purchasing.ap.invoice.post", { resource: "SupplierInvoice", auditAllowed: false })
+  const actor = await requirePermission("purchasing.ap.invoice.prepare", { resource: "SupplierInvoice", auditAllowed: false })
   const { claims } = await requireSession()
   if (claims.userId !== actor.userId || claims.tenantId !== actor.orgId) throw new ForbiddenError("Current invoice correction identity is required.")
   return { organizationId: actor.orgId, actorId: actor.userId, sessionId: claims.sessionId, sessionToken: claims.sessionToken }

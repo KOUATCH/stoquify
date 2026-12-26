@@ -9,7 +9,7 @@ import {
   type PaginatedItemsWithRelations,
 } from '@/services/item/item.service';
 
-export type { ItemWithRelations } from '@/services/item/item.service';
+export type ItemWithRelations = import('@/services/item/item.service').ItemWithRelations
 
 // Shared result type
 export type ActionResult<T> =

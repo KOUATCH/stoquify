@@ -34,7 +34,15 @@ export function HrisDocumentWorkspace({locale,execute:transport}:{locale:"en"|"f
   }throw error}
  }
  async function refresh(){const current=accessGeneration.current,next=await execute("LIST");if(!mounted.current||current!==accessGeneration.current)return;setData(next);if(review&&!decisionRetry){setReview(null);setAck(false)}return next}
- useEffect(()=>{let active=true;mounted.current=true;const current=accessGeneration.current;execute("LIST").then(d=>{if(active&&current===accessGeneration.current)setData(d)}).catch(()=>{});return()=>{active=false;mounted.current=false;accessGeneration.current++}},[transport])
+ const currentExecute=useRef(execute)
+ useEffect(()=>{currentExecute.current=execute})
+ useEffect(()=>{
+  mounted.current=true
+  const current=accessGeneration.current
+  currentExecute.current("LIST").then(d=>{if(mounted.current&&current===accessGeneration.current)setData(d)}).catch(()=>{})
+  const invalidate=()=>{mounted.current=false;accessGeneration.current++}
+  return invalidate
+ },[transport])
  async function run(fn:()=>Promise<void>){passwordRequested.current=false;setBusy(true);setError("");setNotice("");let fresh=false;try{await fn()}catch(error){fresh=(error as {code?:string})?.code==="FRESH_AUTH_REQUIRED";if(mounted.current)setError(failure(error))}finally{setBusy(false);if(!fresh&&!passwordRequested.current)setTimeout(()=>message.current?.focus(),0)}}
  async function refreshAfterSave(){try{await refresh()}catch(error){const code=(error as {code?:string})?.code;setError(t("Saved. ","Enregistré. ")+(["FORBIDDEN","AUTH_REQUIRED","TENANT_SCOPE_VIOLATION"].includes(code??"")?failure(error):t("Refresh status before continuing. Verify your password first if requested.","Actualisez le statut avant de continuer. Vérifiez d’abord votre mot de passe si demandé.")))}}
  async function upload(){if(!file&&!retry)return;const envelope=retry??{metadata:{employeeId:data?.employeeId,title,policyCode:policy,idempotencyKey:crypto.randomUUID(),...(expiresAt?{expiresAt:new Date(expiresAt+'T12:00:00Z').toISOString()}:{}),...(replaces?{replacesDocumentId:replaces}:{})},file:file!};setRetry(envelope);await execute("UPLOAD",envelope);setRetry(null);setFile(null);setTitle("");setReplaces("");setNotice(t("Upload recorded. Download becomes available after scanning and independent review.","Dépôt enregistré. Le téléchargement sera disponible après analyse et vérification indépendante."));await refreshAfterSave()}

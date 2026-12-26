@@ -53,6 +53,7 @@ async function fixture() {
   const drawerId = `drawer-correction-${suffix}`
   const olderDrawerId = `older-drawer-correction-${suffix}`
   await db.organization.create({ data: { id: organizationId, name: "Disposable POS correction", slug: organizationId, currency: "XAF" } })
+  await db.organizationAccountingSettings.create({ data: { organizationId, baseCurrency: "XAF" } })
   await db.user.create({ data: { id: userId, email: `${suffix}@correction.invalid`, organizationId, firstName: "Test", lastName: "Cashier", mfaBackupCodes: [] } })
   await db.location.create({ data: { id: locationId, organizationId, name: "Test store", code: suffix, type: "STORE" } })
   await db.customer.create({ data: { id: customerId, organizationId, name: "Test customer", code: suffix } })
@@ -83,6 +84,9 @@ suite("POS correction PostgreSQL transaction boundaries", () => {
   ])("$operation writes only the shift opening drawer, preserving the older drawer", async ({ correct, status, transactionType }) => {
     const input = await fixture()
     await correct(input)
+    expect(status === "RETURNED" ? postRefund : postVoid).toHaveBeenCalledWith(
+      input.organizationId, expect.objectContaining({ currency: "XAF" }), expect.anything(),
+    )
     const drawer = await db.cashDrawer.findUniqueOrThrow({ where: { id: input.drawerId } })
     const older = await db.cashDrawer.findUniqueOrThrow({ where: { id: input.olderDrawerId } })
     const session = await db.pOSSession.findUniqueOrThrow({ where: { id: input.sessionId } })

@@ -9,6 +9,18 @@ S11 separates compilation from migration. `npm run build` runs the existing secr
 3. Retain the emitted manifest SHA-256 in the reviewed release record and an immutable artifact store. The local folder is content-verified, not filesystem-immutable or a signature. A digest obtained from an untrusted replacement manifest is not provenance. Keep the reviewed source/migrations and lockfile with the release record; the runtime artifact is not a database backup.
 4. Run `npm run release:artifact:verify -- <artifact-directory> <trusted-sha256>` in the exact source candidate. Added, removed or modified runtime/source files fail verification. Do not rebuild after verification/promotion. Runtime configuration belongs to the deployment system, not the bundle.
 
+### Private media and configuration
+
+Use a clean checkout with synthetic build settings. Never distribute raw Next output. Next can copy environment files independently of its dependency trace and include development uploads on Windows. The build wrapper checks standalone copies of `.env`, `.env.production` and traced `public/uploads` images against their originals before removing those copies. Mismatches or links stop the build. The package check independently refuses secret-shaped files, links and unexpected private content.
+
+Manifest version 3 excludes legacy uploads and approved public image aliases from the runtime and source inventory. It records aggregate hashes of the excluded upload inventory and alias policy. Verify against the same inputs. A clean checkout may omit ignored uploads at both steps. Any change in that inventory requires review and a new build. Rebuild older packages containing private media. Compatibility rewrites retain route names so existing image URLs still reach the authenticated handler.
+
+Verify the sealed bytes **before** attaching storage. Provision tenant media separately under `<runtime>/.private/uploads` as a protected read-only volume with real directories. Do not use symbolic links, copy private files into public paths or archive a mounted runtime. Before admitting users, check one sample image through `/api/uploads` with anonymous, wrong-organization and authorized sessions. Expect 401, 403 and 200 with `private, no-store`. Check a missing image returns 404. Block opening on any mismatch. Keep private data and its restore procedure separate from code rollback. Verify a clean copy of the prior release before reattaching storage.
+
+The Phase 9 local preview exercises the runtime copy policy. Its `local-only.json` cannot be used for promotion or site approval.
+
+### Source capture
+
 Source capture also retains top-level `vendor/*.tgz` installation inputs and `vendor/README.md`, plus `validations/` and `_legacy-dashboard/` modules still imported by active application code. Check each archive against its lockfile integrity before reconstruction. Installed `node_modules` remains excluded; a source snapshot or a build using existing installed dependencies does not prove a clean locked installation.
 
 ## Explicit schema stage

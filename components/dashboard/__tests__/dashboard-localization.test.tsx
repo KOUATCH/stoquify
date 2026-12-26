@@ -3,7 +3,7 @@ import type { SVGProps } from "react"
 import { DashboardRouteState, type DashboardRouteStateKind } from "../DashboardRouteState"
 import { DashboardErrorState } from "../DashboardErrorState"
 import { dashboardSharedCopy, localizeSidebarLinks, navigationLabel, recoveryLabel } from "@/lib/dashboard/presentation"
-import { filterSidebarLinksByPermission, findSidebarActiveContext, searchSidebarLinks, sidebarLinks, sidebarSections } from "@/config/sidebar"
+import { filterSidebarLinksByPermission, findSidebarActiveContext, flattenSidebarDestinations, searchSidebarLinks, sidebarLinks, sidebarSections } from "@/config/sidebar"
 
 jest.mock("lucide-react", () => new Proxy({ __esModule: true }, {
   get(target, prop: string) {
@@ -56,10 +56,20 @@ describe("Shared dashboard localization", () => {
     expect(localizeSidebarLinks([], "fr")).toEqual([])
     expect(navigationLabel("Unregistered custom destination", "fr")).toBe("Unregistered custom destination")
   })
+  it("uses one item catalogue destination and distinct French labels for operational and financial sales", () => {
+    const destinations = flattenSidebarDestinations(localizeSidebarLinks(sidebarLinks, "fr"))
+    expect(destinations.filter(({ href }) => href === "/dashboard/inventory" || href === "/dashboard/inventory/items"))
+      .toEqual([expect.objectContaining({ href: "/dashboard/inventory/items", title: "Articles", permission: "inventory.items.read" })])
+    expect(destinations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ href: "/dashboard/sales", title: "Rapports de ventes" }),
+      expect.objectContaining({ href: "/dashboard/finance/sales", title: "Analyse financière des ventes" }),
+      expect.objectContaining({ href: "/dashboard/payroll/attendance", title: "Présences et préparation des paiements" }),
+    ]))
+  })
   it("uses the most specific authorized destination for nested work and retained history", () => {
     const links = localizeSidebarLinks(sidebarLinks, "fr")
-    expect(findSidebarActiveContext(links, "/dashboard/purchases/payables/prepare")?.child?.title).toBe("Gestion des dettes fournisseurs")
-    expect(findSidebarActiveContext(links, "/dashboard/purchases/payables/history")?.child?.title).toBe("Historique fournisseurs")
+    expect(findSidebarActiveContext(links, "/dashboard/purchases/payables/prepare")?.child?.title).toBe("Factures et paiements fournisseurs")
+    expect(findSidebarActiveContext(links, "/dashboard/purchases/payables/history")?.child?.title).toBe("Historique des opérations fournisseurs")
     expect(findSidebarActiveContext([], "/dashboard/purchases/payables/history")).toBeNull()
   })
 })

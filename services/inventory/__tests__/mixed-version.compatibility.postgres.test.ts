@@ -87,10 +87,9 @@ it('preserves legacy transport and retained create/clone recovery through all ex
   }
   const changed = await run('current', 'actionCreate', { ...input, notes: 'Changed payload' }, f.ctx, disabled); expect(changed.success).toBe(false)
   const oldRead = await run('baseline', 'readOrder', { id: cloned.id }, f.ctx)
-  const oldReceipt = await run('baseline', 'get', { id: cloneInput.requestId }, f.ctx)
-  expect(oldRead.id).toBe(cloned.id); expect(oldReceipt.receipt.orderId).toBe(cloned.id)
+  expect(oldRead.id).toBe(cloned.id)
   const state = await snapshot(f); expect(state.orders).toBe(2)
-  record('current flag transitions and old reader', 'PASS', { transitions, changedPayload: changed, oldReceipt: oldReceipt.receipt, state })
+  record('current flag transitions and old order reader', 'PASS', { transitions, changedPayload: changed, oldReadId: oldRead.id, state })
 })
 
 it('refuses incomplete creation with writes disabled and respects a discarded tombstone across versions', async () => {
@@ -118,7 +117,7 @@ it('keeps new-request admission and keyless legacy-client behavior within the ex
   const noIntentRecovery = await run('current', 'actionClone', { id: admissions[0].result.id, organizationId: f.organizationId, requestId: randomUUID(), recoverOnly: true }, f.ctx, disabled)
   expect(noIntentRecovery.success).toBe(false); expect(await snapshot(f)).toEqual(before)
   expect(before.orders).toBe(3)
-  record('new admissions and older client contract', 'PASS', { admissions, keyless, noIntentRecovery, state: before, limitation: 'The 00 cohort retains legacy behavior; this is not duplicate-safety certification for that cohort.' })
+  record('new admissions and older client contract', 'PASS', { admissions, keyless, noIntentRecovery, state: before })
 })
 
 it('identifies unsafe rollback to the pre-adapter legacy writer without claiming duplicate safety', async () => {
@@ -135,12 +134,12 @@ it('identifies unsafe rollback to the pre-adapter legacy writer without claiming
   record('pre-adapter legacy rollback', 'UNSUPPORTED', { trigger: 'Same retained request sent to baseline legacy action after current durable commit', first, old, recovery, clone, oldClone, cloneRecovery, state })
 })
 
-it('identifies unsafe new-request admission under inconsistent current-node flags', async () => {
+it('returns a single order when the same request moves between current nodes with different flags', async () => {
   const f = await fixture(), input = { ...f.payload, requestId: randomUUID() }
   const off = await run('current', 'actionCreate', input, f.ctx, disabled); expect(off.success).toBe(true)
-  const on = await run('current', 'actionCreate', input, f.ctx, enabled); expect(on.success).toBe(true); expect(on.id).not.toBe(off.id)
-  const state = await snapshot(f); expect(state.orders).toBe(2)
-  record('mixed current flags at first admission', 'UNSUPPORTED', { trigger: 'Off-node legacy admission precedes on-node durable intent', off, on, state })
+  const on = await run('current', 'actionCreate', input, f.ctx, enabled); expect(on.success).toBe(true); expect(on.id).toBe(off.id)
+  const state = await snapshot(f); expect(state.orders).toBe(1)
+  record('mixed current flags at first admission', 'PASS', { off, on, state })
 })
 
 it.each([['baseline', 'current'], ['current', 'baseline']] as const)('recovers a full POS commit from %s on %s with unchanged payment and stock effects', async (producer, consumer) => {

@@ -1,16 +1,20 @@
 import { AccountingDataTable } from "@/components/accounting/AccountingDataTable"
 
+import Link from "next/link"
 import { redirect } from "next/navigation"
 import { BookOpenCheck, CalendarDays, CheckCircle2, Landmark, Settings2 } from "lucide-react"
 
 import {
+  configureOperationalPostingAction,
   closeAccountingPeriodAction,
   createFiscalYearAction,
   ensureDefaultJournalsAction,
   getAccountingSetupDataAction,
+  installAccountingSetupPostingRuleDefaultsAction,
   markAccountingSetupReadyAction,
   updateAccountingSettingsAction,
 } from "@/actions/accounting/settings.actions"
+import type { listOperationalPostingSetup } from "@/services/accounting/operational-posting-setup.service"
 import { checkPermission } from "@/config/useAuth"
 import {
   AccountingMessage,
@@ -21,6 +25,7 @@ import {
 import { routeByKey, withAccountingSurfaceAccess } from "../accounting-route-access"
 
 type SetupData = {
+  operationalPostingSetup?: Awaited<ReturnType<typeof listOperationalPostingSetup>>
   settings: {
     accountingEnabled: boolean
     setupStatus: string
@@ -32,6 +37,13 @@ type SetupData = {
   fiscalYears: Array<{ id: string; name: string; startDate: Date; endDate: Date; status: string }>
   periods: Array<{ id: string; name: string; startDate: Date; endDate: Date; status: string; controlVersion: number }>
   journals: Array<{ id: string; code: string; nameEn: string; type: string; isActive: boolean; allowManualEntries: boolean }>
+  postingRuleDefaults: Array<{
+    code: string
+    nameEn: string
+    nameFr?: string
+    descriptionEn?: string
+    descriptionFr?: string
+  }>
 }
 
 type PageProps = {
@@ -54,6 +66,58 @@ async function AccountingSetupPageImpl({ params, searchParams }: PageProps) {
   } : {
     title: "Accounting periods", description: "Only open periods can receive postings.",
     period: "Period", status: "Status", close: "Close", open: "OPEN", closed: "CLOSED", to: "to",
+  }
+  const defaultsCopy = locale === "fr" ? {
+    title: "Règles d’écriture par défaut",
+    description: "Examinez les règles proposées avant de les installer.",
+    install: "Installer les règles vérifiées",
+    installed: "Les règles d’écriture par défaut ont été installées.",
+    freshAuth: "Reconnectez-vous pour installer les règles d’écriture par défaut.",
+    failure: "L’installation a échoué. Actualisez la configuration et vérifiez les règles proposées.",
+  } : {
+    title: "Default posting rules",
+    description: "Review the proposed rules before installing them.",
+    install: "Install reviewed defaults",
+    installed: "Default posting rules installed.",
+    freshAuth: "Sign in again to install the default posting rules.",
+    failure: "Installation failed. Refresh Ledger Setup and review the proposed rules.",
+  }
+  const postingCopy = locale === "fr" ? {
+    "drawer-close": {
+      title: "Comptabilisation des écarts de caisse",
+      first: "Compte de charge pour les manquants",
+      second: "Compte de produit pour les excédents",
+    },
+    "expense-approval": {
+      title: "Comptabilisation des charges impayées",
+      first: "Compte de charge",
+      second: "Compte dédié aux charges à payer",
+    },
+    choose: "Sélectionner un compte",
+    missing: "Configurez les comptes requis dans le plan comptable.",
+    accounts: "Ouvrir le plan comptable",
+    save: "Installer la règle",
+    saved: "La règle d’écriture a été installée.",
+    freshAuth: "Reconnectez-vous pour installer cette règle d’écriture.",
+    failed: "La règle n’a pas été installée. Vérifiez les comptes sélectionnés.",
+  } : {
+    "drawer-close": {
+      title: "Cash drawer variance posting",
+      first: "Shortage expense account",
+      second: "Overage income account",
+    },
+    "expense-approval": {
+      title: "Unpaid expense posting",
+      first: "Expense account",
+      second: "Dedicated accrued-expense liability account",
+    },
+    choose: "Select an account",
+    missing: "Set up the required accounts in the chart of accounts.",
+    accounts: "Open chart of accounts",
+    save: "Install posting rule",
+    saved: "Posting rule installed.",
+    freshAuth: "Sign in again to install this posting rule.",
+    failed: "The rule could not be installed. Review the selected accounts.",
   }
   const periodDate = new Intl.DateTimeFormat(locale === "fr" ? "fr" : "en", { dateStyle: "medium" })
   const resolvedSearchParams = searchParams ? await searchParams : {}
@@ -79,6 +143,30 @@ async function AccountingSetupPageImpl({ params, searchParams }: PageProps) {
     "use server"
     const result = await ensureDefaultJournalsAction({})
     redirect(resultPath(locale, result.success, result.success ? "Default journals ensured" : result.error))
+  }
+
+  async function installPostingRuleDefaults(formData: FormData) {
+    "use server"
+    const result = await installAccountingSetupPostingRuleDefaultsAction({ reviewedCodes: formData.getAll("reviewedCodes") })
+    if (result.success) {
+      redirect(resultPath(locale, true, defaultsCopy.installed))
+    }
+    const message = result.code === "FRESH_AUTH_REQUIRED"
+      ? defaultsCopy.freshAuth
+      : locale === "fr" ? defaultsCopy.failure : result.error || defaultsCopy.failure
+    redirect(resultPath(locale, false, message))
+  }
+
+  async function configureOperationalPosting(formData: FormData) {
+    "use server"
+    const result = await configureOperationalPostingAction({
+      kind: formData.get("kind"),
+      firstAccountId: formData.get("firstAccountId"),
+      secondAccountId: formData.get("secondAccountId"),
+    })
+    const message = result.success ? postingCopy.saved : result.code === "FRESH_AUTH_REQUIRED"
+      ? postingCopy.freshAuth : locale === "fr" ? postingCopy.failed : result.error || postingCopy.failed
+    redirect(resultPath(locale, result.success, message))
   }
 
   async function createFiscalYear(formData: FormData) {
@@ -245,6 +333,69 @@ async function AccountingSetupPageImpl({ params, searchParams }: PageProps) {
                 />
               </div>
             </AccountingPanel>
+
+            {setup.postingRuleDefaults.length > 0 && (
+              <AccountingPanel title={defaultsCopy.title} description={defaultsCopy.description}>
+                <form action={installPostingRuleDefaults} className="space-y-4 p-5">
+                  <ul className="space-y-2 text-sm">
+                    {setup.postingRuleDefaults.map((rule) => {
+                      const name = locale === "fr" ? rule.nameFr || rule.nameEn : rule.nameEn
+                      const description = locale === "fr" ? rule.descriptionFr || rule.descriptionEn : rule.descriptionEn
+                      return (
+                        <li key={rule.code}>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1">
+                            <span className="break-all font-mono">{rule.code}</span>
+                            <span>{name}</span>
+                          </div>
+                          {description && <p className="mt-1 text-[var(--dash-text-soft)]">{description}</p>}
+                          <input type="hidden" name="reviewedCodes" value={rule.code} />
+                        </li>
+                      )
+                    })}
+                  </ul>
+                  <button className="dashboard-button-secondary min-h-10 rounded-lg px-4 py-2 text-sm font-medium">
+                    {defaultsCopy.install}
+                  </button>
+                </form>
+              </AccountingPanel>
+            )}
+
+            {setup.operationalPostingSetup?.map(({ kind, firstAccounts, secondAccounts }) => {
+              const copy = postingCopy[kind]
+              const fields = [
+                { name: "firstAccountId", label: copy.first, accounts: firstAccounts },
+                { name: "secondAccountId", label: copy.second, accounts: secondAccounts },
+              ]
+              const canInstall = firstAccounts.length > 0 && secondAccounts.length > 0
+              return (
+                <AccountingPanel key={kind} title={copy.title}>
+                  {canInstall ? (
+                    <form action={configureOperationalPosting} className="space-y-4 p-5">
+                      <input type="hidden" name="kind" value={kind} />
+                      {fields.map(({ name, label, accounts }) => (
+                        <label key={name} className="block text-sm">
+                          <span className="mb-1 block font-medium">{label}</span>
+                          <select className="dashboard-control min-h-11 w-full rounded-lg px-3" name={name} required defaultValue="">
+                            <option value="" disabled>{postingCopy.choose}</option>
+                            {accounts.map((account) => (
+                              <option key={account.id} value={account.id}>{account.code} · {locale === "fr" ? account.nameFr || account.nameEn : account.nameEn}</option>
+                            ))}
+                          </select>
+                        </label>
+                      ))}
+                      <button className="dashboard-button-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-medium">{postingCopy.save}</button>
+                    </form>
+                  ) : (
+                    <div className="space-y-2 p-5 text-sm">
+                      <p>{postingCopy.missing}</p>
+                      <Link href={`/${locale}/dashboard/accounting/accounts`} className="text-[var(--dash-brand)] underline underline-offset-4">
+                        {postingCopy.accounts}
+                      </Link>
+                    </div>
+                  )}
+                </AccountingPanel>
+              )
+            })}
 
             <AccountingPanel
               title={periodCopy.title}

@@ -1,6 +1,7 @@
 // S12 uses the existing full-POS synthetic accounting fixture, copied without changing its kernels.
 import { randomUUID } from 'node:crypto'
 import { db } from '@/prisma/db'
+import { postOpeningStock } from '@/services/inventory/inventory-stock-event.service'
 import { acquirePOSCheckout, preparePOSCheckout } from '@/services/pos/checkout.service'
 import { posCartRevision } from '@/services/pos/cart-revision'
 function assertDisposableTarget() { require('../../scripts/s12-target.cjs').assertS12Target() }
@@ -8,6 +9,17 @@ function assertDisposableTarget() { require('../../scripts/s12-target.cjs').asse
 // kernels; they are not a country pack, statutory chart or accounting certification.
 export async function fixture() {
   assertDisposableTarget()
+  return buildPOSCheckoutFixture()
+}
+
+export async function invoiceOriginBrowserPOSFixture() {
+  if (process.env.RUN_DELIVERY_INVOICE_ORIGIN_BROWSER_SEED !== "1") throw new Error("Dedicated invoice-origin browser seed required")
+  const { verifyInvoiceFixtureDatabase } = await import("../e2e/delivery-invoice-origin-fixture")
+  await verifyInvoiceFixtureDatabase(db)
+  return buildPOSCheckoutFixture()
+}
+
+async function buildPOSCheckoutFixture() {
   const suffix = randomUUID()
   const organizationId = `org-full-pos-${suffix}`
   const userId = `actor-full-pos-${suffix}`
@@ -23,10 +35,11 @@ export async function fixture() {
   await db.location.create({ data: { id: locationId, organizationId, name: "Test store", code: suffix, type: "STORE", allowNegativeStock: false } })
   await db.customer.create({ data: { id: customerId, organizationId, name: "Test credit customer", code: suffix, creditLimit: 100, currentBalance: 0 } })
   await db.item.create({ data: { id: itemId, organizationId, slug: suffix, sku: suffix, nameEn: "Tracked test item", imageUrls: [], trackInventory: true, sellingPrice: 10, costPrice: 4 } })
-  await db.inventoryLevel.create({ data: { itemId, locationId, quantityOnHand: 5, quantityAvailable: 5, quantityReserved: 0, averageCost: 4, totalValue: 20 } })
   const year = new Date().getUTCFullYear()
   const fiscalYear = await db.fiscalYear.create({ data: { organizationId, name: `Synthetic FY ${year}`, startDate: new Date(Date.UTC(year, 0, 1)), endDate: new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999)) } })
   await db.accountingPeriod.create({ data: { organizationId, fiscalYearId: fiscalYear.id, periodNumber: 1, name: "Synthetic open period", startDate: fiscalYear.startDate, endDate: fiscalYear.endDate } })
+  const opening = await postOpeningStock({ organizationId, itemId, locationId, createdById: userId, quantity: 5, unitCost: 4 })
+  if (opening.movementTransactionIds.length !== 1 || !opening.totalCost.eq(20)) throw new Error("Expected a five-unit synthetic opening at cost 4")
   const accounts = await Promise.all([
     { code: "TEST_AR", type: "ASSET", normalBalance: "DEBIT" },
     { code: "TEST_CASH", type: "ASSET", normalBalance: "DEBIT" },

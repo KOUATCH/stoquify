@@ -40,7 +40,7 @@ export async function readClosePayableBalances(client: Prisma.TransactionClient,
       OR: [{ status: { in: ["POSTED", "PAYMENT_PENDING", "PAID", "DISPUTED"] } },
         { postedAt: { not: null } }, { ledgerPostingBatchId: { not: null } }],
     },
-    include: { paymentAllocations: { include: { supplierPayment: true } }, supplierCreditNotes: true, matchExceptions: true },
+    include: { paymentAllocations: { include: { supplierPayment: true } }, supplierCreditNotes: true, invoiceOnlyCredits: { include: { lines: true } }, matchExceptions: true },
     orderBy: { id: "asc" },
   })
   const financials = await resolveAPHistoryFinancials(client, input.organizationId, invoices, [], input.recordedThrough, "XAF")
@@ -61,10 +61,13 @@ export async function readClosePayableBalances(client: Prisma.TransactionClient,
       return row.organizationId !== input.organizationId || row.createdAt > input.recordedThrough || !(resolved || approved)
     })) reasons.push("UNRESOLVED_MATCH_EXCEPTION")
     if (!balance) reasons.push("UNVERIFIED_BALANCE")
-    if (!batches.some(batch => batch.id === invoice.ledgerPostingBatchId && batch.sourceType === "SUPPLIER_INVOICE" && batch.sourceId === invoice.id)) reasons.push("MISSING_LEDGER_POSTING")
+    const reversalDate = financials.reversedInvoiceDates.get(invoice.id)
+    if (!reversalDate && !batches.some(batch => batch.id === invoice.ledgerPostingBatchId && batch.sourceType === "SUPPLIER_INVOICE" && batch.sourceId === invoice.id)) reasons.push("MISSING_LEDGER_POSTING")
     if (!invoice.postedAt || invoice.postedAt > input.recordedThrough || invoice.updatedAt > input.recordedThrough ||
       invoice.paymentAllocations.some(row => row.supplierPayment.paymentDate > input.economicThrough) ||
-      invoice.supplierCreditNotes.some(row => row.creditDate > input.economicThrough)) reasons.push("CUTOFF_EVIDENCE_UNAVAILABLE")
+      invoice.supplierCreditNotes.some(row => row.creditDate > input.economicThrough) ||
+      (invoice.invoiceOnlyCredits ?? []).some(row => row.creditDate > input.economicThrough) ||
+      (reversalDate && new Date(`${reversalDate}T00:00:00Z`) > input.economicThrough)) reasons.push("CUTOFF_EVIDENCE_UNAVAILABLE")
     if (balance && (new Prisma.Decimal(balance.outstanding).lt(0) || invoice.amountPaid.lt(0) || invoice.total.lt(0))) reasons.push("INVALID_BALANCE")
     if (balance && invoice.status === "PAID" && !new Prisma.Decimal(balance.outstanding).eq(0)) reasons.push("PAID_BALANCE_MISMATCH")
     const outstanding = reasons.length ? null : balance!.outstanding

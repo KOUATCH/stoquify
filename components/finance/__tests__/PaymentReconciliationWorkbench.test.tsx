@@ -11,6 +11,7 @@ import { stepUpWithPasswordAction } from "@/actions/security/step-up-auth.action
 jest.mock("next-intl/routing", () => ({ defineRouting: (config: unknown) => config }))
 jest.mock("@/hooks/usePermissions", () => ({ usePermissions: jest.fn(() => ({ organizationId: "org-1", permissionState: "ready", refreshPermissions: jest.fn(), hasPermission: () => true, user: { id: "checker-1" } })) }))
 jest.mock("@/actions/security/step-up-auth.actions", () => ({ stepUpWithPasswordAction: jest.fn() }))
+jest.mock("@/actions/purchasing/supplier-payment-return.actions", () => ({ getSupplierReturnQueue: jest.fn(), getSupplierReturnReview: jest.fn(), sendSupplierReturnToFinance: jest.fn() }))
 jest.mock("@/actions/payments/alert-scan-recovery.actions", () => ({ readAlertScanRecoveryAction: jest.fn().mockResolvedValue({ ok: false, code: "UNAVAILABLE" }), recoverAlertScanPageAction: jest.fn() }))
 
 jest.mock("lucide-react", () => {
@@ -741,7 +742,8 @@ describe("PaymentTrustBanner", () => {
     const inbox = within(screen.getByRole("region", { name: "inbox.title" }))
     expect(inbox.getByRole("status")).toHaveTextContent(`inbox.scan.states.${state}`)
     expect(inbox.getByRole("status")).toHaveTextContent("inbox.scan.description")
-    await waitFor(() => expect(screen.getByRole("button", { name: "Check recovery status" })).toBeEnabled())
+    const refresh = screen.getByRole("button", { name: "Check recovery status" })
+    await waitFor(() => expect(refresh).toBeEnabled())
   })
   it("shows all returned observations with exact recorded currency and honest status", () => {
     setupWorkbench(workbenchData(), { ...dashboard, notificationQueue: Array.from({ length: 25 }, (_, i) => ({ id: `notice-${i}`, type: "payment-reconciliation.exception.created", severity: "HIGH", ownerId: null, dueAt: null, amount: i === 0 ? "9007199254740993.25" : i === 1 ? "5.50" : "1.00", currency: i === 0 ? "XAF" : i === 1 ? "USD" : null, status: "UNREAD", source: "RECONCILIATION_RUN", createdAt: "2026-09-09T10:00:00Z", evidenceRef: {} })) })

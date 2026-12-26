@@ -80,7 +80,10 @@ type NormalizedAllocation = {
   amount: Prisma.Decimal
 }
 
+type ApprovedReceiptCredit = { id: string; amount: Prisma.Decimal; liabilityAccountId: string; arAccountId: string }
+
 type NormalizedCommand = {
+  receiptCredit?: ApprovedReceiptCredit
   parsed: ParsedCollectCustomerSettlementInput
   amount: Prisma.Decimal
   settlementDate: Date
@@ -211,6 +214,7 @@ function allocationIdentity(allocation: { salesOrderId?: string | null; customer
 function normalizeCommand(
   input: CollectCustomerSettlementInput,
   organizationId: string,
+  receiptCredit?: ApprovedReceiptCredit,
 ): NormalizedCommand {
   const parsed = collectCustomerSettlementInputSchema.parse(input)
   const amount = money(parsed.amount, "Settlement amount")
@@ -241,7 +245,7 @@ function normalizeCommand(
       new Prisma.Decimal(0),
     )
     .toDecimalPlaces(2)
-  if (!allocatedTotal.eq(amount)) {
+  if (!allocatedTotal.plus(receiptCredit?.amount ?? 0).eq(amount)) {
     throw new BusinessRuleError(
       "Settlement allocations must exactly equal the settlement amount",
     )
@@ -249,6 +253,7 @@ function normalizeCommand(
 
   const idempotencyPayloadHash = hashBusinessPayload({
     operation: "collectCustomerSettlement",
+    ...(receiptCredit ? { receiptCreditId: receiptCredit.id, unappliedAmount: receiptCredit.amount.toFixed(2) } : {}),
     sourceVersion: CUSTOMER_SETTLEMENT_SOURCE_VERSION,
     organizationId,
     customerId: parsed.customerId,
@@ -268,6 +273,7 @@ function normalizeCommand(
 
   return {
     parsed,
+    receiptCredit,
     amount,
     settlementDate,
     allocations,
@@ -303,7 +309,7 @@ function assertReplayMatches(
     .sort()
   const requestedAllocations = command.allocations.map(
     (allocation) => `${allocationIdentity(allocation)}:${allocation.amount.toFixed(2)}`,
-  )
+  ).sort()
   if (storedAllocations.join("|") !== requestedAllocations.join("|")) {
     throw new ConflictError("Customer settlement replay allocations do not match")
   }
@@ -406,6 +412,7 @@ async function postCustomerSettlementInTx(
     currency: string
     documentHash: string
     idempotencyPayloadHash: string
+    receiptCredit?: ApprovedReceiptCredit
     providerAuthority?: CustomerSettlementPaymentAuthority | null
   },
 ): Promise<SettlementPostingResult> {
@@ -523,6 +530,19 @@ async function postCustomerSettlementInTx(
         mappingKey,
       }
     })
+
+  if (input.receiptCredit) {
+    const credit = input.receiptCredit
+    const ar = postingLines.find(line => line.mappingKey === "ACCOUNTS_RECEIVABLE" && line.side === "CREDIT")
+    if (!ar || ar.accountId !== credit.arAccountId || !ar.credit.eq(input.amount) || !input.providerAuthority ||
+        postingLines.length !== 2 || !credit.amount.gt(0) || !credit.amount.lt(input.amount)) {
+      throw new BusinessRuleError("Review the bank and receivables rule before posting the customer credit.")
+    }
+    ar.credit = ar.credit.minus(credit.amount)
+    postingLines.push({ accountId: credit.liabilityAccountId, lineNumber: postingLines.length + 1,
+      description: "Approved unapplied customer credit", debit: new Prisma.Decimal(0), credit: credit.amount,
+      side: PostingRuleLineSide.CREDIT, mappingKey: "CUSTOMER_UNAPPLIED_CREDIT" })
+  }
 
   const expectedRailMappingByMethod: Partial<Record<PaymentMethod, string>> = {
     [PaymentMethod.CASH]: "CASH_ON_HAND",
@@ -722,6 +742,30 @@ async function postCustomerSettlementInTx(
   }
 }
 
+async function loadAllocatableInvoiceInTx(
+  tx: Prisma.TransactionClient, organizationId: string, customerId: string,
+  documentId: string, settlementDate: Date,
+) {
+  const { document, latestState } = await loadCustomerReceivableWithLatestState(tx, organizationId, documentId)
+  if (document.customerId !== customerId || !["ISSUED", "PARTIALLY_PAID"].includes(latestState.status)) {
+    throw new BusinessRuleError("Select an open invoice for this customer.")
+  }
+  if (document.openingRevisionId) {
+    if (settlementDate < document.issuedAt) {
+      throw new BusinessRuleError("Settlement must reference this customer's active opening receivable on or after cutover.")
+    }
+  } else {
+    const sale = document.sourceSalesOrderId && await tx.salesOrder.findFirst({
+      where: { id: document.sourceSalesOrderId, organizationId, customerId, deletedAt: null },
+      select: { id: true },
+    })
+    if (!sale || compactDate(settlementDate) < compactDate(document.invoiceDate)) {
+      throw new BusinessRuleError("Select a posted invoice dated on or before settlement for this customer.")
+    }
+  }
+  return { document, state: latestState, replayed: true }
+}
+
 async function collectCustomerSettlementInTx(
   tx: Prisma.TransactionClient,
   command: NormalizedCommand,
@@ -842,7 +886,7 @@ async function collectCustomerSettlementInTx(
   })
 
   const salesOrderIds = command.allocations.flatMap(allocation => allocation.salesOrderId ? [allocation.salesOrderId] : [])
-  const salesOrders = await tx.salesOrder.findMany({
+  const salesOrders = salesOrderIds.length ? await tx.salesOrder.findMany({
     where: {
       id: { in: salesOrderIds },
       organizationId,
@@ -850,14 +894,16 @@ async function collectCustomerSettlementInTx(
       deletedAt: null,
     },
     select: { id: true, orderNumber: true },
-  })
+  }) : []
   if (salesOrders.length !== salesOrderIds.length) {
     throw new BusinessRuleError(
       "Settlement allocations must reference this customer's sales orders",
     )
   }
 
-  const receivableBySalesOrder = new Map<
+  const resolvedDocuments = new Set<string>()
+  const sourceOrderIds = new Set(salesOrderIds)
+  const receivableByAllocation = new Map<
     string,
     Awaited<ReturnType<typeof ensurePostedCustomerReceivableDocumentInTx>>
   >()
@@ -870,14 +916,17 @@ async function collectCustomerSettlementInTx(
       metadata: {
         settlementCorrelationId: command.parsed.correlationId,
       },
-    }) : await (async () => {
-      const loaded = await loadCustomerReceivableWithLatestState(tx, organizationId, allocation.customerReceivableDocumentId!)
-      if (!loaded.document.openingRevisionId || loaded.document.customerId !== customer.id ||
-        !["ISSUED", "PARTIALLY_PAID"].includes(loaded.latestState.status) || command.settlementDate < loaded.document.issuedAt) {
-        throw new BusinessRuleError("Settlement must reference this customer's active opening receivable on or after cutover.")
-      }
-      return { document: loaded.document, state: loaded.latestState, replayed: true }
-    })()
+    }) : await loadAllocatableInvoiceInTx(
+      tx, organizationId, customer.id, allocation.customerReceivableDocumentId!, command.settlementDate,
+    )
+    if (receivable.document.currency !== currency) {
+      throw new BusinessRuleError("The invoice currency must match the settlement currency.")
+    }
+    if (resolvedDocuments.has(receivable.document.id)) {
+      throw new BusinessRuleError("The same receivable document appears in more than one allocation.")
+    }
+    resolvedDocuments.add(receivable.document.id)
+    if (receivable.document.sourceSalesOrderId) sourceOrderIds.add(receivable.document.sourceSalesOrderId)
     const openAmount = receivable.state.unpaidAmount
     if (openAmount.lte(0)) {
       throw new BusinessRuleError(
@@ -889,7 +938,7 @@ async function collectCustomerSettlementInTx(
         "Settlement allocation exceeds the receivable document open balance",
       )
     }
-    receivableBySalesOrder.set(allocationIdentity(allocation), receivable)
+    receivableByAllocation.set(allocationIdentity(allocation), receivable)
   }
 
   const number = settlementNumber(
@@ -917,6 +966,7 @@ async function collectCustomerSettlementInTx(
       notes: command.parsed.notes ?? null,
       metadata: json({
         gate: "phase-5-slice-435-customer-settlement",
+        ...(command.receiptCredit ? { unappliedCustomerCreditId: command.receiptCredit.id } : {}),
         sourceVersion: CUSTOMER_SETTLEMENT_SOURCE_VERSION,
         allocationCount: command.allocations.length,
         idempotencyPayloadHash: command.idempotencyPayloadHash,
@@ -929,7 +979,7 @@ async function collectCustomerSettlementInTx(
   const customerReceivableDocumentIds: string[] = []
   const settlementAllocations: Array<{ id: string }> = []
   for (const allocation of command.allocations) {
-    const receivable = receivableBySalesOrder.get(allocationIdentity(allocation))
+    const receivable = receivableByAllocation.get(allocationIdentity(allocation))
     if (!receivable) {
       throw new ConflictError(
         "Settlement allocation receivable document evidence is missing",
@@ -982,6 +1032,7 @@ async function collectCustomerSettlementInTx(
     documentHash: command.parsed.documentHash.toLowerCase(),
     idempotencyPayloadHash: command.idempotencyPayloadHash,
     providerAuthority,
+    receiptCredit: command.receiptCredit,
   })
   if (providerAuthority) {
     await claimCustomerSettlementPaymentAuthority(tx, {
@@ -1005,7 +1056,7 @@ async function collectCustomerSettlementInTx(
       currency,
       method: command.parsed.method,
       allocationIds: settlementAllocations.map((allocation) => allocation.id),
-      salesOrderIds,
+      salesOrderIds: [...sourceOrderIds],
       customerReceivableDocumentIds,
       customerLedgerEntryIds: ledgerEntryIds,
       ledgerPostingBatchId: posting.postingBatchId,
@@ -1052,6 +1103,7 @@ async function collectCustomerSettlementInTx(
       postedBusinessEventId: eventResult.event.id,
       metadata: json({
         gate: "phase-5-slice-435-customer-settlement",
+        ...(command.receiptCredit ? { unappliedCustomerCreditId: command.receiptCredit.id } : {}),
         sourceVersion: CUSTOMER_SETTLEMENT_SOURCE_VERSION,
         allocationCount: settlementAllocations.length,
         idempotencyPayloadHash: command.idempotencyPayloadHash,
@@ -1106,6 +1158,9 @@ async function runSerializable<T>(
       })
     } catch (error) {
       if (error instanceof ApplicationError) throw error
+      if (error instanceof Error && error.message.includes("bank receipt has a customer credit proposal")) {
+        throw new ConflictError("This bank receipt has a proposal awaiting independent Finance approval or decline.")
+      }
       if (isPrismaCode(error, "P2002")) throw error
       if (
         isPrismaCode(error, "P2034") &&
@@ -1128,6 +1183,15 @@ async function runSerializable<T>(
   }
 
   throw new ConflictError("Customer settlement transaction could not be serialized")
+}
+
+/** Called only within the independent receipt approval transaction. The database
+ * requires its native approval and balanced liability event before commit. */
+export function postApprovedReceiptSettlementInTx(
+  tx: Prisma.TransactionClient, input: CollectCustomerSettlementInput, control: CustomerSettlementControlContext,
+  credit: ApprovedReceiptCredit,
+) {
+  return collectCustomerSettlementInTx(tx, normalizeCommand(input, control.organizationId, credit), control)
 }
 
 export async function collectCustomerSettlementWithControls(

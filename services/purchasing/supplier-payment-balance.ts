@@ -1,6 +1,9 @@
 import { Prisma, SupplierInvoiceStatus } from "@prisma/client"
 import { BusinessRuleError } from "@/services/_shared/action-errors"
 import { readSupplierCreditAllocationProof, type CreditEvidenceReader } from "./supplier-credit-allocation"
+import { assertInvoiceOnlyCreditEvidence } from "./invoice-only-credit-evidence"
+
+type BalanceReader = Pick<Prisma.TransactionClient, "supplierCreditNote" | "supplierInvoiceCredit" | "supplierLedgerEntry"> & CreditEvidenceReader
 
 type InvoiceBalance = { id: string; organizationId: string; supplierId: string; currency: string; total: Prisma.Decimal | string; amountPaid: Prisma.Decimal | string }
 
@@ -11,7 +14,7 @@ export function supplierInvoiceBalanceStatus(outstanding: Prisma.Decimal, amount
 }
 
 /** Caller holds the invoice lock and has completed the credit or reversal in this transaction. */
-export async function refreshSupplierInvoiceBalanceStatus(tx: Pick<Prisma.TransactionClient, "supplierInvoice" | "supplierCreditNote"> & CreditEvidenceReader, organizationId: string, invoice: InvoiceBalance) {
+export async function refreshSupplierInvoiceBalanceStatus(tx: Pick<Prisma.TransactionClient, "supplierInvoice"> & BalanceReader, organizationId: string, invoice: InvoiceBalance) {
   const balances = await readSupplierPaymentBalances(tx, organizationId, [invoice], invoice.currency)
   const outstanding = balances.get(invoice.id)!
   const status = supplierInvoiceBalanceStatus(outstanding, new Prisma.Decimal(invoice.amountPaid))
@@ -21,15 +24,19 @@ export async function refreshSupplierInvoiceBalanceStatus(tx: Pick<Prisma.Transa
 
 export async function lockSupplierPaymentSources(tx: Pick<Prisma.TransactionClient, "$queryRaw">, organizationId: string, supplierId: string, invoiceIds: string[]) {
   const ids = [...new Set(invoiceIds)].sort()
-  if (ids.length) await tx.$queryRaw`SELECT id FROM supplier_invoices WHERE "organizationId" = ${organizationId} AND id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`
   await tx.$queryRaw`SELECT id FROM suppliers WHERE "organizationId" = ${organizationId} AND id = ${supplierId} FOR UPDATE`
+  if (ids.length) await tx.$queryRaw`SELECT id FROM supplier_invoices WHERE "organizationId" = ${organizationId} AND "supplierId" = ${supplierId} AND id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`
 }
 
 /** Credit records are immutable posting facts; release must reread them after locking its invoices. */
-export async function readSupplierPaymentBalances(tx: Pick<Prisma.TransactionClient, "supplierCreditNote"> & CreditEvidenceReader, organizationId: string, invoices: InvoiceBalance[], currency: string) {
+export async function readSupplierPaymentBalances(tx: BalanceReader, organizationId: string, invoices: InvoiceBalance[], currency: string) {
   const credits = await tx.supplierCreditNote.findMany({
     where: { organizationId, supplierInvoiceId: { in: invoices.map(invoice => invoice.id) } },
     select: { id: true, organizationId: true, supplierId: true, supplierInvoiceId: true, currency: true, total: true, direction: true, reversalOfSupplierCreditNoteId: true, postedBusinessEventId: true },
+  })
+  const adjustments = await tx.supplierInvoiceCredit.findMany({
+    where: { organizationId, supplierInvoiceId: { in: invoices.map(invoice => invoice.id) } },
+    include: { lines: true },
   })
   const balances = new Map<string, Prisma.Decimal>()
   for (const invoice of invoices) {
@@ -48,6 +55,13 @@ export async function readSupplierPaymentBalances(tx: Pick<Prisma.TransactionCli
         reversed.add(original.id)
         netCredit = netCredit.minus(note.total)
       } else netCredit = netCredit.plus(note.total)
+    }
+    for (const adjustment of adjustments.filter(row => row.supplierInvoiceId === invoice.id)) {
+      if (adjustment.organizationId !== organizationId || adjustment.supplierId !== invoice.supplierId || adjustment.currency !== currency) {
+        throw new BusinessRuleError("Invoice-only credit evidence must be reconciled before payment.")
+      }
+      await assertInvoiceOnlyCreditEvidence(tx, adjustment)
+      netCredit = netCredit.plus(adjustment.total)
     }
     balances.set(invoice.id, new Prisma.Decimal(invoice.total).minus(invoice.amountPaid).minus(netCredit).toDecimalPlaces(2))
   }

@@ -3,9 +3,8 @@
 import { z } from "zod"
 
 import { canUsePermission } from "@/lib/security/rbac"
-import { db } from "@/prisma/db"
 import { ForbiddenError } from "@/services/_shared/action-errors"
-import { readPOSActivityAttention } from "@/services/pos/pos-activity-attention.service"
+import { readPOSActivityAttention, readPOSAttentionRegister } from "@/services/pos/pos-activity-attention.service"
 import type { POSActivityAttentionData, POSAttentionOffline } from "@/services/pos/pos-activity-attention.types"
 import { posReadResult } from "@/services/pos/pos-read-result"
 
@@ -28,15 +27,7 @@ async function readCurrentOfflineState(
   if (!canUsePermission(ctx, "pos.transactions.read")) return null
   if (!input.terminalId) return { state: "choose_register" }
 
-  const register = await db.pOSStation.findFirst({
-    where: {
-      id: input.terminalId,
-      organizationId: ctx.orgId,
-      ...(input.locationId ? { locationId: input.locationId } : {}),
-      location: { organizationId: ctx.orgId },
-    },
-    select: { id: true, locationId: true },
-  })
+  const register = await readPOSAttentionRegister(ctx.orgId, input.terminalId, input.locationId)
   if (!register) return { state: "unavailable" }
 
   const result = await getOfflineSyncDashboardAction({ locationId: register.locationId, terminalId: register.id, limit: 10 })

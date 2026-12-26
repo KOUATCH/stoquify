@@ -6,6 +6,7 @@ import { NotFoundError } from "@/services/_shared/action-errors"
 import type { CustomerStatementSnapshotResult } from "./customer-statement.service"
 import { canRetryUnsentStatement, statementRecoveryRevision } from "./customer-statement-delivery-recovery"
 import { statementRecoveryQueueSelect } from "./customer-statement-retry.service"
+import { retainedStatementCreditSummary } from "./customer-receipt-credit-statement"
 
 const id = z.string().trim().min(1).max(191)
 export const customerStatementHistoryInputSchema = z.object({
@@ -77,7 +78,7 @@ export async function getCustomerStatementRecord(
   const { customerId, statementId, cursor, limit } = customerStatementRecordInputSchema.parse(query)
   return client.$transaction(async tx => {
     await requireCustomer(tx, organizationId, customerId)
-    const snapshot = await tx.customerStatementSnapshot.findFirst({ where: { organizationId, customerId, id: statementId }, select: snapshotSelect })
+    const snapshot = await tx.customerStatementSnapshot.findFirst({ where: { organizationId, customerId, id: statementId }, select: { ...snapshotSelect, statementPayload: true } })
     if (!snapshot) throw new NotFoundError("Customer statement not found")
     const scope = { organizationId, statementSnapshotId: statementId }
     const anchor = cursor ? await tx.customerStatementDelivery.findFirst({ where: { ...scope, id: cursor }, select: { id: true, createdAt: true } }) : null
@@ -97,7 +98,7 @@ export async function getCustomerStatementRecord(
     })
     const checkedAt = new Date()
     return {
-      customerId, checkedAt: checkedAt.toISOString(), statement: summary(snapshot),
+      customerId, checkedAt: checkedAt.toISOString(), statement: { ...summary(snapshot), ...retainedStatementCreditSummary(snapshot.statementPayload) },
       deliveries: page.map(row => {
         const state = row.states[0], queue = outbox.find(item => item.id === row.outboxId)
         const tokenStatus = row.token.revokedAt || row.token.status === "REVOKED" ? "REVOKED" as const

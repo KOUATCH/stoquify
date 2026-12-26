@@ -1,3 +1,4 @@
+import { isSupplierPaymentControlCode, type SupplierPaymentControlCode } from "@/lib/error-handling/supplier-payment-codes"
 import {
   normalizeToCanonicalError,
   type CanonicalError,
@@ -10,8 +11,7 @@ export type SafeActionStatus = CanonicalErrorStatus
 
 export type ApplicationErrorCode =
   | "SUSPENSE_CURRENCY_EVIDENCE_REQUIRED"
-  | "EXECUTION_EVIDENCE_REQUIRED"
-  | "PERIOD_UNAVAILABLE"
+  | SupplierPaymentControlCode
   | "REVIEW_REQUIRED"
   | "ARCHIVE_STATUS"
   | "RETAINED_OBLIGATIONS"
@@ -19,6 +19,9 @@ export type ApplicationErrorCode =
   | "REFERENCE_UNAVAILABLE"
   | "RECEIPT_EVIDENCE_REQUIRED"
   | "INVOICE_EVIDENCE_REQUIRED"
+  | "INVOICE_CAPTURE_UNSUPPORTED"
+  | "INVOICE_CAPTURE_UNAVAILABLE"
+  | "INVOICE_CAPTURE_DUPLICATE"
   | "VALIDATION_ERROR"
   | "AUTH_REQUIRED"
   | "FORBIDDEN"
@@ -41,6 +44,7 @@ export type ApplicationErrorCode =
   | "INTERNAL_ERROR"
 
 export class ApplicationError extends Error {
+  readonly retryable?: boolean
   constructor(
     public readonly code: ApplicationErrorCode,
     message: string,
@@ -71,6 +75,13 @@ export class ConflictError extends ApplicationError {
   constructor(message: string) {
     super("CONFLICT", message, 409)
     this.name = "ConflictError"
+  }
+}
+
+export class RetryableConcurrencyError extends ApplicationError {
+  readonly retryable = true
+  constructor(message: string) {
+    super("CONCURRENCY_CONFLICT", message, 409)
   }
 }
 
@@ -151,6 +162,7 @@ export function getPrismaKnownRequestField(error: unknown): string {
 }
 
 function legacyCode(code: CanonicalError["code"]): ApplicationErrorCode {
+  if (isSupplierPaymentControlCode(code)) return code
   switch (code) {
     case "SUSPENSE_CURRENCY_EVIDENCE_REQUIRED":
     case "REVIEW_REQUIRED":
@@ -187,6 +199,7 @@ export function toCanonicalActionError(
   if (isApplicationError(error)) {
     return normalizeToCanonicalError(error, {
       ...options,
+      retryable: options.retryable ?? error.retryable,
       metadata: {
         ...error.metadata,
         ...options.metadata,

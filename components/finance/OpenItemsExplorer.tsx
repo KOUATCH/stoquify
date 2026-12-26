@@ -39,12 +39,21 @@ export function OpenItemsFilters({ scope, report, locale, onChange, search, setS
 
 export function OpenItemDetails({ row, locale, timezone, history, view, workflowLinks = [] }: { row: OpenItemsRow; locale: "en" | "fr"; timezone: string; history?: string; view: OpenItemsScope["view"]; workflowLinks?: OpenItemsWorkflowLink[] }) {
   const t = copy[locale]
-  const money = (value: string | null) => value === null ? t.unknown : `${formatSalesDecimal(value, locale)} ${row.currency}`
   return <DetailDrawer title={`${t.details} · ${row.reference}`} description={t.evidence} closeLabel={t.close} trigger={<Button variant="link" className="h-auto whitespace-normal p-0 text-left" aria-label={`${t.details}: ${row.reference}`}>{row.reference}</Button>} actions={history ? [{ label: t.history, href: history }] : []}>
+    <InvoiceDetailBody row={row} locale={locale} timezone={timezone} view={view} workflowLinks={workflowLinks} />
+  </DetailDrawer>
+}
+
+function InvoiceDetailBody({ row, locale, timezone, view, workflowLinks }: {
+  row: OpenItemsRow; locale: "en" | "fr"; timezone: string; view: OpenItemsScope["view"]; workflowLinks: OpenItemsWorkflowLink[]
+}) {
+  const t = copy[locale]
+  const money = (value: string | null) => value === null ? t.unknown : `${formatSalesDecimal(value, locale)} ${row.currency}`
+  return <>
     <p className="font-semibold">{row.counterparty}</p><p>{t.states[row.state as keyof typeof t.states] ?? row.state}</p>
     <dl className="mt-4 space-y-3">{([[t.original, money(row.original)], [t.allocated, money(row.allocated)], [t.credits, money(row.credits)], [t.remaining, money(row.outstanding)], [t.due, row.dueDate ? new Intl.DateTimeFormat(locale, { timeZone: timezone, dateStyle: "medium" }).format(new Date(row.dueDate)) : t.unknown]]).map(([label, value]) => <div key={label}><dt className="text-sm text-[var(--dash-text-soft)]">{label}</dt><dd className="tabular-nums">{value}</dd></div>)}</dl>
     <p className="mt-4 text-sm">{locale === "fr" ? "L’historique sélectionne cette facture dans son périmètre de tiers. Les autres parcours ouvrent leur périmètre organisationnel ; leurs filtres et autorisations s’appliquent séparément." : "History selects this invoice in its counterparty scope. Other workflows open broader organization scope; their filters and permissions apply separately."}</p>
     {workflowLinks.length > 0 && <nav className="mt-4 flex flex-wrap gap-3" aria-label={locale === "fr" ? "Parcours disponibles" : "Available workflows"}>{workflowLinks.map(link => <Link className="underline focus-visible:outline" key={link.href} href={link.href}>{link.label}</Link>)}</nav>}
     {view === "receivables" && workflowLinks.length > 0 && <p className="mt-3 text-sm">{locale === "fr" ? "Les contestations et promesses proviennent des relevés clients. Une promesse n’est pas un encaissement et ne réduit pas ce solde. Ouvrir le parcours n’envoie aucune relance." : "Disputes and promises come from customer statements. A promise is not a receipt and does not reduce this balance. Opening the workflow sends no reminder."}</p>}
-  </DetailDrawer>
+  </>
 }

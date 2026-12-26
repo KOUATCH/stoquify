@@ -142,6 +142,10 @@ export function CustomerStatementHistory({ customerId, locale, initialStatementI
       <h3 className="text-lg font-bold">{record.statement.statementNumber} · {tr("Version", "Version")} {record.statement.version}</h3>
       <p className="text-xs">{tr("Checked", "Vérifié le")} : {date(record.checkedAt)}</p>
       <p className="text-sm">{tr("Recorded closing balance", "Solde de clôture enregistré")} : {record.statement.closingBalance} {record.statement.currency}</p>
+      {record.statement.customerCredit && <dl className="text-sm tabular-nums">
+        <dt>{tr("Available customer credit", "Crédit client disponible")}</dt><dd>{record.statement.customerCredit.closing} {record.statement.currency}</dd>
+        <dt>{tr("Net customer balance", "Solde client net")}</dt><dd>{record.statement.customerCredit.netCustomerBalance} {record.statement.currency}</dd>
+      </dl>}
       <p className="text-sm">{tr("As of", "À la date du")} : {date(record.statement.asOf)} · {tr("Recorded through", "Enregistré jusqu’au")} : {date(record.statement.recordedThrough)}</p>
       <p className="text-sm">{tr("Queuing or provider acceptance does not prove recipient delivery or reading. Revoking a link stops its access; it does not cancel or reverse customer obligations.", "La mise en file ou l’acceptation par le fournisseur ne prouve ni la livraison ni la lecture. Révoquer un lien bloque son accès ; cela n’annule pas les obligations du client.")}</p>
       {record.statement.truncated ? <p role="status">{tr("This incomplete snapshot cannot be used for delivery.", "Cet instantané incomplet ne peut pas être utilisé pour un envoi.")}</p> : null}

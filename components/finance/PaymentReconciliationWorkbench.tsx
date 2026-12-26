@@ -1,6 +1,7 @@
 "use client"
 import { ReconciliationAlertProcessing } from "./ReconciliationAlertProcessing"
 import { AlertScanRecovery } from "./AlertScanRecovery"
+import { SupplierPaymentReturnQueue } from "@/components/purchasing/SupplierPaymentReturnReviewPanel"
 
 import { WorkspaceSectionNavigation } from "@/components/dashboard/WorkspaceSectionNavigation"
 
@@ -726,6 +727,10 @@ export default function PaymentReconciliationWorkbench({ initialSignRunId }: { i
           </div>
         </div>
       </section>
+
+      {authority.permissionState === "ready" && authority.organizationId && authority.user?.id &&
+        authority.hasPermission("payments.reconciliation.read") && authority.hasPermission("accounting.journal.read") &&
+        <SupplierPaymentReturnQueue key={actorScopeKey} organizationId={authority.organizationId} actorId={authority.user.id} locale={locale}/>}
 
       {errorMessage ? (
         <Card className={dangerPanelClass}>

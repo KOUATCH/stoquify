@@ -11,6 +11,7 @@ import { ProductWorkflowDemo, WorkflowDemoPlaceholder } from "./product-workflow
 import { AccountingWorkflowContext } from "./accounting-workflow-context"
 import { useLandingWorkflowLibrary } from "./landing-workflow-library"
 import { JourneyPreview } from "./journey-preview"
+import { SupplierInvoiceWalkthrough } from "./supplier-invoice-walkthrough"
 import "./product-workflow.css"
 import "./landing-sections.css"
 
@@ -41,14 +42,15 @@ export function CinematicProduct() {
   }, [library.length])
   const selected = library[active]
   return (
-    <section className="showcase workflow-showcase dark-section section" id="product" aria-labelledby="product-heading">
+    <section className="showcase workflow-showcase dark-section section" id="product" aria-labelledby="product-heading" tabIndex={-1}>
       <span id="showcase" className="anchor" />
-      <div className="showcase-heading reveal">
+      <div className="showcase-heading">
         <p className="eyebrow">{t("CONNECTED WORKFLOW LIBRARY", "BIBLIOTHÈQUE DES PARCOURS CONNECTÉS")}</p>
         <h2 id="product-heading">{t("Operations, people and accounts. Connected.", "Opérations, équipes et comptes. Reliés.")}</h2>
         <p className="section-lead">{t("Explore the work across your business and accounting firm. Choose a workflow to see the steps, checks and records it brings together.", "Explorez le travail de votre entreprise et de votre cabinet. Choisissez un parcours pour découvrir ses étapes, contrôles et justificatifs.")}</p>
       </div>
-      <div className="split showcase-inner reveal">
+      <SupplierInvoiceWalkthrough />
+      <div className="split showcase-inner">
         <div className="product-copy">
           <label className="workflow-module-select">
             <span>{t("Choose a workflow", "Choisir un parcours")}</span>

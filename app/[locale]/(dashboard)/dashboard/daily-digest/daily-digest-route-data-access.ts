@@ -13,13 +13,17 @@ export type DailyDigestRouteSurface = {
   permissionDeniedPrimaryHref?: string
 }
 
+export const DAILY_DIGEST_PERMISSIONS = [
+  "dashboard.read", "finance.read", "accounting.close.read", "inventory.read", "analytics.read",
+] as const
+
 export const dailyDigestRouteCatalog: DailyDigestRouteSurface[] = [
   {
     key: "daily-digest",
     route: "/dashboard/daily-digest",
     title: "Daily Digest",
     resource: "KontavaDailyHabitDigest",
-    permissions: ["dashboard.read", "finance.read", "accounting.close.read", "inventory.read", "analytics.read"],
+    permissions: DAILY_DIGEST_PERMISSIONS,
     permissionMode: "any",
     noActiveOrgPrimaryHref: "/dashboard",
     permissionDeniedPrimaryHref: "/dashboard",

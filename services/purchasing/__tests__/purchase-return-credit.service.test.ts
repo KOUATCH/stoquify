@@ -49,6 +49,7 @@ function buildTx() {
     $queryRaw: jest.fn(),
     purchaseReturn: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
     purchaseReturnLine: { findMany: jest.fn() },
+    supplierInvoiceCredit: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
     supplierCreditNote: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
     supplierCreditNoteLine: { findMany: jest.fn() },
     supplierInvoice: { findFirst: jest.fn() },
@@ -417,7 +418,11 @@ describe("purchase return and supplier credit service boundary", () => {
     const eventArgs = (recordBusinessEventInTx as jest.Mock).mock.calls.at(-1)[1]
     f.tx.businessEvent.findFirst.mockResolvedValue({ ...eventArgs, schemaVersion: 1, postingBatchId: null, status: "APPLIED", processedAt: f.date, payloadHash: "payload-hash" })
     f.tx.supplierCreditNote.findFirst.mockResolvedValue({ ...created.supplierCreditNote, reversedBySupplierCreditNote: null })
-    const reversed = await reverseSupplierCreditNote({ organizationId: "org-1", supplierCreditNoteId: created.supplierCreditNote.id, postedById: "actor-1", idempotencyKey: "fractional-reverse-1", creditNoteNumber: "RV-1", creditDate: f.date, documentHash: "sha256:reversal", reason: "Reverse accepted credit" })
+    const command = { organizationId: "org-1", supplierCreditNoteId: created.supplierCreditNote.id, postedById: "actor-1", idempotencyKey: "fractional-reverse-1", creditNoteNumber: "RV-1", creditDate: f.date, documentHash: "sha256:reversal", reason: "Reverse accepted credit" }
+    f.tx.supplierInvoiceCredit.findFirst.mockResolvedValueOnce({ id: "existing-invoice-credit" })
+    await expect(reverseSupplierCreditNote(command)).rejects.toThrow("already been credited")
+    expect(f.tx.supplierCreditNote.create).toHaveBeenCalledTimes(1)
+    const reversed = await reverseSupplierCreditNote(command)
     expect(reversed.ledgerStatus).toBe("NOT_REQUIRED")
     expect(reversed.supplierCreditNote.lines[0].quantity.toFixed(3)).toBe("0.300")
     expect(reversePurchaseCorrectionLedgerInTx).not.toHaveBeenCalled()

@@ -312,6 +312,20 @@ describe("requestManualItemStockAdjustment", () => {
 })
 
 describe("postStockAdjustment", () => {
+  it("protects committed units even when the location permits negative stock", async () => {
+    const record = adjustment()
+    record.location.allowNegativeStock = true
+    mockedDb.stockAdjustment.findFirst.mockResolvedValue(record)
+    mockedDb.inventoryLevel.findUnique.mockResolvedValue(inventoryLevel({
+      quantityAvailable: decimal("1"), quantityReserved: decimal("9"),
+    }))
+    await expect(postStockAdjustment({
+      organizationId: "org-1", adjustmentId: "adjustment-1", approvedById: "approver-1",
+    })).rejects.toThrow("Insufficient inventory")
+    expect(mockedDb.inventoryLevel.updateMany).not.toHaveBeenCalled()
+    expect(mockedDb.inventoryTransaction.create).not.toHaveBeenCalled()
+  })
+
   function arrangePosting(deltas: number[], mutate?: (lines: any[]) => void) {
     const record = adjustment()
     record.lines = deltas.map((delta, index) => ({

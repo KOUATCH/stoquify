@@ -35,6 +35,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useOrgLocationsNew } from "@/hooks/useAllLocationsQueries"
 import { useClientAuth } from "@/hooks/useClientAuth"
+import { TransferCustodyQueue } from "./TransferCustodyPanel"
 import { useTransfers } from "@/hooks/useTransferQueries"
 import type { TransferPriority, TransferStatus } from "@/types/inventoryMovementTypes"
 
@@ -323,7 +324,7 @@ export function TransferDashboard() {
         </section>
 
         <Tabs defaultValue="transfers" className="min-w-0 space-y-5">
-          <TabsList className="dashboard-control grid h-auto w-full grid-cols-2 rounded-lg p-1 sm:w-fit sm:min-w-[24rem]">
+          <TabsList className="dashboard-control flex h-auto w-full flex-wrap rounded-lg p-1 sm:w-fit sm:min-w-[24rem]">
             <TabsTrigger
               value="transfers"
               className="rounded-md text-[var(--dash-text-soft)] data-[state=active]:bg-[var(--dash-brand-soft)] data-[state=active]:text-[var(--dash-text)]"
@@ -336,7 +337,9 @@ export function TransferDashboard() {
             >
               Transfer Analytics
             </TabsTrigger>
+            <TabsTrigger value="custody" className="rounded-md text-[var(--dash-text-soft)] data-[state=active]:bg-[var(--dash-brand-soft)] data-[state=active]:text-[var(--dash-text)]">{workflowCopy("custody.queue")}</TabsTrigger>
           </TabsList>
+          <TabsContent value="custody"><TransferCustodyQueue key={orgId} organizationId={orgId} /></TabsContent>
 
           <TabsContent value="transfers" className="space-y-5">
             <Card className="dashboard-glass-panel min-w-0 overflow-hidden rounded-lg text-[var(--dash-text)]">

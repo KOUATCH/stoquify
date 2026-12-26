@@ -53,25 +53,34 @@ export default function AuthLayout({ children, variant = "login", className }: A
           </Button>
         </div>
       </header>
-      <div className={cn("mx-auto w-full px-4 pb-10 pt-4 sm:pt-8", variant === "register" ? "max-w-2xl" : "max-w-lg", hasWorkspaceGuide && "grid items-start gap-8 lg:max-w-6xl lg:grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] lg:gap-12 lg:px-8", hasWorkspaceGuide && styles.entry)}>
-        <div className="min-w-0">
+      <div className={cn(
+        "mx-auto w-full px-4 pb-10 pt-4 sm:pt-8",
+        hasWorkspaceGuide
+          ? "grid max-w-2xl gap-5 sm:px-6 lg:max-w-7xl lg:grid-cols-2 lg:items-stretch lg:gap-6 lg:px-8"
+          : "max-w-lg",
+        hasWorkspaceGuide && styles.entry,
+      )}>
+        <div data-auth-form-panel={hasWorkspaceGuide || undefined} className={cn("min-w-0", hasWorkspaceGuide && "grid")}>
           {children}
-          {variant === "register" && (
-            <section data-auth-journey className="mt-6 px-1" aria-label={journeyCopy.label}>
-              <h2 className="text-sm font-semibold">{journeyCopy.label}</h2>
-              <ol className="mt-3 grid gap-4 sm:grid-cols-3">
-                {journeyCards.map((item, index) => (
-                  <li key={item.title} data-auth-journey-card className="border-t border-[#9fb4bb]/30 pt-3">
-                    <p className="text-sm font-semibold">{index + 1}. {item.title}</p>
-                    <p className="mt-1 text-xs leading-5 text-[var(--auth-text-soft)]">{item.body}</p>
-                  </li>
-                ))}
-              </ol>
-            </section>
-          )}
         </div>
-        {(variant === "login" || variant === "register") && (
+        {hasWorkspaceGuide && (
           <PublicWorkspaceGuide locale={locale} variant={variant} />
+        )}
+        {variant === "register" && (
+          <section data-auth-journey className="rounded-xl border border-[#9fb4bb]/25 bg-[var(--auth-surface)] p-5 sm:p-7 lg:col-span-2 dark:border-white/10" aria-labelledby="auth-journey-title">
+            <h2 id="auth-journey-title" className="text-lg font-semibold tracking-tight">{journeyCopy.label}</h2>
+            <ol className="mt-4 grid gap-4 sm:grid-cols-3 sm:gap-6">
+              {journeyCards.map((item, index) => (
+                <li key={item.title} data-auth-journey-card className="flex gap-3 border-t border-[#9fb4bb]/30 pt-3 dark:border-white/10">
+                  <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--auth-surface-raised)] text-xs font-semibold text-[var(--auth-brand-action)] dark:text-[var(--auth-brand-ink)]" aria-hidden="true">{index + 1}</span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold">{item.title}</p>
+                    <p className="mt-1 text-sm leading-5 text-[var(--auth-text-soft)]">{item.body}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </section>
         )}
       </div>
     </main>

@@ -16,6 +16,13 @@ beforeEach(() => {
   ;(usePermissions as jest.Mock).mockReturnValue(access)
 })
 function wrapper({ children }: { children: React.ReactNode }) { const [client] = require("react").useState(() => new QueryClient()); return <QueryClientProvider client={client}>{children}</QueryClientProvider> }
+it("shows restricted receipt activity without requesting payments for a receivables-only reader", async () => {
+  const reader = { ...identity, permissionKey: "dashboard.read|finance.receivables.read" }
+  const hook = renderHook(() => useReceivablesCollections("org1", { start: "2026-10-01", end: "2026-10-12" }, reader), { wrapper })
+  await waitFor(() => expect(hook.result.current.data).toEqual({ organizationId: "org1", state: "restricted" }))
+  expect(getReceivablesCollectionsAction).not.toHaveBeenCalled()
+})
+
 it("does not reveal a late receipt result after permission refresh fails", async () => {
   let finish!: (data: unknown) => void
   ;(getReceivablesCollectionsAction as jest.Mock).mockReturnValue(new Promise(resolve => { finish = resolve }))

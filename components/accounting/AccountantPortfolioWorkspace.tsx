@@ -61,8 +61,9 @@ export function AccountantPortfolioWorkspace({ locale = "en", initialInput = {} 
     input.current = JSON.parse(initialKey) as PageInput
     setSearch(input.current.search ?? "")
     void load(input.current)
+    const invalidate = () => { revision.current++ }
     const hide = () => {
-      revision.current++
+      invalidate()
       // Flush before the browser can freeze a private DOM snapshot in BFCache.
       flushSync(() => { setData(null); setPending(true); setFailure(null) })
     }
@@ -72,7 +73,7 @@ export function AccountantPortfolioWorkspace({ locale = "en", initialInput = {} 
     window.addEventListener("pagehide", hide)
     window.addEventListener("pageshow", restore)
     return () => {
-      revision.current++
+      invalidate()
       document.removeEventListener("visibilitychange", visible)
       window.removeEventListener("pagehide", hide)
       window.removeEventListener("pageshow", restore)

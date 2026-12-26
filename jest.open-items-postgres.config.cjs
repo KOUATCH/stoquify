@@ -5,7 +5,7 @@ module.exports = {
   testEnvironment: 'node',
   moduleNameMapper: { '^@/(.*)$': '<rootDir>/$1', '^server-only$': '<rootDir>/scripts/server-only-node-shim.js' },
   transform: { '^.+\\.(js|jsx|ts|tsx)$': 'next/dist/build/swc/jest-transformer' },
-  testMatch: ['**/open-items.postgres.test.ts'],
+  testMatch: ['**/open-items.postgres.test.ts', '**/ar-portfolio-aging.postgres.test.ts'],
   testTimeout: 45000,
   maxWorkers: 1,
 }

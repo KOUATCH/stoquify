@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client"
 import { ZodError } from "zod"
+import { isSupplierPaymentControlCode, type SupplierPaymentControlCode } from "./supplier-payment-codes"
 
 import {
   ErrorCategory,
@@ -13,6 +14,7 @@ import { sanitizeErrorMetadata } from "./error-handler"
 export type CanonicalErrorStatus = 400 | 401 | 403 | 404 | 405 | 409 | 422 | 429 | 500 | 503
 
 export type CanonicalErrorCode =
+  | SupplierPaymentControlCode
   | "SUSPENSE_CURRENCY_EVIDENCE_REQUIRED"
   | "REVIEW_REQUIRED"
   | "VALIDATION_ERROR"
@@ -165,6 +167,7 @@ function severityForStatus(status: CanonicalErrorStatus) {
 }
 
 function categoryForCode(code: CanonicalErrorCode) {
+  if (isSupplierPaymentControlCode(code)) return ErrorCategory.BUSINESS_RULE
   switch (code) {
     case "VALIDATION_ERROR":
       return ErrorCategory.VALIDATION
@@ -439,6 +442,7 @@ function canonicalCodeFromString(
   code: string | undefined,
   status: CanonicalErrorStatus,
 ): CanonicalErrorCode {
+  if (isSupplierPaymentControlCode(code)) return code
   switch (code) {
     case "SUSPENSE_CURRENCY_EVIDENCE_REQUIRED":
     case "REVIEW_REQUIRED":

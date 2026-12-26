@@ -14,7 +14,10 @@ import {
 import { db } from "@/prisma/db"
 
 import { MobileMoneyHmacAdapter, sha256 } from "../adapters/mobile-money-hmac.adapter"
-import { captureProviderEvent } from "../provider-event.service"
+import { captureProviderEvent, captureScopedProviderEvent } from "../provider-event.service"
+import { createAlert } from "@/lib/error-handling/monitoring"
+import { isTransformationEnabledInTx } from "@/services/modules/transformation-access.service"
+jest.mock("@/services/modules/transformation-access.service", () => ({ isTransformationEnabledInTx: jest.fn() }))
 
 jest.mock("@/prisma/db", () => ({
   db: {
@@ -22,9 +25,9 @@ jest.mock("@/prisma/db", () => ({
     $queryRaw: jest.fn(),
     providerAccount: { findFirst: jest.fn() },
     providerEvent: { findFirst: jest.fn(), create: jest.fn() },
-    paymentReconciliationInboxItem: { upsert: jest.fn() },
-    paymentException: { create: jest.fn() },
-    businessEvent: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
+    paymentReconciliationInboxItem: { upsert: jest.fn(), create: jest.fn(), findFirst: jest.fn() },
+    paymentException: { create: jest.fn(), findFirst: jest.fn() },
+    businessEvent: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     ledgerAuditEvent: { create: jest.fn() },
     closeRun: { findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
     closePackExport: { findFirst: jest.fn(), update: jest.fn() },
@@ -43,9 +46,9 @@ const mockedDb = db as unknown as {
   $queryRaw: jest.Mock
   providerAccount: { findFirst: jest.Mock }
   providerEvent: { findFirst: jest.Mock; create: jest.Mock }
-  paymentReconciliationInboxItem: { upsert: jest.Mock }
-  paymentException: { create: jest.Mock }
-  businessEvent: { findUnique: jest.Mock; create: jest.Mock; update: jest.Mock }
+  paymentReconciliationInboxItem: { upsert: jest.Mock; create: jest.Mock; findFirst: jest.Mock }
+  paymentException: { create: jest.Mock; findFirst: jest.Mock }
+  businessEvent: { findUnique: jest.Mock; findFirst: jest.Mock; create: jest.Mock; update: jest.Mock }
   ledgerAuditEvent: { create: jest.Mock }
   closeRun: { findMany: jest.Mock; findFirst: jest.Mock; update: jest.Mock }
   closePackExport: { findFirst: jest.Mock; update: jest.Mock }
@@ -106,6 +109,8 @@ describe("provider event ingestion", () => {
     mockedDb.providerAccount.findFirst.mockResolvedValue({
       id: "provider-account-1",
       status: ProviderAccountStatus.ACTIVE,
+      providerCode: adapter.providerCode,
+      currencyCode: "XAF",
     })
     mockedDb.providerEvent.findFirst.mockResolvedValue(null)
     mockedDb.providerEvent.create.mockResolvedValue({ id: "provider-event-1" })
@@ -253,6 +258,9 @@ describe("provider event ingestion", () => {
     const rawBody = rawEvent()
     mockedDb.providerEvent.findFirst.mockResolvedValue({
       id: "provider-event-1",
+      signatureValid: true,
+      status: ProviderEventStatus.VERIFIED,
+      correlationId: "original",
       rawPayloadHash: sha256(adapter.canonicalPayload(rawBody)),
     })
 
@@ -267,6 +275,8 @@ describe("provider event ingestion", () => {
     })
 
     expect(result.status).toBe("DUPLICATE")
+    expect(result.correlationId).toBe("original")
+    expect(mockedDb.paymentReconciliationInboxItem.upsert.mock.calls[0][0].update).not.toHaveProperty("correlationId")
     expect(mockedDb.providerEvent.create).not.toHaveBeenCalled()
     expect(mockedDb.businessEvent.create).not.toHaveBeenCalled()
     expect(mockedDb.paymentReconciliationInboxItem.upsert).toHaveBeenCalledWith(
@@ -276,6 +286,76 @@ describe("provider event ingestion", () => {
         }),
       }),
     )
+  })
+
+  describe("scoped provider command", () => {
+    const route = { locationId: "branch", providerAccountId: "provider-account-1", providerCode: adapter.providerCode }
+    const rawBody = rawEvent(route)
+    const input = { ...route, organizationId: "org-1", rawBody, adapter, secret, now, headers: headersFor(rawBody), correlationId: "request" }
+    const original = { id: "provider-event-1", signatureValid: true, status: ProviderEventStatus.VERIFIED,
+      correlationId: "original", rawPayloadHash: sha256(adapter.canonicalPayload(rawBody)) }
+    beforeEach(() => {
+      jest.mocked(isTransformationEnabledInTx).mockResolvedValue(true)
+      mockedDb.paymentReconciliationInboxItem.create.mockResolvedValue({ id: "inbox-1" })
+      mockedDb.paymentReconciliationInboxItem.findFirst.mockResolvedValue({ id: "inbox-1" })
+      mockedDb.businessEvent.findFirst.mockResolvedValue({ id: "business-event-1" })
+      mockedDb.paymentException.findFirst.mockResolvedValue(null)
+    })
+    it("denies a disabled route before account lookup", async () => {
+      jest.mocked(isTransformationEnabledInTx).mockResolvedValue(false)
+      await expect(captureScopedProviderEvent(input)).rejects.toMatchObject({ reason: "PROVIDER_ACCOUNT_INACTIVE" })
+      await expect(captureProviderEvent(input)).resolves.toMatchObject({ status: "REJECTED" })
+      expect(mockedDb.providerAccount.findFirst).not.toHaveBeenCalled()
+    })
+    it.each(["organizationId", "locationId", "providerAccountId", "providerCode"])("requires the signed %s to agree", async key => {
+      const rawBody = rawEvent({ ...route, [key]: "other" })
+      await expect(captureScopedProviderEvent({ ...input, rawBody, headers: headersFor(rawBody) })).rejects.toMatchObject({ reason: "INVALID_PAYLOAD" })
+      expect(mockedDb.$transaction).not.toHaveBeenCalled()
+    })
+    it("rechecks provider code on the locked account", async () => {
+      mockedDb.providerAccount.findFirst.mockResolvedValue({ status: "ACTIVE", providerCode: "other", currencyCode: "XAF", id: route.providerAccountId })
+      await expect(captureScopedProviderEvent(input)).rejects.toMatchObject({ reason: "INVALID_PAYLOAD" })
+      expect(mockedDb.providerEvent.create).not.toHaveBeenCalled()
+    })
+    it("authenticates retries before accepting prior evidence and emits no external alert", async () => {
+      mockedDb.providerEvent.findFirst.mockResolvedValue(original)
+      const invalid = { ...input, headers: headersFor(rawBody, now.getTime(), "other") }
+      await expect(captureScopedProviderEvent(invalid)).rejects.toMatchObject({ reason: "INVALID_SIGNATURE" })
+      expect(mockedDb.providerEvent.findFirst).not.toHaveBeenCalled()
+      await expect(captureProviderEvent(invalid)).resolves.toMatchObject({ status: "REJECTED" })
+      expect(mockedDb.paymentReconciliationInboxItem.upsert).not.toHaveBeenCalled()
+      expect(createAlert).not.toHaveBeenCalled()
+    })
+    it("persists one scoped receipt and carries its correlation across the queue", async () => {
+      await expect(captureScopedProviderEvent(input)).resolves.toMatchObject({ status: "CAPTURED", correlationId: "request" })
+      expect(mockedDb.paymentReconciliationInboxItem.create.mock.calls[0][0].data).toMatchObject({ status: "RECEIVED", correlationId: "request" })
+      expect(mockedDb.businessEvent.create.mock.calls[0][0].data).toMatchObject({
+        locationId: route.locationId, correlationId: "request",
+        outboxMessages: { create: [{ channel: "NOTIFICATION", eventName: "payment.provider_event.scoped_receipt",
+          correlationId: "request", payload: { locationId: route.locationId, providerAccountId: route.providerAccountId,
+            inboxItemId: "inbox-1", providerEventRecordId: "provider-event-1", correlationId: "request" } }] },
+      })
+    })
+    it("recovers a committed receipt without resetting the queue or adopting an unscoped outbox", async () => {
+      mockedDb.providerEvent.findFirst.mockResolvedValue(original)
+      await expect(captureScopedProviderEvent(input)).resolves.toMatchObject({ status: "DUPLICATE", correlationId: "original", inboxItemId: "inbox-1" })
+      mockedDb.businessEvent.findFirst.mockResolvedValue(null)
+      await expect(captureScopedProviderEvent(input)).rejects.toMatchObject({ reason: "DUPLICATE_PROVIDER_EVENT" })
+      expect(mockedDb.paymentReconciliationInboxItem.upsert).not.toHaveBeenCalled()
+      expect(mockedDb.paymentReconciliationInboxItem.create).not.toHaveBeenCalled()
+      expect(mockedDb.businessEvent.create).not.toHaveBeenCalled()
+    })
+    it("retains one critical exception for retries of the same altered body", async () => {
+      mockedDb.providerEvent.findFirst.mockResolvedValue({ ...original, rawPayloadHash: "previous" })
+      await expect(captureScopedProviderEvent(input)).resolves.toMatchObject({ status: "TAMPERED" })
+      mockedDb.paymentException.findFirst.mockResolvedValue({ id: "exception-1", correlationId: "request" })
+      await expect(captureScopedProviderEvent({ ...input, correlationId: "retry" })).resolves.toMatchObject({
+        status: "TAMPERED", exceptionId: "exception-1", correlationId: "request",
+      })
+      expect(mockedDb.paymentException.create).toHaveBeenCalledTimes(1)
+      expect(mockedDb.providerEvent.create).not.toHaveBeenCalled()
+      expect(createAlert).not.toHaveBeenCalled()
+    })
   })
 
   it("creates a tamper exception when the same event id arrives with a different payload hash", async () => {

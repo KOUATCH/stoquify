@@ -10,10 +10,10 @@ jest.mock("@/prisma/db", () => ({ db: {
 } }))
 const mock = db as unknown as Record<string, Record<string, jest.Mock>> & { $transaction: jest.Mock }
 const decimal = (value: string) => new Prisma.Decimal(value)
-const candidate = { id: "ex-1", type: "AMOUNT_MISMATCH", severity: "HIGH", providerAccountId: "provider-1", paymentTransactionId: "payment-1", providerEventId: "event-1", statementLineId: null }
-const provider = { id: "provider-1", displayName: "Owned rail", status: "ACTIVE", archivedAt: null, currencyCode: "XAF" }
+const candidate = { id: "ex-1", sourceId: "run1", reconciliationRunId: "run1", reconciliationRun: { id: "run1", providerAccountId: "provider-1", periodStart: new Date("2026-09-05"), periodEnd: new Date("2026-09-06") }, type: "AMOUNT_MISMATCH", severity: "HIGH", providerAccountId: "provider-1", paymentTransactionId: "payment-1", providerEventId: "event-1", statementLineId: null }
+const provider = { id: "provider-1", providerCode: "mtn-momo", displayName: "Owned rail", status: "ACTIVE", archivedAt: null, currencyCode: "XAF" }
 const payment = { id: "payment-1", providerAccountId: "provider-1", state: "CONFIRMED", direction: "INBOUND", amount: decimal("100.00"), currencyCode: "XAF", providerReference: "internal-private-reference", providerTransactionId: null, occurredAt: new Date("2026-09-05") }
-const event = { id: "event-1", providerAccountId: "provider-1", status: "VERIFIED", signatureValid: true, archivedAt: null, direction: "INBOUND", amount: decimal("90.00"), currencyCode: "XAF", providerReference: "external-private-reference", providerTransactionId: null, occurredAt: new Date("2026-09-05") }
+const event = { id: "event-1", eventType: "PAYMENT_SUCCEEDED", providerAccountId: "provider-1", status: "VERIFIED", signatureValid: true, archivedAt: null, direction: "INBOUND", amount: decimal("90.00"), currencyCode: "XAF", providerReference: "external-private-reference", providerTransactionId: null, occurredAt: new Date("2026-09-05") }
 const allocation = (changes = {}) => ({ providerAccountId: "provider-1", paymentTransactionId: "payment-1", providerEventId: "event-1", statementLineId: null, amountMatched: decimal("86.75"), currencyCode: "XAF", ...changes })
 beforeEach(() => {
   jest.resetAllMocks()
@@ -49,7 +49,7 @@ describe("manual reconciliation preparation truth", () => {
     expect((await getManualMatchCandidates("org-1")).candidates[0]).toMatchObject({ exceptionId: "ex-1", internalRemaining: "10.00", externalRemaining: "0.00", availableAmount: "0.00", eligibility: "FULLY_ALLOCATED" })
   })
   it.each([
-    [{ signatureValid: false }, "PROVIDER_EVIDENCE_INVALID"], [{ status: "REJECTED" }, "PROVIDER_EVIDENCE_INVALID"],
+    [{ eventType: "PAYMENT_PENDING" }, "PROVIDER_EVIDENCE_INVALID"], [{ signatureValid: false }, "PROVIDER_EVIDENCE_INVALID"], [{ status: "REJECTED" }, "PROVIDER_EVIDENCE_INVALID"],
     [{ direction: "OUTBOUND" }, "PROVIDER_EVIDENCE_INVALID"], [{ currencyCode: "EUR" }, "CURRENCY_MISMATCH"],
     [{ amount: null }, "AMOUNT_UNAVAILABLE"],
   ])("explains invalid external evidence %j instead of declaring readiness", async (change, reason) => {
@@ -59,13 +59,25 @@ describe("manual reconciliation preparation truth", () => {
     if ("currencyCode" in change) expect(row.externalCurrencyCode).toBe("EUR")
     if ("amount" in change) expect(row.externalAmount).toBeNull()
   })
+  it("does not offer an unlinked exception, a foreign run or a pair with historical unlinked allocations", async () => {
+    mock.paymentException.findMany.mockResolvedValueOnce([{ ...candidate, reconciliationRun: null }])
+      .mockResolvedValueOnce([{ ...candidate, reconciliationRun: { ...candidate.reconciliationRun, providerAccountId: "other" } }])
+    for (let i = 0; i < 2; i++) expect((await getManualMatchCandidates("org-1")).candidates[0].eligibility).toBe("EVIDENCE_UNAVAILABLE")
+    mock.matchRecord.findMany.mockResolvedValue([allocation({ rule: "MANUAL", reconciliationRunId: null })])
+    expect((await getManualMatchCandidates("org-1")).candidates[0].eligibility).toBe("ALLOCATION_INVALID")
+  })
   it("does not expose an evidence record belonging to another provider", async () => {
     mock.providerEvent.findMany.mockResolvedValue([{ ...event, providerAccountId: "foreign-provider", providerReference: "foreign-private-reference" }])
     expect((await getManualMatchCandidates("org-1")).candidates[0]).toMatchObject({ externalReference: null, externalAmount: null, eligibility: "EVIDENCE_UNAVAILABLE" })
   })
   it("does not silently choose between two different external records", async () => {
     mock.paymentException.findMany.mockResolvedValue([{ ...candidate, statementLineId: "line-1" }])
-    expect((await getManualMatchCandidates("org-1")).candidates[0]).toMatchObject({ externalReference: null, availableAmount: null, eligibility: "EVIDENCE_SELECTION_REQUIRED" })
+    expect((await getManualMatchCandidates("org-1")).candidates[0]).toMatchObject({ externalReference: null, availableAmount: null, eligibility: "EVIDENCE_UNAVAILABLE" })
+  })
+  it("holds conflicting provider transaction IDs even when the reference agrees", async () => {
+    mock.paymentTransaction.findMany.mockResolvedValue([{ ...payment, providerTransactionId: "txn-a" }])
+    mock.providerEvent.findMany.mockResolvedValue([{ ...event, providerReference: payment.providerReference, providerTransactionId: "txn-b" }])
+    expect((await getManualMatchCandidates("org-1")).candidates[0]).toMatchObject({ availableAmount: null, eligibility: "EVIDENCE_UNAVAILABLE" })
   })
   it("preserves decimal precision beyond JavaScript's safe integer range", async () => {
     mock.paymentTransaction.findMany.mockResolvedValue([{ ...payment, amount: decimal("9999999999999999.99") }])

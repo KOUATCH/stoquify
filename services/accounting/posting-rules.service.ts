@@ -308,8 +308,9 @@ export async function createPostingRule(
   organizationId: string,
   input: PostingRuleWriteInput,
   actorId?: string | null,
+  transaction?: Prisma.TransactionClient,
 ) {
-  return db.$transaction(async (tx) => {
+  const write = async (tx: Prisma.TransactionClient) => {
     const lines = await validatePostingRuleLines(organizationId, input.lines, tx)
     const rule = await tx.postingRule.create({
       data: {
@@ -345,7 +346,9 @@ export async function createPostingRule(
     })
 
     return rule
-  })
+  }
+
+  return transaction ? write(transaction) : db.$transaction(write)
 }
 
 export async function updatePostingRule(

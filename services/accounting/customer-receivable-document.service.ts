@@ -15,6 +15,8 @@ import {
   recordBusinessEventInTx,
 } from "@/services/events/business-event.service"
 
+import { readInvoiceFreightInTx } from "@/services/order-to-cash/delivery-charged-shipment.service"
+
 export const CUSTOMER_RECEIVABLE_DOCUMENT_SOURCE_VERSION = 1
 export const CUSTOMER_RECEIVABLE_REFERENCE_TYPE =
   "CUSTOMER_RECEIVABLE_DOCUMENT" as const
@@ -23,6 +25,7 @@ export type EnsurePostedCustomerReceivableInput = {
   organizationId: string
   customerId: string
   salesOrderId: string
+  deliveryBillingOutcomeId?: string
   actorId: string
   issuedAt?: Date | string | null
   initialUnpaidAmount?: Prisma.Decimal.Value | null
@@ -119,6 +122,18 @@ export async function loadCustomerReceivableWithLatestState(
   return { document, latestState }
 }
 
+async function uniqueOrderReceivableInTx(tx: Prisma.TransactionClient, organizationId: string, salesOrderId: string) {
+  const invoices = await tx.customerReceivableDocument.findMany({
+    where: { organizationId, sourceSalesOrderId: salesOrderId, version: 1 },
+    orderBy: { id: "asc" },
+    take: 2,
+  })
+  if (invoices.length > 1) {
+    throw new ConflictError("This sales order has multiple invoices. Select the receivable document to continue.")
+  }
+  return invoices[0] ?? null
+}
+
 export async function ensurePostedCustomerReceivableDocumentInTx(
   tx: Prisma.TransactionClient,
   input: EnsurePostedCustomerReceivableInput,
@@ -128,18 +143,47 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
   const salesOrderId = requiredText(input.salesOrderId, "Sales order")
   const actorId = requiredText(input.actorId, "Actor")
 
-  const existing = await tx.customerReceivableDocument.findFirst({
-    where: {
-      organizationId,
-      sourceSalesOrderId: salesOrderId,
-      version: 1,
+  const billingId = input.deliveryBillingOutcomeId === undefined
+    ? null
+    : requiredText(input.deliveryBillingOutcomeId, "Billing outcome")
+  if (billingId) {
+    await tx.$queryRaw`SELECT id FROM delivery_billing_outcomes
+      WHERE id=${billingId} AND "organizationId"=${organizationId} AND "salesOrderId"=${salesOrderId} FOR UPDATE`
+  }
+  const billing = billingId ? await tx.deliveryBillingOutcome.findFirst({
+    where: { id: billingId, organizationId, salesOrderId, salesOrder: { organizationId, customerId } },
+    select: {
+      id: true, invoiceNumber: true, invoiceSourceKey: true, currency: true,
+      subtotal: true, taxAmount: true, discountAmount: true, totalAmount: true,
+      postedAt: true, commandEventId: true, customerReceivableDocumentId: true,
     },
-  })
+  }) : null
+  if (billingId && !billing) throw new NotFoundError("The billing outcome does not belong to this customer and order.")
+  if (billing && (input.sourceEventId !== billing.commandEventId ||
+      (input.issuedAt != null && +normalizeDate(input.issuedAt, billing.postedAt, "Invoice issue date") !== +billing.postedAt) ||
+      (input.initialUnpaidAmount != null && !receivableMoney(input.initialUnpaidAmount, "Initial invoice amount").eq(billing.totalAmount)))) {
+    throw new ConflictError("The initial receivable request must match its original trade billing command and amount.")
+  }
+  async function existingDocument() {
+    if (!billing) return uniqueOrderReceivableInTx(tx, organizationId, salesOrderId)
+    const original = await tx.customerReceivableDocument.findFirst({
+      where: { organizationId, sourceSalesOrderId: salesOrderId, deliveryBillingOutcomeId: billing.id, version: 1 },
+    })
+    if (original || !billing.customerReceivableDocumentId) return original
+    const [legacy] = await tx.$queryRaw<{ receivableDocumentId: string }[]>`
+      SELECT "receivableDocumentId" FROM delivery_invoice_origin_candidates
+      WHERE "organizationId"=${organizationId} AND "billingOutcomeId"=${billing.id} AND "reviewReason" IS NULL`
+    if (!legacy) throw new ConflictError("Original trade invoice evidence requires Finance review.")
+    return tx.customerReceivableDocument.findFirst({
+      where: { id: legacy.receivableDocumentId, organizationId, sourceSalesOrderId: salesOrderId, version: 1 },
+    })
+  }
+  const existing = await existingDocument()
   if (existing) {
-    if (existing.customerId !== customerId) {
-      throw new ConflictError(
-        "Posted customer receivable tenant/customer identity does not match",
-      )
+    if (existing.customerId !== customerId || (billing && (
+      (existing.deliveryBillingOutcomeId && existing.documentNumber !== billing.invoiceNumber) ||
+      !existing.totalAmount.eq(billing.totalAmount) || existing.currency !== billing.currency))) {
+      throw new ConflictError("Posted customer receivable tenant, customer or billing identity does not match.")
     }
     const state = await tx.customerReceivableDocumentState.findFirst({
       where: { organizationId, documentId: existing.id },
@@ -219,17 +263,17 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
     throw new NotFoundError("Active posted-receivable actor not found")
   }
 
-  const subtotal = receivableMoney(sale.subtotal, "Receivable subtotal")
-  const taxAmount = receivableMoney(sale.taxAmount, "Receivable tax")
-  const shippingAmount = receivableMoney(
-    sale.shippingCost,
-    "Receivable shipping",
-  )
+  const subtotal = receivableMoney(billing?.subtotal ?? sale.subtotal, "Receivable subtotal")
+  const taxAmount = receivableMoney(billing?.taxAmount ?? sale.taxAmount, "Receivable tax")
+  const sourceFreight = billing?.invoiceSourceKey?.startsWith("delivery-proof:")
+    ? await readInvoiceFreightInTx(tx, organizationId, billing.id)
+    : (billing ? 0 : sale.shippingCost)
+  const shippingAmount = receivableMoney(sourceFreight, "Receivable shipping")
   const discountAmount = receivableMoney(
-    sale.discount,
+    billing?.discountAmount ?? sale.discount,
     "Receivable discount",
   )
-  const totalAmount = receivableMoney(sale.total, "Receivable total")
+  const totalAmount = receivableMoney(billing?.totalAmount ?? sale.total, "Receivable total")
   const calculatedTotal = subtotal
     .plus(taxAmount)
     .plus(shippingAmount)
@@ -242,7 +286,9 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
   }
 
   let initialUnpaidAmount: Prisma.Decimal
-  if (
+  if (billing) {
+    initialUnpaidAmount = totalAmount
+  } else if (
     input.initialUnpaidAmount !== null &&
     input.initialUnpaidAmount !== undefined
   ) {
@@ -285,7 +331,7 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
     0,
     Math.min(sale.customer.paymentTerms ?? 30, 3650),
   )
-  const invoiceDate = new Date(sale.orderDate.getTime())
+  const invoiceDate = new Date((billing?.invoiceSourceKey ? billing.postedAt : sale.orderDate).getTime())
   const dueDate = sale.dueDate
     ? new Date(sale.dueDate.getTime())
     : addDays(invoiceDate, paymentTermsDays)
@@ -306,7 +352,7 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
   }
 
   const currency = requiredText(
-    sale.organization.currency,
+    billing?.currency ?? sale.organization.currency,
     "Organization currency",
   ).toUpperCase()
   if (currency.length !== 3) {
@@ -336,7 +382,8 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
     preferredLocale: sale.customer.preferredLocale,
   }
   const sourceSnapshot = {
-    sourceType: "SALES_ORDER",
+    sourceType: billing ? "DELIVERY_BILLING_OUTCOME" : "SALES_ORDER",
+    ...(billing ? {billingOutcomeId:billing.id,invoiceNumber:billing.invoiceNumber} : {}),
     salesOrderId,
     orderNumber: sale.orderNumber,
     orderDate: invoiceDate.toISOString(),
@@ -360,6 +407,7 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
     sourceVersion: CUSTOMER_RECEIVABLE_DOCUMENT_SOURCE_VERSION,
     sourceEventId: input.sourceEventId ?? null,
     ...(input.metadata ?? {}),
+    ...(billing ? {source:"DELIVERY_BILLING_OUTCOME",billingOutcomeId:billing.id,sourceEventId:billing.commandEventId,invoiceSourceKey:billing.invoiceSourceKey} : {}),
   }
   const sourceEvidenceHash = hashBusinessPayload(sourceSnapshot)
   const metadataHash = hashBusinessPayload(metadata)
@@ -387,7 +435,8 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
         organizationId,
         customerId,
         sourceSalesOrderId: salesOrderId,
-        documentNumber: documentNumber(sale.orderNumber),
+        ...(billing ? {deliveryBillingOutcomeId:billing.id} : {}),
+        documentNumber: billing?.invoiceNumber ?? documentNumber(sale.orderNumber),
         version: 1,
         sourceVersion: CUSTOMER_RECEIVABLE_DOCUMENT_SOURCE_VERSION,
         issuedAt,
@@ -454,8 +503,8 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
         unpaidAmount: initialUnpaidAmount,
         effectiveAt: issuedAt,
         actorId: actor.id,
-        sourceType: "SALES_ORDER",
-        sourceId: salesOrderId,
+        sourceType: billing ? "DELIVERY_BILLING_OUTCOME" : "SALES_ORDER",
+        sourceId: billing?.id ?? salesOrderId,
         previousStateHash: null,
         stateHash,
         businessEventId: event.event.id,
@@ -503,9 +552,7 @@ export async function ensurePostedCustomerReceivableDocumentInTx(
         false,
       )
     }
-    const raced = await tx.customerReceivableDocument.findFirst({
-      where: { organizationId, sourceSalesOrderId: salesOrderId, version: 1 },
-    })
+    const raced = await existingDocument()
     if (!raced || raced.customerId !== customerId) {
       throw new ConflictError(
         "Posted customer receivable identity conflict could not be replayed",

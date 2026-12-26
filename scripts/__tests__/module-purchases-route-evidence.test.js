@@ -7,7 +7,7 @@ function fixture() { const root=fs.mkdtempSync(path.join(os.tmpdir(),"purchases-
 const roots=[]
 afterEach(()=>{for(const root of roots.splice(0))fs.rmSync(root,{recursive:true,force:true})})
 test('real correction route is traced to its current permission and enforce mode',()=>{
-  expect(purchasesRouteEvidence(process.cwd(),file,source,route)).toMatchObject({permission:'purchasing.ap.invoice.post',guard:'withPurchasesSurfaceAccess',observeOrEnforce:'enforce',metadata:{runtimeCertification:false}})
+  expect(purchasesRouteEvidence(process.cwd(),file,source,route)).toMatchObject({permission:'purchasing.ap.invoice.prepare',guard:'withPurchasesSurfaceAccess',observeOrEnforce:'enforce',metadata:{runtimeCertification:false}})
   expect(buildModuleSurfaceInventory(process.cwd()).records.find(row=>row.file===file)).toMatchObject({classification:'mapped',guard:'withPurchasesSurfaceAccess'})
 })
 test.each(['request','approve','record','recovery'])('payment %s route retains its permission and enforced module boundary',kind=>{
@@ -32,7 +32,7 @@ test.each(['wrapper','plumbing','duplicate-key','empty-permission','route-mismat
   if(mode==='wrapper')text=text.replace('return state.node','return onAllowed({} as any, "en")')
   if(mode==='plumbing')text=text.replace('return purchasesRouteMap[key]','return purchasesRouteCatalog[0]')
   if(mode==='duplicate-key')text=text.replace('export const purchasesRouteCatalog: PurchasesRouteSurface[] = [','export const purchasesRouteCatalog: PurchasesRouteSurface[] = [{ key: "purchases-invoice-correct", route: "elsewhere", permissions: [] },')
-  if(mode==='empty-permission')text=text.replace('permissions: ["purchasing.ap.invoice.post"]','permissions: []')
+  if(mode==='empty-permission')text=text.replace('permissions: ["purchasing.ap.invoice.prepare"]','permissions: []')
   if(mode==='route-mismatch')text=text.replace('route: "/dashboard/purchases/payables/correct"','route: "/dashboard/other"')
   if(mode==='observe')text=text.split('\n').map(line=>line.includes('key: "purchases-invoice-correct"')?line.replace('mode: "enforce"','mode: "observe"'):line).join('\n')
   fs.writeFileSync(target,text)

@@ -15,9 +15,9 @@ import {
   exportReconciliationCertificate,
   getReconciliationRunDetail,
   signReconciliationRun,
-  type ReconciliationCertificateExportResult,
-  type ReconciliationRunDetail,
-  type SignReconciliationRunResult,
+  type ReconciliationCertificateExportResult as CertificateExportResult,
+  type ReconciliationRunDetail as RunDetail,
+  type SignReconciliationRunResult as SignRunResult,
 } from "@/services/reconciliation/payment-reconciliation-certification.service"
 import {
   approveManualMatch,
@@ -29,8 +29,7 @@ import {
   assignPaymentSuspenseItem,
   proposeSuspenseReclassification,
 } from "@/services/reconciliation/payment-suspense-workflow.service"
-import { MobileMoneyHmacAdapter } from "@/services/payments/adapters/mobile-money-hmac.adapter"
-import { importProviderStatement, type ImportProviderStatementResult } from "@/services/payments/statement-import.service"
+import { importProviderStatement, type ImportProviderStatementResult as StatementImportResult } from "@/services/payments/statement-import.service"
 import { readPaymentSuspenseRecords, suspenseReadSchema, type SuspenseReadPage } from "@/services/reconciliation/payment-suspense-read.service"
 import { previewSuspenseCorrection, proposeSuspenseCorrection, reviewSuspenseCorrection, decideSuspenseCorrection, readSuspenseCorrectionHistory } from "@/services/reconciliation/payment-suspense-correction.service"
 import { suspenseCorrectionDraftSchema, suspenseCorrectionProposalSchema, suspenseCorrectionDecisionSchema, suspenseCorrectionReviewSchema, suspenseCorrectionHistorySchema, suspenseCorrectionExportSchema } from "@/services/reconciliation/payment-suspense-correction.contracts"
@@ -41,7 +40,10 @@ import { certificateHistorySchema, type CertificateHistoryPage } from "@/service
 
 export type PaymentReconciliationDashboardData = DashboardServiceData & { scope: { organizationId: string; actorId: string } }
 export type PaymentSuspenseRecords = SuspenseReadPage & { scope: PaymentReconciliationDashboardData["scope"] }
-export type { ImportProviderStatementResult, ReconciliationCertificateExportResult, ReconciliationRunDetail, SignReconciliationRunResult }
+export type ImportProviderStatementResult = StatementImportResult
+export type ReconciliationCertificateExportResult = CertificateExportResult
+export type ReconciliationRunDetail = RunDetail
+export type SignReconciliationRunResult = SignRunResult
 
 const suspenseTypes = [
   "UNKNOWN_CREDIT",
@@ -183,11 +185,10 @@ const importStatement = protect<unknown, ImportProviderStatementResult>(
   { permission: "payments.reconciliation.import", auditResource: "PaymentStatementImport", auditAllowed: true },
   async (input, ctx) => {
     const parsed = importStatementSchema.parse(input)
-    const adapter = new MobileMoneyHmacAdapter(parsed.providerCode ?? "GENERIC")
     return importProviderStatement({
       organizationId: ctx.orgId,
       providerAccountId: parsed.providerAccountId,
-      adapter,
+      providerCode: parsed.providerCode,
       rawContent: parsed.rawContent,
       fileName: parsed.fileName,
       importedById: ctx.userId,

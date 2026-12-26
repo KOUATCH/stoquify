@@ -7,7 +7,7 @@ import { loadInvoiceApprovalSources, loadInvoiceApprovalHistory as history, prev
 import type { InvoiceApprovalCommand, InvoiceApprovalDraft, InvoiceApprovalHistoryQuery, InvoiceApprovalQuery } from "@/services/purchasing/invoice-approval-contracts"
 
 async function scope() {
-  const actor = await requirePermission("purchasing.ap.invoice.post", { resource: "SupplierInvoice", auditAllowed: false })
+  const actor = await requirePermission("purchasing.ap.invoice.approve", { resource: "SupplierInvoice", auditAllowed: false })
   const { claims } = await requireSession()
   if (claims.userId !== actor.userId || claims.tenantId !== actor.orgId) throw new ForbiddenError("Current invoice approval identity is required.")
   return { organizationId: actor.orgId, actorId: actor.userId, sessionId: claims.sessionId, sessionToken: claims.sessionToken }

@@ -1,13 +1,12 @@
 import { getLocale } from "next-intl/server"
 
 import { createPurchaseOrder } from "@/actions/purchaseOrderWorkflow/purchaseOrderSystemAction"
-import { getModuleOperationErrorReason } from "@/lib/modules/module-operation-error"
 import { ModernCreatePurchaseOrderForm } from "@/components/purchase-orders/ModernCreatePurchaseOrderForm"
 import { DurableCreatePurchaseOrderForm } from "@/components/purchase-orders/DurableCreatePurchaseOrderForm"
+import { PurchaseOrderCreateEntry } from "@/components/purchase-orders/PurchaseOrderCreateEntry"
 import { hasRbacPermission } from "@/lib/security/rbac-permissions"
 import { getAuthenticatedUser } from "@/config/useAuth"
 import { pickLocale } from "@/i18n/routing"
-import { localizedRedirect } from "@/i18n/server-routing"
 import { getPurchaseOrderCurrency, getPurchaseOrderFormOptions } from "@/services/purchase-order/purchase-order.service"
 import { routeByKey, withPurchaseOrdersSurfaceAccess } from "../purchase-orders-route-access"
 
@@ -32,12 +31,9 @@ async function handleCreatePurchaseOrder(formData: FormData) {
     orderLines: JSON.parse(String(formData.get("orderLines") || "[]")),
   })
 
-  if (!result.success) {
-    if (getModuleOperationErrorReason(result)) return { success: false as const, error: result.error || "New work is stopped", code: result.code, reason: result.reason }
-    throw new Error(result.error || "Failed to create purchase order")
-  }
-
-  await localizedRedirect("/dashboard/purchase-orders")
+  return result.success
+    ? { success: true as const, orderId: result.data.id, orderNumber: result.data.orderNumber }
+    : { success: false as const, error: result.error, code: result.code, reason: result.reason }
 }
 
 export default async function CreatePurchaseOrderPage() {
@@ -54,24 +50,18 @@ export default async function CreatePurchaseOrderPage() {
     onAllowed: async (_ctx, _ctxLocale) => {
       const [options, currency] = await Promise.all([getPurchaseOrderFormOptions(_ctx.orgId), getPurchaseOrderCurrency(_ctx.orgId)])
 
-      // Explicit opt-in after migration and recovery verification. Default keeps
-      // the existing creation path available. During rollback, disable authoring
-      // writes but keep this UI on so prepared requests can still be resolved.
-      if (process.env.PURCHASE_ORDER_AUTHORING_UI_ENABLED === "true") {
-        return <DurableCreatePurchaseOrderForm actorId={_ctx.userId} locale={locale} currency={currency}
-          canReadOrders={hasRbacPermission(_ctx.permissions, "purchases.orders.read")}
-          organizationId={_ctx.orgId} suppliers={options.suppliers} locations={options.locations} items={options.items} />
-      }
+      const canReadOrders = hasRbacPermission(_ctx.permissions, "purchases.orders.read")
 
       return (
-        <ModernCreatePurchaseOrderForm
-          action={handleCreatePurchaseOrder}
-          suppliers={options.suppliers}
-          locations={options.locations}
-          items={options.items}
+        <PurchaseOrderCreateEntry
+          key={`${_ctx.orgId}:${_ctx.userId}`}
           organizationId={_ctx.orgId}
-          locale={locale}
-          currency={currency}
+          actorId={_ctx.userId}
+          useAuthoring={process.env.PURCHASE_ORDER_AUTHORING_UI_ENABLED === "true"}
+          form={<ModernCreatePurchaseOrderForm action={handleCreatePurchaseOrder} locale={locale} currency={currency} canReadOrders={canReadOrders}
+            organizationId={_ctx.orgId} actorId={_ctx.userId} suppliers={options.suppliers} locations={options.locations} items={options.items} />}
+          authoring={<DurableCreatePurchaseOrderForm actorId={_ctx.userId} locale={locale} currency={currency} canReadOrders={canReadOrders}
+            organizationId={_ctx.orgId} suppliers={options.suppliers} locations={options.locations} items={options.items} />}
         />
       )
     },

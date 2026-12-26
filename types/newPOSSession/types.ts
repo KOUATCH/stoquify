@@ -83,6 +83,8 @@ export enum InventoryTransactionType {
 
 export enum SerialStatus {
   AVAILABLE = "AVAILABLE",
+  IN_TRANSIT = "IN_TRANSIT",
+  WRITTEN_OFF = "WRITTEN_OFF",
   RESERVED = "RESERVED",
   SOLD = "SOLD",
   DAMAGED = "DAMAGED",

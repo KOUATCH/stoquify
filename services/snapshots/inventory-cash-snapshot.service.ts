@@ -2,6 +2,7 @@ import "server-only"
 import type { Prisma } from "@prisma/client"
 
 import { db } from "@/prisma/db"
+import { quarantineValueSelection, siteCarryingValue } from "@/services/inventory/site-carrying-value"
 import type { EvidenceGrade } from "@/services/evidence/evidence-contracts"
 import type { InventoryCashMetrics, SnapshotResult, SnapshotScopeInput } from "./snapshot-contracts"
 import { blocker, buildSnapshotResult, maxDate, normalizeSnapshotScope, toNumber } from "./snapshot-utils"
@@ -49,6 +50,7 @@ export async function getInventoryCashSnapshot(
         quantityInTransit: true,
         quantityOnOrder: true,
         totalValue: true,
+        ...quarantineValueSelection,
       },
     }),
     client.inventoryLevel.count({
@@ -125,7 +127,7 @@ export async function getInventoryCashSnapshot(
     quantityReserved: toNumber(inventoryTotals._sum.quantityReserved),
     quantityInTransit: toNumber(inventoryTotals._sum.quantityInTransit),
     quantityOnOrder: toNumber(inventoryTotals._sum.quantityOnOrder),
-    inventoryValue: toNumber(inventoryTotals._sum.totalValue),
+    inventoryValue: siteCarryingValue(inventoryTotals._sum),
     zeroStockLevelCount,
     negativeStockLevelCount,
     periodTransactionCount,

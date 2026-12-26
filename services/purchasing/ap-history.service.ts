@@ -29,7 +29,7 @@ const AP_HISTORY_ADAPTER_ID = "supplier-ap-history.v3"
 type APHistoryClient = Pick<
   Prisma.TransactionClient,
   "organization" | "supplierInvoice" | "supplierPayment" | "supplierLedgerEntry"
-> & APHistoryRevisionClient
+> & APHistoryRevisionClient & Parameters<typeof resolveAPHistoryFinancials>[0]
 
 export type APHistoryOptions = {
   /** Internal export ceiling, never accepted from URL/action input. Rejects rather than truncates. */
@@ -380,7 +380,7 @@ export async function readAPHistory(
     readInvoices
       ? client.supplierInvoice.findMany({
           where: invoiceBaseWhere,
-          include: { paymentAllocations: { include: { supplierPayment: true } }, supplierCreditNotes: true },
+          include: { paymentAllocations: { include: { supplierPayment: true } }, supplierCreditNotes: true, invoiceOnlyCredits: { include: { lines: true } } },
           ...(options.exportRowLimit ? { take: rowLimit + 1 } : {}),
         })
       : Promise.resolve([]),

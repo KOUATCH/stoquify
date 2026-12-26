@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false,
+    "noEmit": true
+  },
+  "files": [
+    "app/[locale]/(dashboard)/dashboard/commercial-agents/finance/page.tsx",
+    "app/[locale]/(dashboard)/dashboard/commercial-agents/page.tsx"
+  ],
+  "include": [
+    "actions/commercial-agents/**/*.ts",
+    "components/commercial-agents/**/*.tsx",
+    "services/commercial-agents/**/*.ts",
+    "services/accounting/posting.service.ts",
+    "services/inventory/__tests__/inventory-opening-trace.test.ts",
+    "config/sidebar.ts",
+    "actions/accounting/journals.actions.ts",
+    "actions/accounting/__tests__/journals-posting.actions.test.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

@@ -1,5 +1,5 @@
 "use client"
-import { useEffect, useId, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { getObligationRegisterAction, saveObligationAction, reviewObligationAction } from "@/actions/accounting/obligation-register.actions"
 import { stepUpWithPasswordAction } from "@/actions/security/step-up-auth.actions"
 import type { ObligationCode, ObligationCommand, ObligationItem, ObligationRegister as Register } from "@/services/compliance/obligation-register.contract"
@@ -32,17 +32,17 @@ export function ObligationRegister({ clientOrganizationId, locale = "en" }: { cl
   const [pending, setPending] = useState<ObligationCommand | null>(null), [fresh, setFresh] = useState(false), [password, setPassword] = useState("")
   const text = (en: string, french: string) => fr ? french : en
   const state = (s: string) => states[s]?.[fr ? 1 : 0] ?? s
-  function resetDraft() { setSelected(null); setCode("CLOSE_EVIDENCE_COLLECTION"); setPeriod(""); setApplicability("UNKNOWN"); setDue(""); setEvidence(""); setReason(""); setClaim(false) }
-  function clear() { epoch.current++; setData(null); setPending(null); setFresh(false); setPassword(""); setBusy(false); resetDraft() }
+  const resetDraft = useCallback(() => { setSelected(null); setCode("CLOSE_EVIDENCE_COLLECTION"); setPeriod(""); setApplicability("UNKNOWN"); setDue(""); setEvidence(""); setReason(""); setClaim(false) }, [])
+  const clear = useCallback(() => { epoch.current++; setData(null); setPending(null); setFresh(false); setPassword(""); setBusy(false); resetDraft() }, [resetDraft])
   useEffect(() => {
+    const invalidate = () => { epoch.current++ }
     clear()
     const hide = () => { if (document.visibilityState === "hidden") clear() }
     const pagehide = () => clear()
     document.addEventListener("visibilitychange", hide); window.addEventListener("pagehide", pagehide)
-    return () => { epoch.current++; document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", pagehide) }
+    return () => { invalidate(); document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", pagehide) }
   // Client changes invalidate every private response and draft.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientOrganizationId])
+  }, [clientOrganizationId, clear])
   async function load(includePayroll = payroll) {
     const generation = ++epoch.current, client = clientOrganizationId
     setBusy(true); setData(null); resetDraft(); setMessage("")

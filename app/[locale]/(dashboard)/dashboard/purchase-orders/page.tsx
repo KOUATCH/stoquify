@@ -20,6 +20,8 @@ import PurchaseOrderManagement from "@/components/ui/groups/purchase-orders/Purc
 import { Link } from "@/i18n/navigation"
 import { pickLocale } from "@/i18n/routing"
 import { formatCurrency } from "@/lib/i18n/formatters"
+import { moduleVisibleInNavigation } from "@/lib/modules/navigation"
+import { getModuleNavigationSnapshot } from "@/services/modules/module-navigation.service"
 import {
   getPurchaseOrderCurrency,
   getPurchaseOrderFormOptions,
@@ -85,6 +87,7 @@ function MetricCard({
 export default async function PurchaseOrdersPage() {
   const locale = pickLocale(await getLocale())
   const t = await getTranslations("purchaseOrders")
+  const exceptionText = await getTranslations("purchaseExceptions")
   const surface = routeByKey("purchase-orders-dashboard")
 
   if (!surface) {
@@ -98,13 +101,20 @@ export default async function PurchaseOrdersPage() {
       resource: "PurchaseOrder",
     },
     onAllowed: async (_ctx, activeLocale: Locale) => {
-      const [purchaseOrders, options, summary, currency] = await Promise.all([
+      const [purchaseOrders, options, summary, currency, moduleNavigation] = await Promise.all([
         listPurchaseOrders(_ctx.orgId),
         getPurchaseOrderFormOptions(_ctx.orgId),
         getSummary(_ctx.orgId),
         getPurchaseOrderCurrency(_ctx.orgId),
+        getModuleNavigationSnapshot(_ctx.orgId),
       ])
-      const createCapability = derivePurchaseOrderCreateCapability(_ctx.permissions)
+      const canCreate = derivePurchaseOrderCreateCapability(_ctx.permissions).allowed &&
+        moduleVisibleInNavigation(moduleNavigation, {
+          href: "/dashboard/purchase-orders/new", accessIntent: "new-work",
+        })
+      const receivingEnabled = moduleVisibleInNavigation(moduleNavigation, {
+        href: "/dashboard/purchase-orders", accessIntent: "write",
+      })
       const presentedPurchaseOrders = purchaseOrders.map((order) =>
         projectPurchaseOrderForActor(order, _ctx, currency),
       )
@@ -149,12 +159,15 @@ export default async function PurchaseOrdersPage() {
 
                 <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
                   <Button asChild variant="outline" size="sm" className="dashboard-button-secondary h-10 justify-center rounded-lg">
+                    <Link href="/dashboard/purchase-orders/exceptions">{exceptionText("title")}</Link>
+                  </Button>
+                  <Button asChild variant="outline" size="sm" className="dashboard-button-secondary h-10 justify-center rounded-lg">
                     <Link href="/dashboard/purchase-orders/analytics">
                       <BarChart3 className="h-4 w-4" />
                       {t("header.analyticsCta")}
                     </Link>
                   </Button>
-                  {createCapability.allowed ? (
+                  {canCreate ? (
                     <Button asChild size="sm" className="dashboard-button-create h-10 justify-center rounded-lg px-4">
                       <Link href="/dashboard/purchase-orders/new">
                         <Plus className="h-4 w-4" />
@@ -208,7 +221,8 @@ export default async function PurchaseOrdersPage() {
                     initialSupplierData={options.suppliers}
                     initialLocationData={options.locations}
                     currency={currency}
-                    canCreate={createCapability.allowed}
+                    canCreate={canCreate}
+                    receivingEnabled={receivingEnabled}
                     locale={locale}
                   />
                 </div>

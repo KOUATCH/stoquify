@@ -9,6 +9,7 @@ import {
   InsufficientStockError,
 } from "../inventory-errors"
 
+jest.mock("../transfer-site-authority", () => ({ assertTransferSiteAuthorityInTx: jest.fn() }))
 jest.mock("@/prisma/db", () => ({
   db: {
     $transaction: jest.fn(),
@@ -184,7 +185,11 @@ function inventoryItem(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockedDb.$queryRaw.mockImplementation(async (query: { sql: string }) => query.sql.includes('"organizations"') ? [{ id: "org-1" }] : [{ newWorkStoppedModules: [], newWorkStoppedAt: {} }])
+  mockedDb.$queryRaw.mockImplementation(async (query: { sql: string }) => {
+    if (query.sql.includes('FROM "items"')) return [inventoryItem()]
+    if (query.sql.includes("max(substring")) return [{ number: "41" }]
+    return query.sql.includes('"organizations"') ? [{ id: "org-1" }] : [{ newWorkStoppedModules: [], newWorkStoppedAt: {} }]
+  })
   mockedDb.$transaction.mockImplementation(async (callback) => callback(mockedDb))
   mockedDb.accountingPeriod.findFirst.mockResolvedValue({
     id: "period-1",
@@ -238,7 +243,6 @@ describe("createStockTransfer", () => {
     expect(mockedDb.inventoryTransaction.create).not.toHaveBeenCalled()
   })
   it("creates an audited draft transfer from tenant-scoped active locations and inventory-tracked items", async () => {
-    mockedDb.stockTransfer.findFirst.mockResolvedValueOnce({ transferNumber: "TR-000041" })
     mockedDb.stockTransfer.create.mockResolvedValueOnce(transfer({ transferNumber: "TR-000042" }))
     mockedDb.inventoryLevel.findUnique.mockReset().mockResolvedValueOnce(sourceLevel())
 
@@ -414,6 +418,7 @@ describe("postStockTransfer", () => {
       sourceType: "STOCK_TRANSFER",
       sourceId: "transfer-1",
       documentHash: "sha256:doc",
+      status: "APPLIED",
     })
 
     const result = await postStockTransfer({

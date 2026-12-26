@@ -362,10 +362,16 @@ export function AccountantPortal({
           <p className="font-semibold text-[var(--dash-text)]">
             {data.exportReadiness.canExportCertifiedPack ? t.certified : t.disabledExport}
           </p>
-          <p className="mt-1 text-sm leading-5 text-[var(--dash-text-soft)]">
-            {data.exportReadiness.disabledReason ? portalEvidenceText(data.exportReadiness.disabledReason, locale) :
-              `${t.period}: ${data.scope.periodName || data.scope.periodId || portalEvidenceText("current", locale)} (${portalEvidenceText(data.scope.periodStatus, locale)})`}
-          </p>
+          {data.scope.periodId || !data.exportReadiness.disabledReason ? (
+            <p className="mt-1 text-sm leading-5 text-[var(--dash-text-soft)]">
+              {`${t.period}: ${data.scope.periodName || data.scope.periodId || portalEvidenceText("current", locale)} (${portalEvidenceText(data.scope.periodStatus, locale)})`}
+            </p>
+          ) : null}
+          {data.exportReadiness.disabledReason ? (
+            <p className="mt-1 text-sm leading-5 text-[var(--dash-text-soft)]">
+              {portalEvidenceText(data.exportReadiness.disabledReason, locale)}
+            </p>
+          ) : null}
         </div>
         <Button
           type="button"

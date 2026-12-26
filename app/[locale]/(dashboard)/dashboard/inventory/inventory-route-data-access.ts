@@ -141,6 +141,15 @@ export const inventoryRouteCatalog: InventoryRouteSurface[] = [
     permissions: ["inventory.levels.read"],
   },
   {
+    key: "inventory-branch-replenishment",
+    route: "/dashboard/inventory/replenishment",
+    resource: "BranchReplenishmentReview",
+    title: "Plan replenishment",
+    permissions: ["inventory.items.read", "inventory.levels.read", "inventory.replenishment.manage"],
+    permissionMode: "all",
+    module: { moduleSlug: "inventory", surface: "/dashboard/inventory/replenishment", accessIntent: "read", mode: "enforce" },
+  },
+  {
     key: "inventory-movements",
     route: "/dashboard/inventory/movements",
     resource: "InventoryMovements",

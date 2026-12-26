@@ -32,7 +32,7 @@ function fixture() {
     $queryRaw: jest.fn().mockResolvedValue([]),
     purchaseOrder: { findFirst: jest.fn().mockResolvedValue(order) },
     goodsReceiptLine: { groupBy: jest.fn().mockResolvedValue([]), findMany: jest.fn().mockResolvedValue([]) },
-    location: { findFirst: jest.fn().mockResolvedValue(location) },
+    location: { findFirst: jest.fn().mockResolvedValue(location), findMany: jest.fn().mockResolvedValue([{ id: location.id, name: location.name, code: "MAIN" }]) },
     businessEvent: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
     inventoryTransaction: { findMany: jest.fn().mockResolvedValue([]) },
     ledgerPostingBatch: { findMany: jest.fn().mockResolvedValue([]) },

@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client"
 import { BusinessRuleError } from "@/services/_shared/action-errors"
 import { hashBusinessPayload } from "@/services/events/business-event.service"
 import { apJournalEvidenceHash } from "./ap-control.service"
+import { bankDebitTiming, readBankDebitCalendarInTx } from "./supplier-bank-debit-calendar"
 import { readVerifiedPaymentExecution } from "./payment-release-evidence"
 import { paymentReconciliationDraftSchema, paymentReconciliationCommandSchema, paymentReconciliationDecisionSchema, paymentReconciliationReopenSchema, paymentReconciliationFinalizeSchema, type PaymentReconciliationDraft } from "./payment-reconciliation-contracts"
 
@@ -25,7 +26,7 @@ export async function readPaymentReconciliationSourceInTx(tx: Prisma.Transaction
     || journal.lines.some(line => line.organizationId !== organizationId) || link.organizationId !== organizationId || link.journalEntryId !== journal.id || link.sourceType !== "SUPPLIER_PAYMENT" || link.sourceId !== paymentId
     || reconciliationRecord(batch.metadata).apJournalEvidenceHash !== apJournalEvidenceHash(journal)) throw paymentReconciliationRequired()
   if (requirePosted && (batch.status !== "POSTED" || journal.status !== "POSTED" || journal.reversedAt || batch.reversedAt)) throw paymentReconciliationRequired()
-  const exceptions = await tx.paymentException.findMany({ where: { organizationId, paymentTransactionId: transaction.id, sourceType: "SUPPLIER_PAYMENT", sourceId: paymentId, type: "MISSING_STATEMENT_LINE" } })
+  const exceptions = await tx.paymentException.findMany({ where: { organizationId, paymentTransactionId: transaction.id, sourceType: "SUPPLIER_PAYMENT", sourceId: paymentId, OR: [{type:"MISSING_STATEMENT_LINE"}, ...(payment.method === "CASH" ? [{type:"MANUAL_REVIEW_REQUIRED" as const, metadata:{path:["reconciliationStatus"],equals:"AWAITING_CASH_VOUCHER"}}] : [])] } })
   const exception = exceptions[0]
   if (exceptions.length !== 1 || !exception || exception.suspenseItemId) throw paymentReconciliationRequired()
   if (exception.id !== reconciliationRecord(execution.release.payload).paymentExceptionId) {
@@ -43,27 +44,104 @@ export async function readPaymentReconciliationSourceInTx(tx: Prisma.Transaction
 }
 export type PaymentReconciliationSource = Awaited<ReturnType<typeof readPaymentReconciliationSourceInTx>>
 
-export async function readPaymentReconciliationBankEvidenceInTx(tx: Prisma.TransactionClient, source: PaymentReconciliationSource, lineId: string, requireUnused: boolean) {
-  const organizationId = source.payment.organizationId, line = await tx.statementLine.findFirst({ where: { id: lineId, organizationId }, include: { statementFile: true, providerAccount: { include: { paymentRail: true, settlementAccounts: true } } } })
-  const provider = line?.providerAccount, file = line?.statementFile, now = new Date()
-  if (source.payment.method !== "BANK_TRANSFER" || !line || !provider || !file || provider.organizationId !== organizationId || file.organizationId !== organizationId || file.providerAccountId !== provider.id
+const bankDebitRelations = {
+  statementFile: true, providerAccount: { include: { paymentRail: true, settlementAccounts: true, settlementLedgerAccount:{select:{id:true,organizationId:true,isActive:true}} } },
+} satisfies Prisma.StatementLineInclude
+type BankDebit = Prisma.StatementLineGetPayload<{ include: typeof bankDebitRelations }>
+
+class BankDebitDateReview extends Error {}
+
+async function bankDebitEvidenceInTx(
+  tx: Prisma.TransactionClient, source: PaymentReconciliationSource, line: BankDebit,
+  calendarFor: (providerId: string) => Promise<Awaited<ReturnType<typeof readBankDebitCalendarInTx>>>,
+  retainedCalendarId: string | null,
+) {
+  const organizationId = source.payment.organizationId
+  const provider = line.providerAccount, file = line.statementFile, now = new Date()
+  if (source.payment.method !== "BANK_TRANSFER" || line.organizationId !== organizationId || !provider || !file || provider.organizationId !== organizationId || file.organizationId !== organizationId || file.providerAccountId !== provider.id
     || provider.status !== "ACTIVE" || provider.archivedAt || !provider.paymentRail.isActive || provider.paymentRail.type !== "BANK_TRANSFER" || provider.currencyCode !== source.payment.currency
     || !provider.settlementLedgerAccountId || !provider.suspenseLedgerAccountId || !provider.settlementAccounts.some(account => account.organizationId === organizationId && account.ledgerAccountId === provider.settlementLedgerAccountId && account.approvalStatus === "APPROVED" && account.effectiveFrom <= now && (!account.effectiveTo || account.effectiveTo > now))
-    || !["IMPORTED", "PROCESSED"].includes(file.status) || file.archivedAt || line.archivedAt || !["UNMATCHED", "MATCHED"].includes(line.status) || !file.fileHash || !line.rawLineHash || line.direction !== "DEBIT" || !line.amount.eq(source.payment.amount) || line.currencyCode !== source.payment.currency
-    || line.providerReference !== source.execution.command.draft.executionReference || line.occurredAt.toISOString().slice(0, 10) !== source.payment.paymentDate.toISOString().slice(0, 10)
+    || !["IMPORTED", "PROCESSED"].includes(file.status) || file.archivedAt || line.archivedAt || !["UNMATCHED", "MATCHED"].includes(line.status) || !file.fileHash || !line.rawLineHash || line.direction !== "DEBIT" || line.occurredAt > now || !line.amount.eq(source.payment.amount) || line.currencyCode !== source.payment.currency
+    || line.providerReference !== source.execution.command.draft.executionReference
     || !source.journal.lines.some(row => row.accountId === provider.settlementLedgerAccountId && row.currency === source.payment.currency && row.credit.eq(source.payment.amount) && row.debit.eq(0))) throw paymentReconciliationRequired()
-  const settlementAccount = await tx.chartOfAccount.findFirst({ where: { id: provider.settlementLedgerAccountId, organizationId, isActive: true }, select: { id: true } })
-  if (!settlementAccount) throw paymentReconciliationRequired()
-  if (requireUnused && (line.status !== "UNMATCHED" || await tx.matchRecord.count({ where: { organizationId, statementLineId: line.id, status: { in: ["PROPOSED", "AUTO_MATCHED", "APPROVED", "CORRECTED"] } } }))) throw paymentReconciliationRequired()
+  const retained = source.execution.payload?.settlementRoute ?? source.execution.request?.approvalPayload?.settlementRoute ?? source.execution.request?.payload?.settlementRoute ?? reconciliationRecord(source.payment.metadata).settlementRoute
+  if (retained !== undefined) {
+    const route = reconciliationRecord(retained)
+    if (route.providerAccountId !== provider.id || route.railId !== provider.paymentRailId || route.ledgerAccountId !== provider.settlementLedgerAccountId || !provider.settlementAccounts.some(account => account.id === route.settlementAccountId && account.organizationId === organizationId && account.ledgerAccountId === route.ledgerAccountId && account.approvalStatus === "APPROVED" && account.effectiveFrom <= now && (!account.effectiveTo || account.effectiveTo > now))) throw paymentReconciliationRequired()
+  }
+  const ledger = provider.settlementLedgerAccount
+  if (!ledger?.isActive || ledger.organizationId !== organizationId || ledger.id !== provider.settlementLedgerAccountId)
+    throw paymentReconciliationRequired()
+  const calendar = await calendarFor(provider.id)
+  const timing = calendar ? bankDebitTiming(calendar, new Date(source.execution.command.draft.executedAt), line.occurredAt, source.payment.paymentDate) : null
+  const statementDay = line.occurredAt.toISOString().slice(0, 10), paymentDay = source.payment.paymentDate.toISOString().slice(0, 10)
+  if ((calendar && !timing) || (!calendar && (retainedCalendarId || statementDay !== paymentDay))) {
+    if (statementDay >= paymentDay) throw new BankDebitDateReview()
+    throw paymentReconciliationRequired()
+  }
   const snapshot = { kind: "BANK_STATEMENT", statementLineId: line.id, providerAccountId: provider.id, settlementLedgerAccountId: provider.settlementLedgerAccountId,
     fileId: file.id, fileHash: file.fileHash, fingerprint: line.fingerprint, rawLineHash: line.rawLineHash, direction: line.direction,
     total: line.amount.toFixed(2), currency: line.currencyCode, reference: line.providerReference, providerTransactionId: line.providerTransactionId,
-    occurredAt: line.occurredAt.toISOString(), postedAt: line.postedAt?.toISOString() ?? null }
+    occurredAt: line.occurredAt.toISOString(), postedAt: line.postedAt?.toISOString() ?? null, ...(timing ? { timing } : {}) }
   return { line, provider, snapshot, evidenceHash: hash(snapshot) }
 }
 
-export async function paymentReconciliationEvidenceSnapshotInTx(tx: Prisma.TransactionClient, source: PaymentReconciliationSource, evidence: PaymentReconciliationDraft["evidence"], requireUnused: boolean) {
-  if (evidence.kind === "BANK_STATEMENT") return (await readPaymentReconciliationBankEvidenceInTx(tx, source, evidence.statementLineId, requireUnused)).snapshot
+/** Reads all attributable candidates in bounded pages. A second eligible debit proves ambiguity. */
+export async function findSupplierBankDebitInTx(tx: Prisma.TransactionClient, source: PaymentReconciliationSource, requireUnused: boolean, retainedEvidence?: unknown): Promise<{
+  proof: Awaited<ReturnType<typeof bankDebitEvidenceInTx>> | null; ambiguous: boolean; dateReview?: boolean
+}> {
+  if (source.payment.method !== "BANK_TRANSFER") return {proof:null,ambiguous:false}
+  const retained = reconciliationRecord(source.execution.payload?.settlementRoute ?? source.execution.request?.approvalPayload?.settlementRoute ?? source.execution.request?.payload?.settlementRoute ?? reconciliationRecord(source.payment.metadata).settlementRoute)
+  const providerAccountId = typeof retained.providerAccountId === "string" ? retained.providerAccountId : source.transaction.providerAccountId
+  const timing = reconciliationRecord(reconciliationRecord(retainedEvidence).timing)
+  const retainedCalendarId = typeof timing.calendarId === "string" ? timing.calendarId : null
+  const useCalendar = retainedEvidence !== undefined ? retainedCalendarId !== null : process.env.SUPPLIER_DELAYED_BANK_DEBITS_ENABLED === "true"
+  const calendars = new Map<string, Awaited<ReturnType<typeof readBankDebitCalendarInTx>>>()
+  async function calendarFor(id: string) {
+    if (!useCalendar) return null
+    if (!calendars.has(id)) {
+      const rule = await readBankDebitCalendarInTx(tx, source.payment.organizationId, id, source.payment.currency,
+        new Date(source.execution.command.draft.executedAt), retainedCalendarId)
+      calendars.set(id, rule)
+    }
+    return calendars.get(id) ?? null
+  }
+  let dateReview = false
+  let after: string | undefined
+  let proof: Awaited<ReturnType<typeof bankDebitEvidenceInTx>> | null = null
+  for (;;) {
+    const page: BankDebit[] = await tx.statementLine.findMany({
+      where: { organizationId: source.payment.organizationId, ...(providerAccountId ? {providerAccountId} : {}), ...(after ? {id:{gt:after}} : {}),
+        providerReference: source.execution.command.draft.executionReference, direction:"DEBIT", amount:source.payment.amount, currencyCode:source.payment.currency, archivedAt:null,
+        status: {in:["UNMATCHED","MATCHED"]}, rawLineHash:{not:null}, statementFile:{organizationId:source.payment.organizationId,archivedAt:null,status:{in:["IMPORTED","PROCESSED"]},fileHash:{not:""}} },
+      orderBy:{id:"asc"},include:bankDebitRelations,take:50,
+    })
+    for (const row of page) {
+      let candidate: Awaited<ReturnType<typeof bankDebitEvidenceInTx>>
+      try { candidate = await bankDebitEvidenceInTx(tx,source,row,calendarFor,retainedCalendarId) }
+      catch(error) {
+        if (error instanceof BankDebitDateReview) { dateReview = true; continue }
+        if (error instanceof BusinessRuleError && error.code === "REVIEW_REQUIRED") continue
+        throw error
+      }
+      if (proof) return {proof:null,ambiguous:true}
+      proof = candidate
+    }
+    if (page.length < 50) break
+    after = page[page.length-1].id
+  }
+  if (proof && requireUnused && (proof.line.status !== "UNMATCHED" || await tx.matchRecord.count({where:{organizationId:source.payment.organizationId,statementLineId:proof.line.id,status:{in:["PROPOSED","AUTO_MATCHED","APPROVED","CORRECTED"]}}}))) proof=null
+  return {proof,ambiguous:false, ...(!proof && dateReview ? {dateReview:true} : {})}
+}
+
+export async function readPaymentReconciliationBankEvidenceInTx(tx: Prisma.TransactionClient, source: PaymentReconciliationSource, lineId: string, requireUnused: boolean, retainedEvidence?: unknown) {
+  const {proof}=await findSupplierBankDebitInTx(tx,source,requireUnused,retainedEvidence)
+  if (!proof || proof.line.id!==lineId) throw paymentReconciliationRequired()
+  return proof
+}
+
+export async function paymentReconciliationEvidenceSnapshotInTx(tx: Prisma.TransactionClient, source: PaymentReconciliationSource, evidence: PaymentReconciliationDraft["evidence"], requireUnused: boolean, retainedEvidence?: unknown) {
+  if (evidence.kind === "BANK_STATEMENT") return (await readPaymentReconciliationBankEvidenceInTx(tx, source, evidence.statementLineId, requireUnused, retainedEvidence)).snapshot
   const acknowledgedAt = new Date(evidence.acknowledgedAt)
   if (source.payment.method !== "CASH" || evidence.evidenceSha256 === source.execution.command.draft.evidenceSha256 || acknowledgedAt < new Date(source.execution.command.draft.executedAt) || acknowledgedAt > new Date()) throw paymentReconciliationRequired()
   // This records independent internal review. A URI/hash does not authenticate a recipient or fetch private content.
@@ -124,7 +202,7 @@ export async function readCurrentPaymentReconciliationEvidenceInTx(tx: Prisma.Tr
     || hash(proposed.draft) !== hash(draft) || hash(approved.draft) !== hash(draft) || source.exception.status !== "RESOLVED" || source.exception.resolvedAt?.toISOString() !== data.recordedAt
     || reconciliationRecord(source.exception.metadata).paymentReconciliationReceiptId !== event.id || !["CONFIRMED", "SETTLED"].includes(source.transaction.state)
     || reconciliationRecord(source.transaction.metadata).paymentReconciliationReceiptId !== event.id) throw paymentReconciliationRequired()
-  const evidence = await paymentReconciliationEvidenceSnapshotInTx(tx, source, draft.evidence, false)
+  const evidence = await paymentReconciliationEvidenceSnapshotInTx(tx, source, draft.evidence, false, data.evidenceSnapshot)
   if (hash(evidence) !== data.evidenceHash || hash(evidence) !== proposed.evidenceHash || hash(evidence) !== approved.evidenceHash) throw paymentReconciliationRequired()
   if (draft.evidence.kind === "BANK_STATEMENT") {
     const match = await readPaymentReconciliationMatchInTx(tx, source, draft.evidence.statementLineId)

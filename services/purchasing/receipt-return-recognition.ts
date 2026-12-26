@@ -6,6 +6,7 @@ import { readReceiptRecognitionEvidence, readReceiptRecognitionSource, type Rece
 import { allocateReceiptCost, receiptCostAllocationSchema } from "@/services/inventory/receipt-cost-allocation"
 import { readInvoiceReceiptRecognition } from "./invoice-receipt-recognition"
 import { invoiceLineNet } from "./invoice-commercial-basis"
+import { readSupplierInvoiceReversalEvidence } from "./supplier-invoice-reversal-evidence"
 
 const money = (value: Prisma.Decimal.Value) => new Prisma.Decimal(value).toDecimalPlaces(2)
 const quantity = (value: Prisma.Decimal.Value) => new Prisma.Decimal(value).toDecimalPlaces(3)
@@ -240,6 +241,7 @@ export async function resolveReceiptReturnRecognition(tx: Prisma.TransactionClie
     const invoiceTotals = new Map<string, { quantity: Prisma.Decimal; cost: Prisma.Decimal }>()
     const invoiceChains = new Map<string, Array<{ quantity: Prisma.Decimal; cost: Prisma.Decimal; priorQuantity: Prisma.Decimal; priorCost: Prisma.Decimal }>>()
     for (const invoice of invoices) {
+      if (invoice.reversalBusinessEventId && await readSupplierInvoiceReversalEvidence(tx, invoice)) continue
       if (invoice.deletedAt || invoice.currency !== input.currency || !["POSTED", "PAYMENT_PENDING", "PAID"].includes(invoice.status) || !invoice.createdById || !invoice.approvedById || invoice.createdById === invoice.approvedById || !invoice.postedAt || !invoice.postedBusinessEventId || !invoice.ledgerPostingBatchId) throw review()
       const event = await tx.businessEvent.findFirst({ where: { id: invoice.postedBusinessEventId, organizationId: input.organizationId } })
       const recognition = record(record(invoice.metadata).receiptRecognition), allocations = recognition.allocations

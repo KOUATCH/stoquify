@@ -50,6 +50,7 @@ function lifecycleHarness(options: {
     .mockResolvedValueOnce(options.replay ?? null)
     .mockResolvedValueOnce(latestState)
   const tx = {
+    $queryRaw: jest.fn(async()=>[]),
     customerReceivableDocument: {
       findFirst: jest.fn().mockResolvedValue({
         id: "document-1",
@@ -203,7 +204,7 @@ describe("appendCustomerReceivableLifecycleStateInTx", () => {
         unpaidAmount: "59.99",
       }),
     ).rejects.toThrow(
-      "paid and unpaid amounts must conserve the document total",
+      "cash, credited and unpaid amounts must conserve the document total",
     )
     expect(tx.customerReceivableDocumentState.create).not.toHaveBeenCalled()
   })

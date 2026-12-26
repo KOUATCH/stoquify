@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f3f6fb; --panel: #fff; --ink: #14243b; --muted: #485971; --line: #d3deeb;
+  --action: #2563eb; --accent: #1d4ed8; --soft: #eff6ff; --error: #a62926;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #08101d; --panel: #111e30; --ink: #f3f7ff; --muted: #b5c4db; --line: #394c67;
+    --accent: #93c5fd; --soft: #152d4c; --error: #ffb2ac;
+  }
+}
+* { box-sizing: border-box }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+main {
+  width: min(43rem, 100% - 1.5rem); margin: clamp(.75rem, 6vh, 4rem) auto; border: 1px solid var(--line);
+  background: var(--panel); border-radius: 1rem; padding: clamp(1rem, 5vw, 2.25rem);
+}
+header, .row, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; justify-content: space-between }
+header { padding-bottom: 1rem; margin-bottom: 1.5rem; border-bottom: 1px solid var(--line); color: var(--accent); font-size: 1.25rem; letter-spacing: -.04em }
+h1 { font-size: clamp(1.55rem, 5vw, 2rem); line-height: 1.2; letter-spacing: -.035em; margin: 0 }
+p, small { color: var(--muted) }
+.merchant, label { color: var(--ink); font-weight: 600 }
+.note { background: var(--soft); padding: .85rem 1rem; border-radius: .65rem; font-size: .93rem }
+article { margin-bottom: 1rem; border-bottom: 1px solid var(--line); padding-bottom: 1rem }
+small { display: block; font-size: .93rem }
+.row { margin: .35rem 0 }
+.row span { flex: 1 1 40% }
+.total { font-size: 1.2rem; padding: .7rem 0; border-top: 1px solid var(--line); font-weight: 650 }
+.actions { justify-content: flex-start; margin: 1rem 0 }
+.actions p { flex-basis: 100%; color: var(--ink); margin: 0 }
+input, button {
+  max-width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--ink);
+  font: inherit; padding: .7rem .95rem; border-radius: .55rem; min-height: 44px;
+}
+input { width: 100%; margin-top: .5rem; border-color: var(--muted) }
+button { font-weight: 600; cursor: pointer; line-height: 1.25 }
+header button, .close { font-size: .95rem; color: var(--accent); border: 0; padding-inline: .4rem }
+button:hover { background: var(--soft) }
+.primary { background: var(--action); color: white; border-color: var(--action) }
+.primary:hover { background: #1d4ed8 }
+button:disabled { cursor: wait; opacity: .68 }
+form [role=alert] { color: var(--error) }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+h1:focus { outline: 0 }
+@media (max-width: 32rem) { .actions button, form button { width: 100% } }

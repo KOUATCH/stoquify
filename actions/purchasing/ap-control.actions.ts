@@ -5,14 +5,17 @@ import { confirmPaymentRelease } from "@/services/purchasing/payment-release.ser
 import { paymentReleaseCommandSchema } from "@/services/purchasing/payment-release-contracts"
 
 import { revalidateAfterCommit } from "@/services/_shared/cache-revalidation"
+import { ForbiddenError, toSafeActionError } from "@/services/_shared/action-errors"
+import { requireSession, type AuthSessionClaims } from "@/lib/security/auth-session"
+import { requireAnyPermission } from "@/lib/security/rbac"
 
 import { protect } from "@/services/_shared/protect"
 import {
-  approveSupplierBankChangeWithControls,
   getAPWorkbenchData,
-  requestSupplierBankChange,
   type APWorkbenchData,
 } from "@/services/purchasing/ap-control.service"
+import { decideSupplierBankChange, loadSupplierBankWorkbench, submitSupplierBankChange } from "@/services/purchasing/supplier-bank-workbench.service"
+import type { SupplierBankChangeListItem } from "@/services/purchasing/supplier-bank-workbench.contracts"
 import {
   approveSupplierBankChangeInputSchema,
   approveSupplierInvoiceInputSchema,
@@ -51,7 +54,7 @@ export async function getAPWorkbenchAction(input: unknown = {}) {
 
 const prepareInvoice = protect<unknown, null>(
   {
-    permission: "purchasing.ap.invoice.post",
+    permission: "purchasing.ap.invoice.prepare",
     auditResource: "SupplierInvoice",
     tenantGuard: "handler-derived",
   },
@@ -76,7 +79,7 @@ export async function prepareSupplierInvoiceAction(input: unknown) {
 
 const approveAndPostInvoice = protect<unknown, null>(
   {
-    permission: "purchasing.ap.invoice.post",
+    permission: "purchasing.ap.invoice.approve",
     auditResource: "SupplierInvoice",
     freshAuth: true,
     tenantGuard: "handler-derived",
@@ -101,7 +104,7 @@ export async function postSupplierInvoiceAction(input: unknown) {
 
 const requestMatchException = protect<unknown, null>(
   {
-    permission: "purchasing.ap.invoice.post",
+    permission: "purchasing.ap.invoice.prepare",
     auditResource: "SupplierInvoiceMatchException",
     tenantGuard: "handler-derived",
   },
@@ -144,7 +147,32 @@ export async function reviewSupplierInvoiceMatchExceptionAction(input: unknown) 
   return { success: false as const, data: null, error: "Review the current exception evidence before deciding.", code: "REVIEW_REQUIRED" as const, status: 422 as const }
 }
 
-const requestBankChange = protect<unknown, Awaited<ReturnType<typeof requestSupplierBankChange>>>(
+function bankScope(ctx: { orgId: string; userId: string }, claims: AuthSessionClaims) {
+  if (claims.userId !== ctx.userId || claims.tenantId !== ctx.orgId) throw new ForbiddenError()
+  return { organizationId: ctx.orgId, actorId: ctx.userId, sessionId: claims.sessionId, sessionToken: claims.sessionToken }
+}
+
+function revalidateSupplierBankPaths() {
+  revalidateAPPaths()
+  revalidateAfterCommit({
+    paths: ["/[locale]/dashboard/suppliersSystem/[id]/bank", "/[locale]/dashboard/purchases/payables/payments/request"],
+  })
+}
+
+export async function loadSupplierBankWorkbenchAction(supplierId: string) {
+  try {
+    const ctx = await requireAnyPermission(["purchasing.supplier.bank.request", "purchasing.supplier.bank.approve"], {
+      resource: "SupplierBankChangeRequest",
+    })
+    const { claims } = await requireSession()
+    return { success: true as const, data: await loadSupplierBankWorkbench(supplierId, bankScope(ctx, claims)), error: null, status: 200 as const }
+  } catch (error) {
+    const safe = toSafeActionError(error)
+    return { success: false as const, data: null, error: safe.error, code: safe.code, status: safe.status }
+  }
+}
+
+const requestBankChange = protect<unknown, SupplierBankChangeListItem>(
   {
     permission: "purchasing.supplier.bank.request",
     auditResource: "SupplierBankChangeRequest",
@@ -155,9 +183,11 @@ const requestBankChange = protect<unknown, Awaited<ReturnType<typeof requestSupp
       ...asRecord(input),
       organizationId: ctx.orgId,
       requestedById: ctx.userId,
+      metadata: undefined,
     })
-    const result = await requestSupplierBankChange(parsed)
-    revalidateAPPaths()
+    const { claims } = await requireSession()
+    const result = await submitSupplierBankChange(parsed, bankScope(ctx, claims))
+    revalidateSupplierBankPaths()
     return result
   },
 )
@@ -166,32 +196,37 @@ export async function requestSupplierBankChangeAction(input: unknown) {
   return requestBankChange(input)
 }
 
-const approveBankChange = protect<unknown, Awaited<ReturnType<typeof approveSupplierBankChangeWithControls>>>(
-  {
-    permission: "purchasing.supplier.bank.approve",
-    auditResource: "SupplierBankChangeRequest",
-    freshAuth: true,
-    tenantGuard: "handler-derived",
-  },
-  async (input, ctx) => {
-    const parsed = approveSupplierBankChangeInputSchema.parse({
-      ...asRecord(input),
-      organizationId: ctx.orgId,
-      approvedById: ctx.userId,
-    })
-    const result = await approveSupplierBankChangeWithControls(parsed, {
-      organizationId: ctx.orgId,
-      actorId: ctx.userId,
-      actorPermissions: ctx.permissions,
-      lastAuthAt: Date.now(),
-    })
-    revalidateAPPaths()
-    return result
-  },
-)
+function supplierBankDecision(decision: "approve" | "reject") {
+  return protect<unknown, SupplierBankChangeListItem>(
+    {
+      permission: "purchasing.supplier.bank.approve",
+      auditResource: "SupplierBankChangeRequest",
+      freshAuth: true,
+      tenantGuard: "handler-derived",
+    },
+    async (input, ctx) => {
+      const raw = asRecord(input) as { changeRequestId?: unknown; documentHash?: unknown }
+      const parsed = approveSupplierBankChangeInputSchema.parse({
+        changeRequestId: raw.changeRequestId, organizationId: ctx.orgId, approvedById: ctx.userId,
+        documentHash: decision === "approve" ? raw.documentHash : undefined,
+      })
+      if (!ctx.freshAuth) throw new ForbiddenError()
+      const result = await decideSupplierBankChange(parsed.changeRequestId, decision, bankScope(ctx, ctx.freshAuth.claims), parsed.documentHash)
+      revalidateSupplierBankPaths()
+      return result
+    },
+  )
+}
+
+const approveBankChange = supplierBankDecision("approve")
+const rejectBankChange = supplierBankDecision("reject")
 
 export async function approveSupplierBankChangeAction(input: unknown) {
   return approveBankChange(input)
+}
+
+export async function rejectSupplierBankChangeAction(input: unknown) {
+  return rejectBankChange(input)
 }
 
 const approvePayment = protect<unknown, Awaited<ReturnType<typeof confirmPaymentRequestApproval>>>({ permission: "purchasing.ap.payment.approve", auditResource: "SupplierPayment", freshAuth: true, tenantGuard: "handler-derived" }, async (input, ctx) => {

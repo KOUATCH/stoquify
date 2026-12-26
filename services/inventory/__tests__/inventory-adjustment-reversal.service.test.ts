@@ -118,6 +118,7 @@ function inventoryLevel(overrides: Record<string, unknown> = {}) {
     itemId: "item-1",
     locationId: "location-1",
     quantityOnHand: decimal("15.000"),
+    quantityReserved: decimal("0.000"),
     quantityAvailable: decimal("15.000"),
     totalValue: decimal("1500.00"),
     averageCost: decimal("100.00"),

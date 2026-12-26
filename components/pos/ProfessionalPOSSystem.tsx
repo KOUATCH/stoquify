@@ -56,6 +56,7 @@ import { useNotifications } from "@/components/notifications/NotificationProvide
 import { OfflineSyncStatusStrip } from "@/components/pos/offline/OfflineSyncStatusStrip"
 import { LocalOfflineRecovery, localOfflineCopy } from "@/components/pos/offline/LocalOfflineRecovery"
 import { assertNoLocalOfflineWork } from "@/lib/pos/offline-local-queue"
+import type { POSRecoveryRegister } from "@/lib/pos/offline-recovery-navigation"
 import { ReceiptTokenHistoryPanel, type ReceiptTokenSaleSearchItem } from "@/components/pos/ReceiptTokenHistoryPanel"
 import { ReceiptTokenControlStrip, type ReceiptTokenControlItem } from "@/components/pos/ReceiptTokenControlStrip"
 import { currencyFractionDigits } from "@/lib/i18n/organization-money"
@@ -344,14 +345,14 @@ function POSButton({ className, variant: _variant, ...buttonProps }: ButtonProps
   return <Button {...buttonProps} variant={null as ButtonProps["variant"]} className={cn(posButtonBaseClass, className)} />
 }
 
-export default function ProfessionalPOSSystem() {
+export default function ProfessionalPOSSystem({ recoveryRegister }: { recoveryRegister?: POSRecoveryRegister } = {}) {
   const { user, organizationId } = usePermissions()
   const scope = useRef({ actorId: user?.id, organizationId })
   if (scope.current.actorId !== user?.id || organizationId) scope.current = { actorId: user?.id, organizationId }
-  return <POSWorkspace key={`${scope.current.actorId ?? "signed-out"}:${scope.current.organizationId ?? "unknown"}`} />
+  return <POSWorkspace key={`${scope.current.actorId ?? "signed-out"}:${scope.current.organizationId ?? "unknown"}`} recoveryRegister={recoveryRegister} />
 }
 
-function POSWorkspace() {
+function POSWorkspace({ recoveryRegister }: { recoveryRegister?: POSRecoveryRegister }) {
   const t = useTranslations("pos")
   const { user, organizationId, hasPermission } = usePermissions()
   const locale = useLocale()
@@ -407,6 +408,7 @@ function POSWorkspace() {
   }, [pendingLoaded, pendingCommitId])
   const [selectedLocationId, setSelectedLocationId] = useState("")
   const [selectedTerminalId, setSelectedTerminalId] = useState("")
+  const [recoverySelection, setRecoverySelection] = useState<"selecting" | "selected" | "unavailable" | null>(recoveryRegister ? "selecting" : null)
   const [selectedCategoryId, setSelectedCategoryId] = useState("")
   const [selectedCustomerId, setSelectedCustomerId] = useState("")
   const [selectedProductId, setSelectedProductId] = useState("")
@@ -439,7 +441,11 @@ function POSWorkspace() {
 
   const locationsQuery = usePOSLocations()
   const locations = unwrap(locationsQuery.data, [])
-  const terminalsQuery = usePOSTerminals(selectedLocationId || undefined)
+  const selectingRecoveryRegister = recoverySelection === "selecting"
+  const requestedRecoveryLocation = selectingRecoveryRegister && recoveryRegister
+    ? locations.find(location => location.id === recoveryRegister.locationId)?.id : undefined
+  const terminalsLocationId = requestedRecoveryLocation || selectedLocationId
+  const terminalsQuery = usePOSTerminals(terminalsLocationId || undefined)
   const terminals = unwrap(terminalsQuery.data, [])
   const currentUserShiftQuery = useCurrentUserPOSShift()
   const currentUserShift = unwrap(currentUserShiftQuery.data, null)
@@ -632,10 +638,26 @@ function POSWorkspace() {
   }, [customers])
 
   useEffect(() => {
-    if (!selectedLocationId && locations.length > 0) {
+    if (!selectingRecoveryRegister || !recoveryRegister || locationsQuery.isError || locationsQuery.isLoading || !locationsQuery.data?.success) return
+    if (!requestedRecoveryLocation) {
+      setRecoverySelection("unavailable")
+      return
+    }
+    if (terminalsQuery.isError || terminalsQuery.isLoading || !terminalsQuery.data?.success) return
+    const terminal = terminals.find(candidate => candidate.id === recoveryRegister.terminalId && candidate.locationId === requestedRecoveryLocation)
+    if (terminal) {
+      currentShiftDefaultAppliedRef.current = true
+      setSelectedLocationId(requestedRecoveryLocation)
+      setSelectedTerminalId(terminal.id)
+    }
+    setRecoverySelection(terminal ? "selected" : "unavailable")
+  }, [selectingRecoveryRegister, recoveryRegister, requestedRecoveryLocation, locationsQuery.data, locationsQuery.isError, locationsQuery.isLoading, terminals, terminalsQuery.data, terminalsQuery.isError, terminalsQuery.isLoading])
+
+  useEffect(() => {
+    if (!selectingRecoveryRegister && !selectedLocationId && locations.length > 0) {
       setSelectedLocationId(firstLocationId(locations))
     }
-  }, [locations, selectedLocationId])
+  }, [locations, selectedLocationId, selectingRecoveryRegister])
 
   useEffect(() => {
     const previousLocationId = previousCustomerLocationIdRef.current
@@ -649,19 +671,19 @@ function POSWorkspace() {
   }, [selectedLocationId])
 
   useEffect(() => {
-    if (terminals.length > 0 && !terminals.some((terminal) => terminal.id === selectedTerminalId)) {
+    if (!selectingRecoveryRegister && terminals.length > 0 && !terminals.some((terminal) => terminal.id === selectedTerminalId)) {
       const availableTerminal = terminals.find((terminal) => !terminal.currentSessionId)
       setSelectedTerminalId((availableTerminal ?? terminals[0]).id)
     }
-  }, [selectedTerminalId, terminals])
+  }, [selectedTerminalId, terminals, selectingRecoveryRegister])
 
   useEffect(() => {
-    if (!currentUserShift || currentShiftDefaultAppliedRef.current) return
+    if (selectingRecoveryRegister || !currentUserShift || currentShiftDefaultAppliedRef.current) return
 
     currentShiftDefaultAppliedRef.current = true
     setSelectedLocationId(currentUserShift.locationId)
     setSelectedTerminalId(currentUserShift.terminalId)
-  }, [currentUserShift])
+  }, [currentUserShift, selectingRecoveryRegister])
 
   useEffect(() => {
     setClosingBalance("")
@@ -1402,6 +1424,7 @@ function POSWorkspace() {
     }
 
     const customerWasSelected = selectedCustomerId.length > 0
+    setRecoverySelection(null)
     setSelectedCustomerId("")
     setCustomerSearch("")
     setIsCustomerDialogOpen(false)
@@ -1455,13 +1478,19 @@ function POSWorkspace() {
   }
 
   const requiredReads = [locationsQuery, currentUserShiftQuery,
-    ...(selectedLocationId ? [terminalsQuery, catalogQuery] : []),
+    ...(terminalsLocationId ? [terminalsQuery] : []),
+    ...(selectedLocationId ? [catalogQuery] : []),
     ...(selectedTerminalId ? [activeShiftQuery, cartQuery] : []),
   ]
   const failedReads = requiredReads.filter(query => query.isError)
+  const readsLoading = selectingRecoveryRegister || requiredReads.some(query => query !== catalogQuery && query.isLoading)
+  const showingRequestedRecovery = recoverySelection === "selected"
+    && selectedLocationId === recoveryRegister?.locationId && selectedTerminalId === recoveryRegister?.terminalId
   const localOfflineRecovery = <LocalOfflineRecovery organizationId={organizationId} userId={user?.id}
     locationId={selectedLocationId} terminalId={selectedTerminalId} sessionId={activeShift?.id}
-    canRead={hasPermission("pos.transactions.read")} canSend={hasPermission("pos.use")} locale={locale === "fr" ? "fr" : "en"} compact hideEmpty />
+    canRead={!selectingRecoveryRegister && hasPermission("pos.transactions.read")} canSend={hasPermission("pos.use")} locale={locale === "fr" ? "fr" : "en"} compact
+    hideEmpty={!showingRequestedRecovery}
+    focusForNavigation={showingRequestedRecovery && !readsLoading && !failedReads.length && pendingLoaded && !pendingCommit && !pendingStorageError} />
   if (failedReads.length) return <>{localOfflineRecovery}<DashboardErrorState
     locale={locale === "fr" ? "fr" : "en"}
     title={t("readState.failedTitle")}
@@ -1469,7 +1498,7 @@ function POSWorkspace() {
     reset={() => { void Promise.all(failedReads.map(query => query.retryRead())) }}
   /></>
   // Catalogue search has its own loading state; keep the scanner input mounted while it loads.
-  if (requiredReads.some(query => query !== catalogQuery && query.isLoading)) return <>{localOfflineRecovery}<DashboardRouteState
+  if (readsLoading) return <>{localOfflineRecovery}<DashboardRouteState
     kind="loading" locale={locale === "fr" ? "fr" : "en"}
     title={t("readState.loadingTitle")} message={t("readState.loadingMessage")}
     primaryHref={`/${locale}/dashboard`}
@@ -1557,6 +1586,11 @@ function POSWorkspace() {
           </div>
         </div>
       </header>
+      {recoverySelection === "unavailable" ? (
+        <p role="status" className="mx-4 my-3 rounded-lg border border-[var(--dash-warning)] bg-[var(--dash-warning-soft)] p-3 text-sm text-[var(--dash-text)]">
+          {localOfflineCopy[locale === "fr" ? "fr" : "en"].registerUnavailable}
+        </p>
+      ) : null}
       {pendingCommit || pendingStorageError ? (
         <section ref={recoveryPanelRef} tabIndex={-1} data-testid="pos-commit-recovery" aria-label={t(isRecoveryCartReviewed ? "recovery.reviewTitle" : "recovery.title")} className={cn("mx-4 my-3 scroll-mt-72 space-y-3 rounded-lg border p-4 text-[var(--dash-text)] outline-offset-4 focus-visible:outline focus-visible:outline-[var(--dash-brand)] md:scroll-mt-48", isRecoveryCartReviewed ? "border-[var(--dash-brand)] bg-[var(--dash-brand-soft)]" : "border-[var(--dash-warning)] bg-[var(--dash-warning-soft)]")}>
           <h2 className="font-semibold">{t(isRecoveryCartReviewed ? "recovery.reviewTitle" : "recovery.title")}</h2>
@@ -1678,7 +1712,7 @@ function POSWorkspace() {
                     className={cn(posSelectClass, "min-w-0")}
                     value={selectedTerminalId}
                     disabled={!selectedLocationId || terminalsQuery.isLoading}
-                    onChange={(event) => setSelectedTerminalId(event.target.value)}
+                    onChange={(event) => { setRecoverySelection(null); setSelectedTerminalId(event.target.value) }}
                   >
                     <option value="">{t("setup.chooseTerminal")}</option>
                     {terminals.map((terminal) => (

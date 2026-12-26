@@ -175,6 +175,7 @@ export type HrPayrollTableState<T> = ReturnType<typeof useHrPayrollTable<T>>
 
 const COPY = {
   en: {
+    controls: (tableLabel: string) => `${tableLabel} controls`,
     search: "Search",
     from: "From",
     to: "To",
@@ -193,6 +194,7 @@ const COPY = {
     of: "of",
   },
   fr: {
+    controls: (tableLabel: string) => `Filtres et tri — ${tableLabel}`,
     search: "Rechercher",
     from: "Du",
     to: "Au",
@@ -229,7 +231,8 @@ export function HrPayrollTableControls<T>({
   return (
     <div
       className="dashboard-table-toolbar flex flex-col gap-3 rounded-lg border border-[var(--dash-border-subtle)] bg-[var(--dash-surface)]/70 p-3 lg:flex-row lg:items-center lg:justify-between xl:flex-nowrap"
-      aria-label={`${tableLabel} controls`}
+      role="group"
+      aria-label={copy.controls(tableLabel)}
     >
       <label className="relative w-full min-w-0 flex-1 lg:min-w-[18rem] xl:min-w-0">
         <span className="sr-only">{copy.search} {tableLabel}</span>

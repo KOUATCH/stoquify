@@ -1,4 +1,48 @@
 {
+  "retryConflict": "Another payment update interrupted this decision. Retry this confirmation.",
+  "eligibility": {
+    "eligibilityTitle": "Unavailable payment methods",
+    "eligibilityLoading": "Payment-method eligibility is unavailable. Refresh the payment terms before review.",
+    "proof": {
+      "BANK_STATEMENT": "Requires a matching bank statement debit.",
+      "CASH_VOUCHER": "Requires a signed cash acknowledgment and independent voucher review."
+    },
+    "binding": {
+      "execution": "Execution recorded",
+      "title": "Review settlement account",
+      "confirm": "Approve settlement account",
+      "account": "Paying bank account",
+      "effect": "Approve the displayed account for this existing payment. The original approval stays in its history.",
+      "reason": "This approved payment has no recorded settlement account.",
+      "next": "Have an independent approver review and bind the paying bank account.",
+      "record": "Settlement account approved",
+      "actor": "Reviewed by"
+    },
+    "reason": {
+      "BANK_ROUTE_APPROVAL_REQUIRED": "This approved payment has no recorded settlement account.",
+      "UNSUPPORTED_METHOD": "There is no approved evidence process for this payment method.",
+      "CURRENCY_UNSUPPORTED": "The payment currency is unsupported by this evidence process.",
+      "EVIDENCE_MODULE_UNAVAILABLE": "The evidence workflow is unavailable for this organization.",
+      "BANK_POSTING_RULE_UNAVAILABLE": "The bank posting rule is unavailable.",
+      "BANK_CREDIT_UNAVAILABLE": "The cash ledger for the bank payment could not be determined.",
+      "BANK_SETTLEMENT_UNAVAILABLE": "An approved settlement route is missing for this currency and date.",
+      "BANK_SETTLEMENT_AMBIGUOUS": "Several settlement routes match this currency and date."
+    },
+    "nextAction": {
+      "REVIEW_BANK_ROUTE": "Have an independent approver review and bind the paying bank account.",
+      "TREASURY_REVIEW": "Refer the payment to Treasury for review.",
+      "REVIEW_CURRENCY": "Review the invoice currency with Treasury.",
+      "ENABLE_EVIDENCE_WORKFLOW": "Ask the administrator to enable the evidence workflow.",
+      "CONFIGURE_BANK_POSTING": "Ask Finance to check the bank posting rule and cash ledger.",
+      "APPROVE_SETTLEMENT": "Ask Treasury to approve the settlement account.",
+      "RESOLVE_DUPLICATE_SETTLEMENT": "Ask Treasury to resolve the overlapping settlement routes."
+    },
+    "postingBatch": "Ledger posting batch",
+    "exceptionQueue": "Payments requiring Treasury review",
+    "exceptionOwner": "Assigned to",
+    "treasuryManager": "Treasury manager",
+    "moreExceptions": "Load more payments requiring review"
+  },
   "title":"Request a supplier payment", "approveTitle":"Review supplier payments", "intro":"Choose the invoices and an approved destination, review the exact terms, then send a request to an independent approver.", "approveIntro":"Review retained requests and current invoice balances before recording an independent approval.",
   "back":"Back to accounts payable", "terms":"Payment terms", "supplierSearch":"Find a supplier", "supplier":"Supplier", "choose":"Choose an option", "destination":"Approved destination", "maskedDestination":"Approved masked destination", "method":"Payment method", "date":"Payment date", "invoices":"Invoice allocations", "allocationHelp":"Select invoices and enter an amount for each. Available amounts include recorded payments and net credits. All allocations must use the same currency. A preview does not reserve funds.", "amountFor":"Amount for {invoice}", "available":"Available to pay", "retainedAllocation":"Selected allocation outside this page", "remove":"Remove allocation",
   "document":"Supporting document link", "documentHelp":"Use the retained payment instruction that the reviewer can access. A link alone does not authenticate its author or approve this request.", "file":"Choose the retained file to calculate its hash", "fileHelp":"The file stays on this device. Only its SHA-256 is retained with this request. Maximum 20 MB.", "hash":"Document SHA-256", "notes":"Notes for the approver (optional)", "fileLarge":"Choose a file no larger than 20 MB.", "hashFailed":"The file hash could not be calculated. Retry or paste the hash of the exact retained document.",

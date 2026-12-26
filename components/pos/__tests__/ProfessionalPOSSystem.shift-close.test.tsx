@@ -3,8 +3,9 @@ import { readPendingSale, savePendingSale } from "@/lib/pos/pending-sale"
 import { assertNoLocalOfflineWork } from "@/lib/pos/offline-local-queue"
 jest.mock("@/lib/pos/offline-local-queue", () => ({ assertNoLocalOfflineWork: jest.fn().mockResolvedValue(undefined) }))
 jest.mock("@/components/pos/offline/LocalOfflineRecovery", () => ({
-  LocalOfflineRecovery: () => <div data-testid="local-offline-recovery" />,
-  localOfflineCopy: { en: { closeBlocked: "Local offline evidence blocks shift close" }, fr: { closeBlocked: "Preuves hors ligne" } },
+  LocalOfflineRecovery: ({ locationId, terminalId, focusForNavigation }: { locationId: string; terminalId: string; focusForNavigation?: boolean }) =>
+    <div data-testid="local-offline-recovery" data-location={locationId} data-terminal={terminalId} data-focus={String(focusForNavigation)} />,
+  localOfflineCopy: { en: { closeBlocked: "Local offline evidence blocks shift close", registerUnavailable: "The requested register is unavailable" }, fr: { closeBlocked: "Preuves hors ligne" } },
 }))
 const mockHasPermission = jest.fn((_permission: string) => false)
 const mockWhatsAppCapability = jest.fn()
@@ -202,6 +203,41 @@ function expandPaymentOptions() {
   fireEvent.click(summary)
   expect(details).toHaveAttribute("open")
 }
+
+describe("POS Activity recovery navigation", () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    sessionStorage.clear()
+    setupHooks(100, actionSuccess(null))
+    mockHooks.usePOSLocations.mockReturnValue({ data: actionSuccess([
+      { id: "location-1", name: "Main shop", isDefault: true },
+      { id: "location-2", name: "Second shop" },
+    ]) } as never)
+    mockHooks.usePOSTerminals.mockImplementation(locationId => ({ data: actionSuccess(
+      locationId === "location-2"
+        ? [{ id: "terminal-2", locationId: "location-2", terminalNumber: "T02", name: "Second till" }]
+        : [{ id: "terminal-1", locationId: "location-1", terminalNumber: "T01", name: "Main till" }],
+    ) } as never))
+  })
+
+  it("selects the exact authorized register and opens its recovery even if the cashier's default shift is elsewhere", async () => {
+    render(<ProfessionalPOSSystem recoveryRegister={{ locationId: "location-2", terminalId: "terminal-2" }} />)
+
+    await waitFor(() => expect(screen.getByTestId("local-offline-recovery")).toHaveAttribute("data-focus", "true"))
+    expect(screen.getByLabelText("setup.location")).toHaveValue("location-2")
+    expect(screen.getByLabelText("setup.terminal")).toHaveValue("terminal-2")
+    expect(mockHooks.useActivePOSShift).not.toHaveBeenCalledWith("terminal-1")
+  })
+
+  it("warns and keeps ordinary POS behavior if the requested terminal is outside the selected location", async () => {
+    render(<ProfessionalPOSSystem recoveryRegister={{ locationId: "location-2", terminalId: "terminal-1" }} />)
+
+    expect(await screen.findByText("The requested register is unavailable")).toBeVisible()
+    expect(screen.getByTestId("local-offline-recovery")).toHaveAttribute("data-focus", "false")
+    expect(screen.getByLabelText("setup.location")).toHaveValue("location-1")
+    expect(mockHooks.useActivePOSShift).not.toHaveBeenCalledWith("terminal-2")
+  })
+})
 
 describe("ProfessionalPOSSystem local customer credit", () => {
   beforeEach(() => { jest.clearAllMocks(); sessionStorage.clear() })

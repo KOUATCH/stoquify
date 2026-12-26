@@ -1,7 +1,7 @@
 import { clonePurchaseOrder, createPurchaseOrderInTx } from "../purchase-order.service"
 import { db } from "@/prisma/db"
 
-jest.mock("@/prisma/db", () => ({ db: { purchaseOrder: { findFirst: jest.fn() }, $transaction: jest.fn() } }))
+jest.mock("@/prisma/db", () => ({ db: { $transaction: jest.fn() } }))
 jest.mock("@/lib/logger", () => ({ logger: { info: jest.fn(), error: jest.fn(), warn: jest.fn() } }))
 jest.mock("@/services/modules/module-admission.service", () => ({ assertModuleNewWorkInTx: jest.fn() }))
 jest.mock("../purchase-document-number.service", () => ({
@@ -30,7 +30,7 @@ function transaction() {
     supplier: { findFirst: jest.fn().mockResolvedValue({ id: "supplier-1" }) },
     location: { findFirst: jest.fn().mockResolvedValue({ id: "location-1" }) },
     item: { findMany: jest.fn().mockResolvedValue([{ id: "item-1" }]) },
-    purchaseOrder: { create: jest.fn().mockResolvedValue(clone), update: jest.fn().mockResolvedValue(clone), findUnique: jest.fn().mockResolvedValue(clone) },
+    purchaseOrder: { findFirst: jest.fn().mockResolvedValue(source), create: jest.fn().mockResolvedValue(clone), update: jest.fn().mockResolvedValue(clone), findUnique: jest.fn().mockResolvedValue(clone) },
     purchaseOrderLine: { createMany: jest.fn(), findMany: jest.fn().mockResolvedValue(source.lines) },
   }
 }
@@ -38,7 +38,6 @@ let tx: ReturnType<typeof transaction>
 beforeEach(() => {
   jest.clearAllMocks()
   tx = transaction()
-  ;(db.purchaseOrder.findFirst as jest.Mock).mockResolvedValue(source)
   ;(db.$transaction as jest.Mock).mockImplementation((handler) => handler(tx))
 })
 

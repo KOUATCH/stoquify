@@ -77,7 +77,6 @@ const data = {
       supplierName: "Atlas Supply",
       requestedById: "requester-secret-id",
       requestedAt: asOf,
-      reason: "Controlled destination update",
       bankAccountId: "bank-secret-id",
     }],
     releasedPayments: [{
@@ -137,6 +136,17 @@ describe("APControlWorkbench presentation", () => {
     expect(screen.queryByText("transaction-secret-id")).not.toBeInTheDocument()
     expect(screen.queryByText("source-secret-id")).not.toBeInTheDocument()
     expect(screen.queryByText(/database connection and stack trace secret/)).not.toBeInTheDocument()
+  })
+
+  it("lands invoice alerts and match discrepancies on their evidence", () => {
+    render(<APControlWorkbench data={data} locale="en" evaluatedAt={asOf} />)
+
+    const evidenceHrefs = screen.getAllByRole("link", { name: "Open invoice evidence" }).map(link => link.getAttribute("href"))
+    expect(evidenceHrefs).toEqual(expect.arrayContaining([
+      "/en/dashboard/purchases/payables/history?lane=invoice&invoiceId=invoice-1&selected=supplier-invoice%3Ainvoice-1",
+      "/en/dashboard/purchases/payables/history?lane=invoice&invoiceId=source-secret-id&selected=supplier-invoice%3Asource-secret-id",
+    ]))
+    expect(screen.getByRole("link", { name: "Open invoice match exceptions" })).toHaveAttribute("href", "/en/dashboard/purchase-orders/exceptions#invoiceMismatch")
   })
 
   it("renders localized stale and empty states in French", () => {

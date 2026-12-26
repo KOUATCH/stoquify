@@ -1,4 +1,48 @@
 {
+  "retryConflict": "Une autre mise à jour a interrompu la décision. Réessayez cette confirmation.",
+  "eligibility": {
+    "eligibilityTitle": "Modes de paiement indisponibles",
+    "eligibilityLoading": "Les conditions des modes de paiement sont indisponibles. Actualisez les modalités avant de les vérifier.",
+    "proof": {
+      "BANK_STATEMENT": "Nécessite un débit correspondant sur le relevé bancaire.",
+      "CASH_VOUCHER": "Nécessite un reçu signé et un examen indépendant du justificatif de caisse."
+    },
+    "binding": {
+      "execution": "Exécution enregistrée",
+      "title": "Vérifier le compte de règlement",
+      "confirm": "Approuver le compte de règlement",
+      "account": "Compte bancaire payeur",
+      "effect": "Approuvez le compte affiché pour ce paiement existant. L’approbation initiale reste dans l’historique.",
+      "reason": "Le compte de règlement de ce paiement approuvé n’est pas renseigné.",
+      "next": "Faites vérifier et attribuer le compte payeur par un approbateur indépendant.",
+      "record": "Compte de règlement approuvé",
+      "actor": "Vérifié par"
+    },
+    "reason": {
+      "BANK_ROUTE_APPROVAL_REQUIRED": "Le compte de règlement de ce paiement approuvé n’est pas renseigné.",
+      "UNSUPPORTED_METHOD": "Aucun parcours de justification approuvé pour ce mode de paiement.",
+      "CURRENCY_UNSUPPORTED": "Cette devise est indisponible pour ce parcours de justification.",
+      "EVIDENCE_MODULE_UNAVAILABLE": "Le parcours de justification est indisponible pour cette organisation.",
+      "BANK_POSTING_RULE_UNAVAILABLE": "La règle de comptabilisation bancaire est indisponible.",
+      "BANK_CREDIT_UNAVAILABLE": "Le compte de trésorerie du virement reste à déterminer.",
+      "BANK_SETTLEMENT_UNAVAILABLE": "Aucun circuit de règlement approuvé pour cette devise à cette date.",
+      "BANK_SETTLEMENT_AMBIGUOUS": "Plusieurs circuits de règlement correspondent à cette devise et à cette date."
+    },
+    "nextAction": {
+      "REVIEW_BANK_ROUTE": "Faites vérifier et attribuer le compte payeur par un approbateur indépendant.",
+      "TREASURY_REVIEW": "Transmettez le paiement à la trésorerie pour examen.",
+      "REVIEW_CURRENCY": "Vérifiez la devise de la facture avec la trésorerie.",
+      "ENABLE_EVIDENCE_WORKFLOW": "Demandez à l’administrateur d’activer le parcours de justification.",
+      "CONFIGURE_BANK_POSTING": "Demandez à la comptabilité de vérifier la règle bancaire et le compte de trésorerie.",
+      "APPROVE_SETTLEMENT": "Demandez à la trésorerie d’approuver le compte de règlement.",
+      "RESOLVE_DUPLICATE_SETTLEMENT": "Demandez à la trésorerie de résoudre le chevauchement des circuits de règlement."
+    },
+    "postingBatch": "Lot de comptabilisation",
+    "exceptionQueue": "Paiements à examiner par la trésorerie",
+    "exceptionOwner": "Responsable",
+    "treasuryManager": "Responsable de la trésorerie",
+    "moreExceptions": "Charger les paiements suivants à examiner"
+  },
   "title":"Demander un paiement fournisseur", "approveTitle":"Examiner les paiements fournisseurs", "intro":"Choisissez les factures et une destination approuvée, vérifiez les conditions exactes, puis transmettez la demande à un approbateur indépendant.", "approveIntro":"Examinez les demandes conservées et les soldes actuels des factures avant d’enregistrer une approbation indépendante.",
   "back":"Retour aux dettes fournisseurs", "terms":"Conditions du paiement", "supplierSearch":"Rechercher un fournisseur", "supplier":"Fournisseur", "choose":"Choisir une option", "destination":"Destination approuvée", "maskedDestination":"Destination approuvée masquée", "method":"Mode de paiement", "date":"Date de paiement", "invoices":"Affectations aux factures", "allocationHelp":"Sélectionnez les factures et saisissez un montant pour chacune. Le disponible tient compte des paiements et des avoirs nets enregistrés. Toutes les affectations doivent avoir la même devise. Un aperçu ne réserve pas de fonds.", "amountFor":"Montant pour {invoice}", "available":"Disponible à payer", "retainedAllocation":"Affectation sélectionnée hors de cette page", "remove":"Retirer l’affectation",
   "document":"Lien du justificatif", "documentHelp":"Utilisez l’instruction de paiement conservée et accessible à l’approbateur. Un lien seul n’authentifie pas son auteur et n’approuve pas la demande.", "file":"Choisir le fichier conservé pour calculer son empreinte", "fileHelp":"Le fichier reste sur cet appareil. Seule son empreinte SHA-256 est conservée avec la demande. Maximum : 20 Mo.", "hash":"Empreinte SHA-256 du document", "notes":"Notes pour l’approbateur (facultatif)", "fileLarge":"Choisissez un fichier de 20 Mo maximum.", "hashFailed":"Le calcul de l’empreinte a échoué. Réessayez ou collez l’empreinte du document exact conservé.",

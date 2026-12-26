@@ -7,7 +7,7 @@ import { loadInvoiceMatchExceptionSources, loadInvoiceMatchExceptionHistory as h
 import { invoiceMatchExceptionCommandSchema, invoiceMatchExceptionDraftSchema, invoiceMatchExceptionHistoryQuerySchema, invoiceMatchExceptionQuerySchema, type InvoiceMatchExceptionCommand, type InvoiceMatchExceptionDraft, type InvoiceMatchExceptionHistoryQuery, type InvoiceMatchExceptionQuery } from "@/services/purchasing/invoice-match-exception-contracts"
 
 async function scope(kind: "request" | "review") {
-  const actor = await requirePermission(kind === "request" ? "purchasing.ap.invoice.post" : "purchasing.ap.match.review", { resource: "SupplierInvoiceMatchException", auditAllowed: false })
+  const actor = await requirePermission(kind === "request" ? "purchasing.ap.invoice.prepare" : "purchasing.ap.match.review", { resource: "SupplierInvoiceMatchException", auditAllowed: false })
   const { claims } = await requireSession()
   if (claims.userId !== actor.userId || claims.tenantId !== actor.orgId) throw new ForbiddenError("Current exception identity is required.")
   return { organizationId: actor.orgId, actorId: actor.userId, sessionId: claims.sessionId, sessionToken: claims.sessionToken }

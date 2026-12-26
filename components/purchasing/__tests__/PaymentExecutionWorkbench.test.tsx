@@ -1,3 +1,4 @@
+import requestCopy from "@/messages/payment-request/en.json"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { PaymentExecutionWorkbench, paymentExecutionStorageKey } from "../PaymentExecutionWorkbench"
 import * as actions from "@/actions/purchasing/payment-release.actions"
@@ -49,4 +50,32 @@ it("returns focus to the page heading when completion removes the review control
   await waitFor(()=>expect(within(dialog).getByRole("status")).toHaveTextContent(en.states.RELEASED))
   fireEvent.click(within(dialog).getAllByRole("button",{name:en.close})[0])
   await waitFor(()=>expect(screen.getByRole("heading",{level:1})).toHaveFocus())
+})
+
+it("recovers the editable payment after a bank route is revoked during final review",async()=>{
+  jest.mocked(actions.recordSupplierPaymentExecution).mockResolvedValue({success:false,data:null,error:"The approval changed",code:"BANK_SETTLEMENT_UNAVAILABLE"})
+  mount()
+  const dialog=await review()
+  fireEvent.change(within(dialog).getByLabelText(en.password),{target:{value:"password"}})
+  fireEvent.click(within(dialog).getByRole("button",{name:en.confirm}))
+  await waitFor(()=>expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+  expect(screen.getByRole("alert")).toHaveTextContent(requestCopy.eligibility.reason.BANK_SETTLEMENT_UNAVAILABLE)
+  expect(screen.getByLabelText(en.reference,{exact:true})).toHaveValue(draft.executionReference)
+  expect(sessionStorage.getItem(key)).toBeNull()
+})
+
+it("retains the exact confirmation across a temporary concurrent writer",async()=>{
+  jest.mocked(actions.recordSupplierPaymentExecution)
+    .mockResolvedValueOnce({success:false,data:null,error:"Retry",code:"CONCURRENCY_CONFLICT"})
+    .mockResolvedValueOnce({success:true,data:outcome} as never)
+  mount()
+  const dialog=await review()
+  fireEvent.change(within(dialog).getByLabelText(en.password),{target:{value:"password"}})
+  fireEvent.click(within(dialog).getByRole("button",{name:en.confirm}))
+  await waitFor(()=>expect(within(dialog).getByRole("alert")).toHaveTextContent(en.retryConflict))
+  const first=jest.mocked(actions.recordSupplierPaymentExecution).mock.calls[0][0]
+  expect(JSON.parse(sessionStorage.getItem(key)!)).toEqual(first)
+  fireEvent.click(within(dialog).getByRole("button",{name:en.retry}))
+  await waitFor(()=>expect(within(dialog).getByRole("status")).toHaveTextContent(en.states.RELEASED))
+  expect(jest.mocked(actions.recordSupplierPaymentExecution).mock.calls[1][0]).toEqual(first)
 })

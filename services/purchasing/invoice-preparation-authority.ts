@@ -17,7 +17,7 @@ export async function invoicePreparationAuthority(tx: Prisma.TransactionClient, 
   await tx.$queryRaw`SELECT r.id FROM roles r JOIN "_UserRoles" membership ON membership."A" = r.id WHERE membership."B" = ${scope.actorId} AND r."organizationId" = ${scope.organizationId} ORDER BY r.id FOR SHARE OF r, membership`
   const actor = await tx.user.findFirst({ where: { id: scope.actorId, organizationId: scope.organizationId, organization: { isActive: true, deletedAt: null } }, select: { isActive: true, isVerified: true, emailVerified: true, isLocked: true, lockedUntil: true, roles: { where: { organizationId: scope.organizationId }, select: { permissions: true } } } })
   const now = new Date(), permissions = expandPermissions(actor?.roles.flatMap(role => role.permissions) ?? [])
-  if (!actor || !isUsableAccount(actor, now) || !hasRbacPermission(permissions, "purchasing.ap.invoice.post")) throw new ForbiddenError("Current invoice preparation authority is required.")
+  if (!actor || !isUsableAccount(actor, now) || !hasRbacPermission(permissions, "purchasing.ap.invoice.prepare")) throw new ForbiddenError("Current invoice preparation authority is required.")
   await tx.$queryRaw`SELECT id FROM sessions WHERE id = ${scope.sessionId} AND "userId" = ${scope.actorId} FOR SHARE`
   const session = await tx.session.findFirst({ where: { id: scope.sessionId, token: scope.sessionToken, userId: scope.actorId, expiresAt: { gt: now } }, select: { id: true } })
   if (!session) throw new ForbiddenError("Your session expired or was revoked. Sign in again.")

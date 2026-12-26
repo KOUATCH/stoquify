@@ -171,10 +171,11 @@ export async function loadPurchaseReceiptCommercialBasis(
   tx: Prisma.TransactionClient,
   order: CommercialOrder,
   items: ReadonlyArray<{ lineId: string; receivedQuantity: Prisma.Decimal.Value }>,
+  staged: readonly PriorReceiptLine[] = [],
 ) {
   const existing = await tx.goodsReceiptLine.findMany({
     where: { goodsReceipt: { organizationId: order.organizationId, purchaseOrderId: order.id, status: { in: ["RECEIVED", "COMPLETED", "HELD"] }, deletedAt: null } },
     select: { purchaseOrderLineId: true, receivedQuantity: true, unitCost: true, lineTotal: true, commercialBasis: true },
   })
-  return planPurchaseReceiptCommercialBasis(order, existing, items)
+  return planPurchaseReceiptCommercialBasis(order, [...existing, ...staged], items)
 }

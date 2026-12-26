@@ -7,8 +7,8 @@
     "encoding": "UTF-8",
     "canonicalization": "Decode as UTF-8, normalize CRLF and lone CR line endings to LF, preserve every other byte represented by the decoded text, then SHA-256 hash the UTF-8 result."
   },
-  "catalogSha256": "7d6dc9ec313a85f698b321a4994a502cf448c7cecf7e38d981550974558ee461",
-  "migrationCount": 124,
+  "catalogSha256": "fbf99f63d173a2871d7bddd6e3d9b1d20fe87675a5ac68a3f7d0e74fe91d7636",
+  "migrationCount": 184,
   "migrations": [
     {
       "name": "20260528124341_refine_item_barcode",
@@ -1125,6 +1125,546 @@
       "rawSha256": "dd3186ba3303907d330f53ab2d0bcb9cbf40192553b0b57b04784997ec285a36",
       "canonicalLfSha256": "dd3186ba3303907d330f53ab2d0bcb9cbf40192553b0b57b04784997ec285a36",
       "canonicalCrlfSha256": "85ff73dddf6be0b3fa1f059981812e0a6751016e920433e9adfc262a51cd196b"
+    },
+    {
+      "name": "20261119160100_posted_purchasing_accounting_sources",
+      "timestamp": "20261119160100",
+      "path": "prisma/migrations/20261119160100_posted_purchasing_accounting_sources/migration.sql",
+      "byteLength": 522,
+      "rawSha256": "f876bd605b112c832db4d352e194670d265588cf8c0b9019fdb410e300927261",
+      "canonicalLfSha256": "f876bd605b112c832db4d352e194670d265588cf8c0b9019fdb410e300927261",
+      "canonicalCrlfSha256": "9a4382245c903ac1c23508858f3e953f94453086e50d0d3d1cd4314c878ecb1c"
+    },
+    {
+      "name": "20261119160200_posted_purchasing_correction_models",
+      "timestamp": "20261119160200",
+      "path": "prisma/migrations/20261119160200_posted_purchasing_correction_models/migration.sql",
+      "byteLength": 7829,
+      "rawSha256": "44dca45e4105b6ab9d411c71331f21278243d2994298c8cb29a8e0258820a97f",
+      "canonicalLfSha256": "44dca45e4105b6ab9d411c71331f21278243d2994298c8cb29a8e0258820a97f",
+      "canonicalCrlfSha256": "34c60f28188cf3e16e7487e2d08451810232e2132ee922be93963b25a28f6f7b"
+    },
+    {
+      "name": "20261119170100_supplier_delivery_reference",
+      "timestamp": "20261119170100",
+      "path": "prisma/migrations/20261119170100_supplier_delivery_reference/migration.sql",
+      "byteLength": 1033,
+      "rawSha256": "7ffa858b412b485d0f8d4445340b473fb9ec3340f17eef8df3013b0446c8ce42",
+      "canonicalLfSha256": "7ffa858b412b485d0f8d4445340b473fb9ec3340f17eef8df3013b0446c8ce42",
+      "canonicalCrlfSha256": "636d2599675fa1407915ec15d348ec0d907882d7274d30b8894e065f5200c8fc"
+    },
+    {
+      "name": "20261119180100_purchase_delivery_inspection",
+      "timestamp": "20261119180100",
+      "path": "prisma/migrations/20261119180100_purchase_delivery_inspection/migration.sql",
+      "byteLength": 1799,
+      "rawSha256": "487ac37bbc1308280322588912224cea7bfebf021e0a3920a67fc6c2884dd8ae",
+      "canonicalLfSha256": "487ac37bbc1308280322588912224cea7bfebf021e0a3920a67fc6c2884dd8ae",
+      "canonicalCrlfSha256": "306f09f00df9d713ce79b44a53cb5d71d92c2be507c02ea25096bbd0873cc84a"
+    },
+    {
+      "name": "20261120120000_serial_transit_status",
+      "timestamp": "20261120120000",
+      "path": "prisma/migrations/20261120120000_serial_transit_status/migration.sql",
+      "byteLength": 131,
+      "rawSha256": "463a1e3a8aefd1b4293bd123d32bdf6c8187725cf5a47e9ecf907e32a346777f",
+      "canonicalLfSha256": "463a1e3a8aefd1b4293bd123d32bdf6c8187725cf5a47e9ecf907e32a346777f",
+      "canonicalCrlfSha256": "794d14eb08e33905b08521729e8c2ece66b3ffbd26f2ad8d471338fc1f540765"
+    },
+    {
+      "name": "20261120120100_stock_transfer_allocations",
+      "timestamp": "20261120120100",
+      "path": "prisma/migrations/20261120120100_stock_transfer_allocations/migration.sql",
+      "byteLength": 7058,
+      "rawSha256": "737c15916ef1d4a463b615da498f5134e71af5cb6a19c3f94eaee23c36e3b984",
+      "canonicalLfSha256": "737c15916ef1d4a463b615da498f5134e71af5cb6a19c3f94eaee23c36e3b984",
+      "canonicalCrlfSha256": "ee8fa8c9bd6fc74ba0fdb82f559cb7abbbaded3df23e03ff76e88d1824c867cb"
+    },
+    {
+      "name": "20261120130200_site_reorder_point_policy",
+      "timestamp": "20261120130200",
+      "path": "prisma/migrations/20261120130200_site_reorder_point_policy/migration.sql",
+      "byteLength": 2778,
+      "rawSha256": "ddf1388c63a74b036c75a6f99795eb3e67407df12d36f91186fec9702c2d1900",
+      "canonicalLfSha256": "ddf1388c63a74b036c75a6f99795eb3e67407df12d36f91186fec9702c2d1900",
+      "canonicalCrlfSha256": "5ead62023f5acf4611f8414d7b19536f5418427d273f75bb276787fb3f15dcaa"
+    },
+    {
+      "name": "20261120141000_transfer_shortage_dispositions",
+      "timestamp": "20261120141000",
+      "path": "prisma/migrations/20261120141000_transfer_shortage_dispositions/migration.sql",
+      "byteLength": 8862,
+      "rawSha256": "fcbee57a9d139a9f18c336b22b49dc58b62055619231a40a2c7e7b68dce259d6",
+      "canonicalLfSha256": "fcbee57a9d139a9f18c336b22b49dc58b62055619231a40a2c7e7b68dce259d6",
+      "canonicalCrlfSha256": "f059a18ab2c6257542c074a04a16a45be887e1cc0750f8c9769ce95eb177adef"
+    },
+    {
+      "name": "20261120142000_transfer_shortage_history_guard",
+      "timestamp": "20261120142000",
+      "path": "prisma/migrations/20261120142000_transfer_shortage_history_guard/migration.sql",
+      "byteLength": 1581,
+      "rawSha256": "43c37067a7336db21e49ce02743a5450ca53935307e2d8219d5013aaaff7cf03",
+      "canonicalLfSha256": "43c37067a7336db21e49ce02743a5450ca53935307e2d8219d5013aaaff7cf03",
+      "canonicalCrlfSha256": "0e15c6959b94963f5c14fa51cd7f2441c409a6facbb254d5d424e062cee299ce"
+    },
+    {
+      "name": "20261120152000_delivery_credit_exposure",
+      "timestamp": "20261120152000",
+      "path": "prisma/migrations/20261120152000_delivery_credit_exposure/migration.sql",
+      "byteLength": 3441,
+      "rawSha256": "38477643bed742f29907ae66a43fb3b2cd10f84d9d658d66320c63c81b50ec54",
+      "canonicalLfSha256": "38477643bed742f29907ae66a43fb3b2cd10f84d9d658d66320c63c81b50ec54",
+      "canonicalCrlfSha256": "ffc379cff88048e2274c7ae5b94ee1dec9677d69e894740e20da91d9c9125e1f"
+    },
+    {
+      "name": "20261120152100_guard_delivery_credit_order_transition",
+      "timestamp": "20261120152100",
+      "path": "prisma/migrations/20261120152100_guard_delivery_credit_order_transition/migration.sql",
+      "byteLength": 1369,
+      "rawSha256": "48294580508d71e404597aadceec6ef7fea134ea3682711040f6baab4f13ad1e",
+      "canonicalLfSha256": "48294580508d71e404597aadceec6ef7fea134ea3682711040f6baab4f13ad1e",
+      "canonicalCrlfSha256": "78e1765da9529954d3c339a87573222941a986151ed1c06023e57537147268f3"
+    },
+    {
+      "name": "20261120154000_ar_portfolio_due_page_index",
+      "timestamp": "20261120154000",
+      "path": "prisma/migrations/20261120154000_ar_portfolio_due_page_index/migration.sql",
+      "byteLength": 230,
+      "rawSha256": "a66bd8f36b9d396c7633aecc463084aa525e2d99908d0d8682a348f96bd38619",
+      "canonicalLfSha256": "a66bd8f36b9d396c7633aecc463084aa525e2d99908d0d8682a348f96bd38619",
+      "canonicalCrlfSha256": "630cad0ce508a5bc3fc908d98d65727651bd4a9a5c8f069bbcb9e264278ec36b"
+    },
+    {
+      "name": "20261120160000_transfer_damage_quarantine",
+      "timestamp": "20261120160000",
+      "path": "prisma/migrations/20261120160000_transfer_damage_quarantine/migration.sql",
+      "byteLength": 11843,
+      "rawSha256": "a0172b6f696cc575726e3595f8a26e0e0c15c9393ceb05d45c8247cac6cb5f99",
+      "canonicalLfSha256": "a0172b6f696cc575726e3595f8a26e0e0c15c9393ceb05d45c8247cac6cb5f99",
+      "canonicalCrlfSha256": "e8f36f648588379fac93bdbd7c62f24cc91dd09dc915fdf4b203537f87a409b3"
+    },
+    {
+      "name": "20261121090000_guard_transfer_quarantine_outflow",
+      "timestamp": "20261121090000",
+      "path": "prisma/migrations/20261121090000_guard_transfer_quarantine_outflow/migration.sql",
+      "byteLength": 919,
+      "rawSha256": "69662a50e41d0e66e82b933ab4d93731cf9c3107aee1d552291dc1258be600e8",
+      "canonicalLfSha256": "69662a50e41d0e66e82b933ab4d93731cf9c3107aee1d552291dc1258be600e8",
+      "canonicalCrlfSha256": "46d506ceb1adeb8cd1794b68704e76922180e3c79d3cfd8cb026e3817caf2a28"
+    },
+    {
+      "name": "20261121100000_site_shortage_firming",
+      "timestamp": "20261121100000",
+      "path": "prisma/migrations/20261121100000_site_shortage_firming/migration.sql",
+      "byteLength": 5151,
+      "rawSha256": "c0daa4d5ecef214a9679a5f64c41629b71737cffa76aa99b635155e252f65b3f",
+      "canonicalLfSha256": "c0daa4d5ecef214a9679a5f64c41629b71737cffa76aa99b635155e252f65b3f",
+      "canonicalCrlfSha256": "92b7127e2b7e46e6f2223a5a2d04ae5cea537ffaa49e093e763d265bbda41fc3"
+    },
+    {
+      "name": "20261121100500_guard_amended_shortage_drafts",
+      "timestamp": "20261121100500",
+      "path": "prisma/migrations/20261121100500_guard_amended_shortage_drafts/migration.sql",
+      "byteLength": 1264,
+      "rawSha256": "e67cf440d1915f4073f50d75c93299d7d89c51e75a585f042d5b12dce238052e",
+      "canonicalLfSha256": "e67cf440d1915f4073f50d75c93299d7d89c51e75a585f042d5b12dce238052e",
+      "canonicalCrlfSha256": "37ba904539cc4108b4588c75c1426db73e9223871c3dc705e9fb202cfcc352c5"
+    },
+    {
+      "name": "20261121101000_supplier_bank_debit_calendar",
+      "timestamp": "20261121101000",
+      "path": "prisma/migrations/20261121101000_supplier_bank_debit_calendar/migration.sql",
+      "byteLength": 2445,
+      "rawSha256": "bf4c89fb7d70cf39edcfedd04a12a29fbb94b6ba856bc83c90aecd3f6c827c5c",
+      "canonicalLfSha256": "bf4c89fb7d70cf39edcfedd04a12a29fbb94b6ba856bc83c90aecd3f6c827c5c",
+      "canonicalCrlfSha256": "7dd31c26ecb32e74917c5ccfc8a39ceedbdba30db108ff37fcf506d3f217e19f"
+    },
+    {
+      "name": "20261121110000_supplier_payment_return_review",
+      "timestamp": "20261121110000",
+      "path": "prisma/migrations/20261121110000_supplier_payment_return_review/migration.sql",
+      "byteLength": 5813,
+      "rawSha256": "954cbae2ae3e9eb7c2c1207bd86ff15a0e2fc5d62cd7daf8a6a086b65d7d75d2",
+      "canonicalLfSha256": "954cbae2ae3e9eb7c2c1207bd86ff15a0e2fc5d62cd7daf8a6a086b65d7d75d2",
+      "canonicalCrlfSha256": "f3829960081cdf9a991d795ac01299e5f041936ca9d37c43ef22f303f89b5c4c"
+    },
+    {
+      "name": "20261121111000_scope_bank_close_invalidation",
+      "timestamp": "20261121111000",
+      "path": "prisma/migrations/20261121111000_scope_bank_close_invalidation/migration.sql",
+      "byteLength": 9688,
+      "rawSha256": "335c1f7298d9c05a2cbd3f06871ee3c777c20e3bb170e72441fbd9dbfb993119",
+      "canonicalLfSha256": "335c1f7298d9c05a2cbd3f06871ee3c777c20e3bb170e72441fbd9dbfb993119",
+      "canonicalCrlfSha256": "6bbbb626349e3d9507a2755a605d74e40d2a6e2ec89230fd04b125228a7cbd2e"
+    },
+    {
+      "name": "20261121111500_guard_undated_bank_evidence",
+      "timestamp": "20261121111500",
+      "path": "prisma/migrations/20261121111500_guard_undated_bank_evidence/migration.sql",
+      "byteLength": 5046,
+      "rawSha256": "a967eba724ad38f6b801b8f9d4f57fb457f584ab61dc68be8f57f9e539c72458",
+      "canonicalLfSha256": "a967eba724ad38f6b801b8f9d4f57fb457f584ab61dc68be8f57f9e539c72458",
+      "canonicalCrlfSha256": "341cf51dd39c2d1303e25ebe10c25f70a5f3ecbb43908bc5f20701989a6c0403"
+    },
+    {
+      "name": "20261121120000_tracked_trade_picks",
+      "timestamp": "20261121120000",
+      "path": "prisma/migrations/20261121120000_tracked_trade_picks/migration.sql",
+      "byteLength": 4469,
+      "rawSha256": "3d55406eaea6fa0dd9166e85849375a03d3272efc2dfea8512a45e1a274006cf",
+      "canonicalLfSha256": "3d55406eaea6fa0dd9166e85849375a03d3272efc2dfea8512a45e1a274006cf",
+      "canonicalCrlfSha256": "64c2de254030894bd3359a26fa656423643904f9649f4ef26c4716e15848294c"
+    },
+    {
+      "name": "20261121120500_guard_reserved_trade_stock",
+      "timestamp": "20261121120500",
+      "path": "prisma/migrations/20261121120500_guard_reserved_trade_stock/migration.sql",
+      "byteLength": 3393,
+      "rawSha256": "eb4d5e2911ed347cf93f3b779320d2479f9470c27ccaa021b1a616dc4295f19f",
+      "canonicalLfSha256": "eb4d5e2911ed347cf93f3b779320d2479f9470c27ccaa021b1a616dc4295f19f",
+      "canonicalCrlfSha256": "8a31b44bb58ea4ff45066e7de0e714a610fad00e942f5704f6d4a8cd957d683c"
+    },
+    {
+      "name": "20261121130000_delivery_invoice_origin",
+      "timestamp": "20261121130000",
+      "path": "prisma/migrations/20261121130000_delivery_invoice_origin/migration.sql",
+      "byteLength": 14678,
+      "rawSha256": "b662e6b272d306f9442248b794b2028507bb9eb8acd86281c8b1093c084f12c7",
+      "canonicalLfSha256": "b662e6b272d306f9442248b794b2028507bb9eb8acd86281c8b1093c084f12c7",
+      "canonicalCrlfSha256": "4020b705c540a2034c9688d84305f37b662e562812f64db91339321ffa29fcbf"
+    },
+    {
+      "name": "20261121131000_delivery_invoice_source_uniqueness",
+      "timestamp": "20261121131000",
+      "path": "prisma/migrations/20261121131000_delivery_invoice_source_uniqueness/migration.sql",
+      "byteLength": 2621,
+      "rawSha256": "64cc5a8828dc36059da4ff6c0fde5a06fc7fcef51afdbcfac8527c4ac0e13f51",
+      "canonicalLfSha256": "64cc5a8828dc36059da4ff6c0fde5a06fc7fcef51afdbcfac8527c4ac0e13f51",
+      "canonicalCrlfSha256": "d6c90e004064cc2258b9049f0c58867f3f84058d38d32f46090f5e62fa1e3ea1"
+    },
+    {
+      "name": "20261121131500_complete_trade_invoice_origins",
+      "timestamp": "20261121131500",
+      "path": "prisma/migrations/20261121131500_complete_trade_invoice_origins/migration.sql",
+      "byteLength": 7821,
+      "rawSha256": "964a59452670c5d760fe041292e1937773edfecb53fd1c7dce276d2f76cf2a50",
+      "canonicalLfSha256": "964a59452670c5d760fe041292e1937773edfecb53fd1c7dce276d2f76cf2a50",
+      "canonicalCrlfSha256": "d153b5fb60653fe88553ffa85f8ce51511b542eb4d91efaa6960f4d53deaea01"
+    },
+    {
+      "name": "20261121132000_trade_invoice_fiscal_lineage",
+      "timestamp": "20261121132000",
+      "path": "prisma/migrations/20261121132000_trade_invoice_fiscal_lineage/migration.sql",
+      "byteLength": 7959,
+      "rawSha256": "7813aca343ed48e708a8ee437ab8bff280322dfd1a94988cc8c0f8731d653667",
+      "canonicalLfSha256": "7813aca343ed48e708a8ee437ab8bff280322dfd1a94988cc8c0f8731d653667",
+      "canonicalCrlfSha256": "5aa81788c583504493c484f781e4fc1af61eb8dd151eb738c01717c919f48b1f"
+    },
+    {
+      "name": "20261121140000_delivery_shipment_custody",
+      "timestamp": "20261121140000",
+      "path": "prisma/migrations/20261121140000_delivery_shipment_custody/migration.sql",
+      "byteLength": 7926,
+      "rawSha256": "40bb7008fd30d146e1f6b68f16915d5f637d8a51ec97bf1b073cb1660e886c98",
+      "canonicalLfSha256": "40bb7008fd30d146e1f6b68f16915d5f637d8a51ec97bf1b073cb1660e886c98",
+      "canonicalCrlfSha256": "e964401a1c246edad5366bfccf59ee7d23d6b577be92c805cd2e5fa6a7d0aa50"
+    },
+    {
+      "name": "20261121140500_delivery_pick_subdivision",
+      "timestamp": "20261121140500",
+      "path": "prisma/migrations/20261121140500_delivery_pick_subdivision/migration.sql",
+      "byteLength": 1992,
+      "rawSha256": "723a2adee66b5d13901c05a1629748b65b1ebc69d5c284a333dfabb7b41a6279",
+      "canonicalLfSha256": "723a2adee66b5d13901c05a1629748b65b1ebc69d5c284a333dfabb7b41a6279",
+      "canonicalCrlfSha256": "afa0e6ffe1bce92ae6f104aaf5e4c61b0778e06f6f3e66741c95cdd43f95be98"
+    },
+    {
+      "name": "20261121141000_delivery_backorder_credit",
+      "timestamp": "20261121141000",
+      "path": "prisma/migrations/20261121141000_delivery_backorder_credit/migration.sql",
+      "byteLength": 1027,
+      "rawSha256": "c48ae4fba4f86bcaab7e0ade7ee3a842c99bb9c204319fd202b31a824cd279d9",
+      "canonicalLfSha256": "c48ae4fba4f86bcaab7e0ade7ee3a842c99bb9c204319fd202b31a824cd279d9",
+      "canonicalCrlfSha256": "0564cb776a293187dea53425bad75db5367f5bf7d51cec78f1828ce800832aab"
+    },
+    {
+      "name": "20261121141500_delivery_shipment_scope_guards",
+      "timestamp": "20261121141500",
+      "path": "prisma/migrations/20261121141500_delivery_shipment_scope_guards/migration.sql",
+      "byteLength": 12291,
+      "rawSha256": "998ea8a5d7ab06818b19b7f83c110f5f2e38ce65507f5345d2e014fa0e553d68",
+      "canonicalLfSha256": "998ea8a5d7ab06818b19b7f83c110f5f2e38ce65507f5345d2e014fa0e553d68",
+      "canonicalCrlfSha256": "f4c2613d9428b6a959992384941cae6af12de1ab3805f84330b63b31e8a6a6ca"
+    },
+    {
+      "name": "20261121142000_delivery_shipment_document_conservation",
+      "timestamp": "20261121142000",
+      "path": "prisma/migrations/20261121142000_delivery_shipment_document_conservation/migration.sql",
+      "byteLength": 4992,
+      "rawSha256": "fed330bfb0b9aeacc19e54cf38faa4b09a3a3ce3a6faefcd36e0603fe3c472d4",
+      "canonicalLfSha256": "fed330bfb0b9aeacc19e54cf38faa4b09a3a3ce3a6faefcd36e0603fe3c472d4",
+      "canonicalCrlfSha256": "55275df682235c7accc80ed6bc941ebaad3ca6bf91dcfa2f58f40c51549113d3"
+    },
+    {
+      "name": "20261121143000_delivery_shipment_invoice_lines",
+      "timestamp": "20261121143000",
+      "path": "prisma/migrations/20261121143000_delivery_shipment_invoice_lines/migration.sql",
+      "byteLength": 4827,
+      "rawSha256": "df91ebd2ceb36f6cc1fcc393a98e5f7ec6037143ee5008fad25f1411a07c0dc9",
+      "canonicalLfSha256": "df91ebd2ceb36f6cc1fcc393a98e5f7ec6037143ee5008fad25f1411a07c0dc9",
+      "canonicalCrlfSha256": "4ac714b1c8197f4570ffa4558bc1ff77304beac35f38c385186753ca156c87ec"
+    },
+    {
+      "name": "20261121144500_delivery_order_charge_plans",
+      "timestamp": "20261121144500",
+      "path": "prisma/migrations/20261121144500_delivery_order_charge_plans/migration.sql",
+      "byteLength": 7620,
+      "rawSha256": "d3d777e08a054b148aedc2b3a04835e0ab5dd35f979629b3160d8651cd0057c7",
+      "canonicalLfSha256": "d3d777e08a054b148aedc2b3a04835e0ab5dd35f979629b3160d8651cd0057c7",
+      "canonicalCrlfSha256": "16575fa551407dcac8d5d9fce33e13dd82856f970721e2ff16589be3141fee01"
+    },
+    {
+      "name": "20261121145000_delivery_charge_allocations",
+      "timestamp": "20261121145000",
+      "path": "prisma/migrations/20261121145000_delivery_charge_allocations/migration.sql",
+      "byteLength": 8771,
+      "rawSha256": "79a23fa73f6e3a9299bc111a705f7f38afb4d95f0f4b5b8b9b421fde2640893f",
+      "canonicalLfSha256": "79a23fa73f6e3a9299bc111a705f7f38afb4d95f0f4b5b8b9b421fde2640893f",
+      "canonicalCrlfSha256": "fc0ca679f8878cb1aa55822cfa50666b2546392d2dae1d81fbf8849a9b7a3a4d"
+    },
+    {
+      "name": "20261121145500_delivery_customer_returns",
+      "timestamp": "20261121145500",
+      "path": "prisma/migrations/20261121145500_delivery_customer_returns/migration.sql",
+      "byteLength": 10945,
+      "rawSha256": "ba3df589fa59bbde470d27e9b06d674a0b5abd8e1538074b236ba3af2f500122",
+      "canonicalLfSha256": "ba3df589fa59bbde470d27e9b06d674a0b5abd8e1538074b236ba3af2f500122",
+      "canonicalCrlfSha256": "3bbb595410e0e64bebd44763643d75d79903b6fc7a9bc95946ec4fdef47daba0"
+    },
+    {
+      "name": "20261121150000_delivery_receivable_credit_conservation",
+      "timestamp": "20261121150000",
+      "path": "prisma/migrations/20261121150000_delivery_receivable_credit_conservation/migration.sql",
+      "byteLength": 7688,
+      "rawSha256": "db78d2d39567052f2635022ebca64f49c715705026d41836cbd1900860f7e7dd",
+      "canonicalLfSha256": "db78d2d39567052f2635022ebca64f49c715705026d41836cbd1900860f7e7dd",
+      "canonicalCrlfSha256": "d2d49f648d1a6d74e33d0de85c13ea0674cedfe20e44cb8f16dce1526bb17add"
+    },
+    {
+      "name": "20261121150500_scope_billed_return_close_revision",
+      "timestamp": "20261121150500",
+      "path": "prisma/migrations/20261121150500_scope_billed_return_close_revision/migration.sql",
+      "byteLength": 14490,
+      "rawSha256": "b9d7cbeaba62f3bbfeef8d7ed15fb3471f95a606351af91ca216a650f9642649",
+      "canonicalLfSha256": "b9d7cbeaba62f3bbfeef8d7ed15fb3471f95a606351af91ca216a650f9642649",
+      "canonicalCrlfSha256": "8c2755db7f0394d6ba7ac8471276675027e154d32667d256f940344ebfe3dfc1"
+    },
+    {
+      "name": "20261121151000_link_return_close_revisions",
+      "timestamp": "20261121151000",
+      "path": "prisma/migrations/20261121151000_link_return_close_revisions/migration.sql",
+      "byteLength": 2784,
+      "rawSha256": "d2aa9fe1a73f38d13688c541f48e244ac161102cb63219b3c97a74968e4bd70c",
+      "canonicalLfSha256": "d2aa9fe1a73f38d13688c541f48e244ac161102cb63219b3c97a74968e4bd70c",
+      "canonicalCrlfSha256": "5752f9559850b946183a830d54b7eeaec9eeeda398b36fa6e568db94ac65ffa5"
+    },
+    {
+      "name": "20261121151500_scope_customer_statement_close_revision",
+      "timestamp": "20261121151500",
+      "path": "prisma/migrations/20261121151500_scope_customer_statement_close_revision/migration.sql",
+      "byteLength": 6002,
+      "rawSha256": "1cd681db3ba482eedd12c9c16733910930804be7681944d25ba66ddd3e6def6f",
+      "canonicalLfSha256": "1cd681db3ba482eedd12c9c16733910930804be7681944d25ba66ddd3e6def6f",
+      "canonicalCrlfSha256": "fd7e5c016912e65b40a32c28b4a98c671e3869e860a7f2d81f0f0c5b3ce3f67d"
+    },
+    {
+      "name": "20261121160000_collections_followup",
+      "timestamp": "20261121160000",
+      "path": "prisma/migrations/20261121160000_collections_followup/migration.sql",
+      "byteLength": 3410,
+      "rawSha256": "6cf08119916fea2dbc9df64b06b91e820afe79da4380bceef5d5f9c9c07d1bff",
+      "canonicalLfSha256": "6cf08119916fea2dbc9df64b06b91e820afe79da4380bceef5d5f9c9c07d1bff",
+      "canonicalCrlfSha256": "e2d9a33153bd74443fa9c84d42a4880890e0563e74b4775317ce2f93838739a4"
+    },
+    {
+      "name": "20261121170000_customer_receipt_credit",
+      "timestamp": "20261121170000",
+      "path": "prisma/migrations/20261121170000_customer_receipt_credit/migration.sql",
+      "byteLength": 15131,
+      "rawSha256": "165fb572feb9d36d83dacad35cac08932f352162f35e649035b6eec770aed825",
+      "canonicalLfSha256": "165fb572feb9d36d83dacad35cac08932f352162f35e649035b6eec770aed825",
+      "canonicalCrlfSha256": "7ec5fdfdd09f2b8625f4098fec05d2e3ddd11afdcc1f7452c4fe66ff90b4d5b5"
+    },
+    {
+      "name": "20261121170500_customer_receipt_credit_review",
+      "timestamp": "20261121170500",
+      "path": "prisma/migrations/20261121170500_customer_receipt_credit_review/migration.sql",
+      "byteLength": 6912,
+      "rawSha256": "e277456578fb2f91acf71d8de35a67ad1a4af2866c2f352eb9f0069dc04a0e62",
+      "canonicalLfSha256": "e277456578fb2f91acf71d8de35a67ad1a4af2866c2f352eb9f0069dc04a0e62",
+      "canonicalCrlfSha256": "0dafdbb0a0822b365e7e8a8340a3593d33af08e90c946bd39e341222af9506d9"
+    },
+    {
+      "name": "20261127120000_supplier_invoice_pdf_capture",
+      "timestamp": "20261127120000",
+      "path": "prisma/migrations/20261127120000_supplier_invoice_pdf_capture/migration.sql",
+      "byteLength": 2648,
+      "rawSha256": "bd370faa89bfcd9d8da7ff54e37b89c756d0b948c4a760a9caa60068a2aa7b8a",
+      "canonicalLfSha256": "bd370faa89bfcd9d8da7ff54e37b89c756d0b948c4a760a9caa60068a2aa7b8a",
+      "canonicalCrlfSha256": "a9db29b1afca0e7b773bd45b6d734f3495c30cd81540d8dfdc07e735fea94bb8"
+    },
+    {
+      "name": "20261128120000_grouped_site_shortage_drafts",
+      "timestamp": "20261128120000",
+      "path": "prisma/migrations/20261128120000_grouped_site_shortage_drafts/migration.sql",
+      "byteLength": 5245,
+      "rawSha256": "6db7546815cc008860e38dea41673c77fc95d9ad5b348ed351bd3d4002550afd",
+      "canonicalLfSha256": "6db7546815cc008860e38dea41673c77fc95d9ad5b348ed351bd3d4002550afd",
+      "canonicalCrlfSha256": "6a5f3b37086a02219092968e59c7db28759ee2d1b2f31c3776819fc6632b8f52"
+    },
+    {
+      "name": "20261128120001_commercial_agent_operations",
+      "timestamp": "20261128120001",
+      "path": "prisma/migrations/20261128120001_commercial_agent_operations/migration.sql",
+      "byteLength": 10295,
+      "rawSha256": "4cc4cddfd6122dce63d6fcbe1ffb4ee65c898082a4e58edbb65b7e43d84b280d",
+      "canonicalLfSha256": "4cc4cddfd6122dce63d6fcbe1ffb4ee65c898082a4e58edbb65b7e43d84b280d",
+      "canonicalCrlfSha256": "f6bea5623bf7ce5d4aa3b801953788a027e3dfe1150064ad35eab47b5e56ebf3"
+    },
+    {
+      "name": "20261128120002_commercial_agent_finance",
+      "timestamp": "20261128120002",
+      "path": "prisma/migrations/20261128120002_commercial_agent_finance/migration.sql",
+      "byteLength": 5237,
+      "rawSha256": "8e19a918ffe0a09657434e74f67880e986035611c5d1bd5ff409e93183439b4a",
+      "canonicalLfSha256": "8e19a918ffe0a09657434e74f67880e986035611c5d1bd5ff409e93183439b4a",
+      "canonicalCrlfSha256": "9275d2baac48bc3d082050a96755dbd95d5fb315d6b033ea25a419b77a37cc7a"
+    },
+    {
+      "name": "20261128120003_commercial_agent_custody_controls",
+      "timestamp": "20261128120003",
+      "path": "prisma/migrations/20261128120003_commercial_agent_custody_controls/migration.sql",
+      "byteLength": 4354,
+      "rawSha256": "3ca0fa29f50d420c29e315bceb14263e12921f6d59a3aa311cdc30fc3cba3631",
+      "canonicalLfSha256": "3ca0fa29f50d420c29e315bceb14263e12921f6d59a3aa311cdc30fc3cba3631",
+      "canonicalCrlfSha256": "1a419adca61c0230520410a5303d1c0bb926d6c72bbfd77598f043969ec0e39e"
+    },
+    {
+      "name": "20261128120004_commercial_agent_accountability",
+      "timestamp": "20261128120004",
+      "path": "prisma/migrations/20261128120004_commercial_agent_accountability/migration.sql",
+      "byteLength": 10853,
+      "rawSha256": "4d6c3796f8fb2a60dede1a8ac3ddc87a57d278abd7f5a1f22aa80171f0e2f652",
+      "canonicalLfSha256": "4d6c3796f8fb2a60dede1a8ac3ddc87a57d278abd7f5a1f22aa80171f0e2f652",
+      "canonicalCrlfSha256": "c98d1bb00fc33a0478f3cf3389680a6c7f322a1e8269ffad2d2de59350667207"
+    },
+    {
+      "name": "20261128120005_commercial_agent_issue_units",
+      "timestamp": "20261128120005",
+      "path": "prisma/migrations/20261128120005_commercial_agent_issue_units/migration.sql",
+      "byteLength": 1153,
+      "rawSha256": "0b2416276b3b3ebb9f1d4b494291d6bca55e5db6cbeef76783d84419723b175b",
+      "canonicalLfSha256": "0b2416276b3b3ebb9f1d4b494291d6bca55e5db6cbeef76783d84419723b175b",
+      "canonicalCrlfSha256": "e539a03b44711ad87b04f15fd6da24e229294866c0b627ede85d22aa112409d5"
+    },
+    {
+      "name": "20261128120006_commercial_agent_changes",
+      "timestamp": "20261128120006",
+      "path": "prisma/migrations/20261128120006_commercial_agent_changes/migration.sql",
+      "byteLength": 8346,
+      "rawSha256": "a09d2c446822b3c9f99ae2c4c093ec36b95da67ccebcd062ef9000b778bda68e",
+      "canonicalLfSha256": "a09d2c446822b3c9f99ae2c4c093ec36b95da67ccebcd062ef9000b778bda68e",
+      "canonicalCrlfSha256": "5279b9c34415c3f31bbb1ce96bd842ed7ed70b3de276db7174c1d852718edd85"
+    },
+    {
+      "name": "20261128120007_commercial_agent_shortages",
+      "timestamp": "20261128120007",
+      "path": "prisma/migrations/20261128120007_commercial_agent_shortages/migration.sql",
+      "byteLength": 9833,
+      "rawSha256": "873f4ba22010e9e38f90d373ada2bf94c72fa33aa71950d2cfcdd98f7cbf7035",
+      "canonicalLfSha256": "873f4ba22010e9e38f90d373ada2bf94c72fa33aa71950d2cfcdd98f7cbf7035",
+      "canonicalCrlfSha256": "7507a25e53a9334665d65e31724263ca2422f38273ebb887d7c1128fe930ad6b"
+    },
+    {
+      "name": "20261128120008_commercial_agent_finance_controls",
+      "timestamp": "20261128120008",
+      "path": "prisma/migrations/20261128120008_commercial_agent_finance_controls/migration.sql",
+      "byteLength": 7002,
+      "rawSha256": "8191f1282d8d9f814b22080c46a1c53f9e56cc90fcabb7d7b5a4f0ee67a00c4c",
+      "canonicalLfSha256": "8191f1282d8d9f814b22080c46a1c53f9e56cc90fcabb7d7b5a4f0ee67a00c4c",
+      "canonicalCrlfSha256": "3c5ac4b9c11652850b3f6d10effd9a4793eaf85b385ddc4a6d721ce34f4e7d6b"
+    },
+    {
+      "name": "20261128120009_commercial_agent_finance_retention",
+      "timestamp": "20261128120009",
+      "path": "prisma/migrations/20261128120009_commercial_agent_finance_retention/migration.sql",
+      "byteLength": 1231,
+      "rawSha256": "4f6f301a797c9158826f27fdb048400ce1d779e4eb6b76b87a560561dce3fe54",
+      "canonicalLfSha256": "4f6f301a797c9158826f27fdb048400ce1d779e4eb6b76b87a560561dce3fe54",
+      "canonicalCrlfSha256": "77013274453d875977585c33e349265522ac13c728cfe12f22826234cfb4fea1"
+    },
+    {
+      "name": "20261128120010_commercial_agent_disposition_reversals",
+      "timestamp": "20261128120010",
+      "path": "prisma/migrations/20261128120010_commercial_agent_disposition_reversals/migration.sql",
+      "byteLength": 17495,
+      "rawSha256": "da0214df8bb5e9c31466bd43550cec848d69b5301e7cfd3941e6c68ee1f63eaf",
+      "canonicalLfSha256": "da0214df8bb5e9c31466bd43550cec848d69b5301e7cfd3941e6c68ee1f63eaf",
+      "canonicalCrlfSha256": "ff8ddc5f1d076fee99ce0b9c8eb24e94c8757cb5c5ae0f6989c0c2d76dd9b872"
+    },
+    {
+      "name": "20261225150000_scoped_trade_and_stock",
+      "timestamp": "20261225150000",
+      "path": "prisma/migrations/20261225150000_scoped_trade_and_stock/migration.sql",
+      "byteLength": 9980,
+      "rawSha256": "7343850b05678d57f04b4016a5768ec29655dbd139014fbb531004f5de895cc2",
+      "canonicalLfSha256": "7343850b05678d57f04b4016a5768ec29655dbd139014fbb531004f5de895cc2",
+      "canonicalCrlfSha256": "740e1bc250b83d453e89a1a403c3837c272c0ae91607b3453700f637e9f508d0"
+    },
+    {
+      "name": "20261225160000_stock_qualification_quote_pricing",
+      "timestamp": "20261225160000",
+      "path": "prisma/migrations/20261225160000_stock_qualification_quote_pricing/migration.sql",
+      "byteLength": 6198,
+      "rawSha256": "66b8e29b3144cd93c7c30fac6b7cd4c92bbe15b4927511978cb273683a701fad",
+      "canonicalLfSha256": "66b8e29b3144cd93c7c30fac6b7cd4c92bbe15b4927511978cb273683a701fad",
+      "canonicalCrlfSha256": "58fdabf421933effe54c2e00678f986d55090c3197f3bffb4f1fdd52cbb62e05"
+    },
+    {
+      "name": "20261226100000_trade_quote_loss",
+      "timestamp": "20261226100000",
+      "path": "prisma/migrations/20261226100000_trade_quote_loss/migration.sql",
+      "byteLength": 2828,
+      "rawSha256": "5c69d8942bbd9891c1bbce3133c2cd083e11c5efb9767e62eca650839621fa9c",
+      "canonicalLfSha256": "5c69d8942bbd9891c1bbce3133c2cd083e11c5efb9767e62eca650839621fa9c",
+      "canonicalCrlfSha256": "b07ab33691dd3eaa8babeb801fedbe7aa4e58b333241802c57b13a419c730cec"
+    },
+    {
+      "name": "20261226120000_trade_quote_publication",
+      "timestamp": "20261226120000",
+      "path": "prisma/migrations/20261226120000_trade_quote_publication/migration.sql",
+      "byteLength": 2349,
+      "rawSha256": "f7fa7282e6515277fbfb56be3d7c2da1751cb9a3d908f0c3d9270adda063550b",
+      "canonicalLfSha256": "f7fa7282e6515277fbfb56be3d7c2da1751cb9a3d908f0c3d9270adda063550b",
+      "canonicalCrlfSha256": "48540400c067af220a74b10d90af72f085e6b049ebfc5fd356525151652deb80"
+    },
+    {
+      "name": "20261226140000_trade_quote_conversion",
+      "timestamp": "20261226140000",
+      "path": "prisma/migrations/20261226140000_trade_quote_conversion/migration.sql",
+      "byteLength": 1344,
+      "rawSha256": "24661c64843d8a62c1d91961cc39ee70cdec5c0fcca1effccb27db01ce49007d",
+      "canonicalLfSha256": "24661c64843d8a62c1d91961cc39ee70cdec5c0fcca1effccb27db01ce49007d",
+      "canonicalCrlfSha256": "92724d7a88650023e42e6fdfa6d7c0ee218ea785cc0861c0e6138ef1d6a2e086"
+    },
+    {
+      "name": "20261226150000_journal_posted_construction_guard",
+      "timestamp": "20261226150000",
+      "path": "prisma/migrations/20261226150000_journal_posted_construction_guard/migration.sql",
+      "byteLength": 3260,
+      "rawSha256": "446714ae35f850c9dd0277d56f5c4182582d035f019a3b3d839d57d73ceb5934",
+      "canonicalLfSha256": "446714ae35f850c9dd0277d56f5c4182582d035f019a3b3d839d57d73ceb5934",
+      "canonicalCrlfSha256": "6d7e72cc86426d93752275f8352fa80a9bcdec6cfbe65ae999f4c9ccdb6abc2b"
     }
   ]
 }

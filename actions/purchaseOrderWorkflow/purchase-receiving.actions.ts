@@ -8,10 +8,10 @@ import { getPurchaseReceivingWorkbench, previewPurchaseReceiving, confirmPurchas
 import type { PurchaseReceivingCommand, PurchaseReceivingDraft } from "@/services/purchase-order/purchase-receiving-contracts"
 import { previewReceiptLedgerRecovery, confirmReceiptLedgerRecovery } from "@/services/purchase-order/receipt-ledger-recovery.service"
 import type { ReceiptLedgerRecoveryCommand, ReceiptLedgerRecoveryDraft } from "@/services/purchase-order/receipt-ledger-recovery-contracts"
-import { db } from "@/prisma/db"
-import { purchaseReceivingAuthority } from "@/services/purchase-order/purchase-receiving-authority"
-import { purchaseReturnWorkbenchSourceQuerySchema, type PurchaseReturnWorkbenchSource } from "@/services/purchasing/purchase-return-workbench.contracts"
-import { purchaseReturnSourceInTx } from "@/services/purchasing/purchase-return-workbench.service"
+import { purchaseReturnWorkbenchSourceQuerySchema } from "@/services/purchasing/purchase-return-workbench.contracts"
+import { readPurchaseReturnSource } from "@/services/purchasing/purchase-return-workbench.service"
+import { DuplicateSupplierDeliveryReferenceError } from "@/services/purchase-order/supplier-delivery-reference.server"
+import { PurchaseReceivingDestinationUnavailableError } from "@/services/purchase-order/purchase-receiving-destination"
 
 async function scope(write: boolean) {
   const actor = await requirePermission(write ? "purchases.orders.receive" : "purchases.orders.read", { resource: "PurchaseOrder", auditAllowed: write })
@@ -20,22 +20,19 @@ async function scope(write: boolean) {
   return { organizationId: actor.orgId, actorId: actor.userId, sessionId: claims.sessionId, sessionToken: claims.sessionToken }
 }
 function failure(error: unknown) {
+  if (error instanceof DuplicateSupplierDeliveryReferenceError) return { success: false as const, data: null, error: error.message, code: "DUPLICATE_DELIVERY_REFERENCE" as const, duplicateReceiptNumber: error.receiptNumber }
+  if (error instanceof PurchaseReceivingDestinationUnavailableError) return { success: false as const, data: null, error: error.message, code: "RECEIVING_DESTINATION_UNAVAILABLE" as const, duplicateReceiptNumber: undefined }
   const safe = toSafeActionError(error)
-  return { success: false as const, data: null, error: safe.error, code: error instanceof BusinessRuleError && error.code === "RECEIPT_EVIDENCE_REQUIRED" ? error.code : safe.code }
+  return { success: false as const, data: null, error: safe.error, code: error instanceof BusinessRuleError && error.code === "RECEIPT_EVIDENCE_REQUIRED" ? error.code : safe.code, duplicateReceiptNumber: undefined }
 }
-export async function loadPurchaseReceiving(orderId: string) {
-  try { return { success: true as const, data: await getPurchaseReceivingWorkbench(orderId, await scope(false)) } }
+export async function loadPurchaseReceiving(orderId: string, focusedReceiptId?: string) {
+  try { return { success: true as const, data: await getPurchaseReceivingWorkbench(orderId, await scope(false), focusedReceiptId) } }
   catch (error) { return failure(error) }
 }
 export async function loadPurchaseReturnSource(input: unknown) {
   try {
     const { purchaseOrderId, goodsReceiptId } = purchaseReturnWorkbenchSourceQuerySchema.parse(input)
-    const current = await scope(false)
-    const data = await db.$transaction(async tx => {
-      const authority = await purchaseReceivingAuthority(tx, current, "return")
-      const source = await purchaseReturnSourceInTx(tx, current.organizationId, purchaseOrderId, goodsReceiptId)
-      return { ...source, organizationId: current.organizationId, actorId: current.actorId, requiresFreshAuth: !authority.fresh } satisfies PurchaseReturnWorkbenchSource
-    })
+    const data = await readPurchaseReturnSource(await scope(false), purchaseOrderId, goodsReceiptId)
     return { success: true as const, data }
   } catch (error) { return failure(error) }
 }

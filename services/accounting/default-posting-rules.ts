@@ -398,6 +398,33 @@ export const DEFAULT_DELIVERY_ORDER_POSTING_RULES: DefaultPostingRuleTemplate[] 
   },
 ];
 
+const DEFAULT_GOODS_RECEIPT_POSTING_RULE: DefaultPostingRuleTemplate = {
+  code: "AP-GOODS-RECEIPT",
+  nameEn: "Goods receipt accrual",
+  nameFr: "Écriture de réception fournisseur",
+  descriptionEn: "Recognizes the accepted inventory cost and the goods-received accrual until the supplier invoice is posted.",
+  descriptionFr: "Comptabilise le coût du stock réceptionné et la dette pour marchandises reçues non facturées jusqu’à la comptabilisation de la facture fournisseur.",
+  sourceType: AccountingSourceType.GOODS_RECEIPT,
+  postingPurpose: AccountingPostingPurpose.GOODS_RECEIPT,
+  priority: 10,
+  lines: [
+    {
+      lineNumber: 1,
+      side: PostingRuleLineSide.DEBIT,
+      mappingKey: "INVENTORY",
+      amountSource: PostingRuleAmountSource.COST_AMOUNT,
+      description: "Recognize accepted inventory cost",
+    },
+    {
+      lineNumber: 2,
+      side: PostingRuleLineSide.CREDIT,
+      mappingKey: "GRNI",
+      amountSource: PostingRuleAmountSource.COST_AMOUNT,
+      description: "Accrue goods received but not invoiced",
+    },
+  ],
+};
+
 export const DEFAULT_AP_POSTING_RULES: DefaultPostingRuleTemplate[] = [
   {
     code: "AP-SUPPLIER-INVOICE",
@@ -596,6 +623,21 @@ export const DEFAULT_AP_POSTING_RULES: DefaultPostingRuleTemplate[] = [
         amountSource: PostingRuleAmountSource.TAX_AMOUNT,
         description: "Reverse deductible input VAT for credited goods",
       },
+    ],
+  },
+  {
+    code: "AP-SUPPLIER-INVOICE-CREDIT",
+    nameEn: "Invoice-only supplier credit",
+    nameFr: "Avoir fournisseur sans retour",
+    descriptionEn: "Reduces supplier payable and offsets verified input tax and purchase price variance.",
+    descriptionFr: "Réduit la dette fournisseur et ajuste la TVA et les écarts de prix d’achat vérifiés.",
+    sourceType: AccountingSourceType.SUPPLIER_INVOICE_CREDIT,
+    postingPurpose: AccountingPostingPurpose.SUPPLIER_INVOICE_CREDIT,
+    priority: 10,
+    lines: [
+      { lineNumber: 1, side: PostingRuleLineSide.DEBIT, mappingKey: "ACCOUNTS_PAYABLE", amountSource: PostingRuleAmountSource.GROSS_AMOUNT, description: "Reduce the original supplier payable" },
+      { lineNumber: 2, side: PostingRuleLineSide.CREDIT, mappingKey: "INVENTORY_VARIANCE", amountSource: PostingRuleAmountSource.NET_AMOUNT, description: "Recognize the supplier purchase price adjustment" },
+      { lineNumber: 3, side: PostingRuleLineSide.CREDIT, mappingKey: "INPUT_VAT", amountSource: PostingRuleAmountSource.TAX_AMOUNT, description: "Adjust verified deductible input VAT" },
     ],
   },
 ];
@@ -874,6 +916,7 @@ export const DEFAULT_INVENTORY_POSTING_RULES: DefaultPostingRuleTemplate[] = [
 export const DEFAULT_POSTING_RULES: DefaultPostingRuleTemplate[] = [
   ...DEFAULT_POS_POSTING_RULES,
   ...DEFAULT_DELIVERY_ORDER_POSTING_RULES,
+  DEFAULT_GOODS_RECEIPT_POSTING_RULE,
   ...DEFAULT_AP_POSTING_RULES,
   ...DEFAULT_CUSTOMER_SETTLEMENT_POSTING_RULES,
   ...DEFAULT_PAYROLL_POSTING_RULES,

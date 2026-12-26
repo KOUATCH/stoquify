@@ -5,6 +5,7 @@ import { BusinessRuleError } from "@/services/_shared/action-errors"
 import { allocateReceiptCost } from "@/services/inventory/receipt-cost-allocation"
 import { assertPurchaseReturnClaimFunding, readPurchaseReturnAccountingEvidence } from "./receipt-return-recognition"
 import { readSupplierCreditAllocationProof } from "./supplier-credit-allocation"
+import { readInvoiceOnlyCreditConsumption } from "./invoice-only-credit-evidence"
 
 const candidateLimit = 20
 const lineLimit = 100
@@ -83,6 +84,7 @@ export async function loadSupplierCreditWorkbench(organizationId: string, search
         const priorNotes = [...new Map(priorLines.map(line => [line.supplierCreditNote.id, line.supplierCreditNote])).values()]
         if (priorNotes.some(note => note.organizationId !== organizationId || note.supplierInvoiceId !== invoice.id || note.currency !== invoice.currency)) continue
         for (const note of priorNotes) await readSupplierCreditAllocationProof(tx, note)
+        const invoiceOnlyAmounts = await readInvoiceOnlyCreditConsumption(tx, invoice)
         await assertPurchaseReturnClaimFunding(tx, returned, {
           currency: invoice.currency,
           sourceDate: now,
@@ -101,8 +103,9 @@ export async function loadSupplierCreditWorkbench(organizationId: string, search
             consumedTax = consumedTax.plus(prior.taxAmount.times(sign))
           }
           const allocation = { sourceQuantity: invoiceLine.quantity, consumedQuantity, quantity: line.invoicedQuantity }
-          const net = allocateReceiptCost({ ...allocation, sourceValue: invoiceLine.lineTotal.minus(invoiceLine.taxAmount), consumedValue: consumedNet })
-          const tax = allocateReceiptCost({ ...allocation, sourceValue: invoiceLine.taxAmount, consumedValue: consumedTax })
+          const adjustment = invoiceOnlyAmounts.get(invoiceLine.id)
+          const net = allocateReceiptCost({ ...allocation, sourceValue: invoiceLine.lineTotal.minus(invoiceLine.taxAmount).minus(adjustment?.net ?? 0), consumedValue: consumedNet })
+          const tax = allocateReceiptCost({ ...allocation, sourceValue: invoiceLine.taxAmount.minus(adjustment?.tax ?? 0), consumedValue: consumedTax })
           total = total.plus(net.allocatedValue).plus(tax.allocatedValue)
           return { sourcePurchaseReturnLineId: line.id, sourceSupplierInvoiceLineId: invoiceLine.id, description: invoiceLine.description, quantity: line.invoicedQuantity.toString() }
         })

@@ -1,19 +1,17 @@
 "use server";
 import { inventoryAction } from "@/lib/error-handling";
 import type { ServerActionResult } from "@/lib/error-handling/types";
-import { requirePermission } from "@/lib/security/rbac";
+import { inventoryCatalogueAccess } from "@/services/item/inventory-catalogue-access";
+import { stockSiteAccess } from "@/services/inventory/site-shortage-scope";
 import { listItemsWithInventoryLevels } from "@/services/item/item.service";
 import { ItemWithInventoryLevelsPayload } from "@/types/itemTypes";
 
 export const getOrgItemsWithInventoryLevelsLocation = inventoryAction(
   async ({ locationId }: { orgId: string; locationId: string }): Promise<ServerActionResult<ItemWithInventoryLevelsPayload[]>> => {
-    const ctx = await requirePermission("inventory.items.read", {
-      resource: "Item",
-      auditAllowed: false,
-    });
+    const ctx = await inventoryCatalogueAccess("getOrgItemsWithInventoryLevelsLocation");
 
     return {
-      data: await listItemsWithInventoryLevels(ctx.orgId, { locationId }),
+      data: await listItemsWithInventoryLevels(ctx.orgId, { locationId, site: stockSiteAccess(ctx) }),
       success: true
     };
   },

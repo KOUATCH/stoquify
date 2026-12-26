@@ -3,6 +3,10 @@ import { boundedArray, MAX_AP_BATCH_ENTRIES } from "@/lib/validation/bounded-arr
 
 const idSchema = z.string().trim().min(1)
 const hashSchema = z.string().trim().min(8).optional()
+export const supplierBankDocumentHashSchema = z.string().trim()
+  .regex(/^(?:sha256:)?[a-f0-9]{64}$/i)
+  .transform(value => `sha256:${value.replace(/^sha256:/i, "").toLowerCase()}`)
+  .optional()
 const moneyValueSchema = z.union([z.string().trim().min(1), z.number()])
 const requiredDateInputSchema = z.union([z.date(), z.string().trim().min(1)])
 const dateInputSchema = requiredDateInputSchema.optional()
@@ -78,7 +82,7 @@ export const requestSupplierBankChangeInputSchema = z
     mobileMoneyProvider: z.string().trim().max(80).optional(),
     mobileMoneyPhone: z.string().trim().max(40).optional(),
     reason: z.string().trim().max(500).optional(),
-    documentHash: hashSchema,
+    documentHash: supplierBankDocumentHashSchema,
     metadata: z.record(z.unknown()).optional(),
   })
   .refine((value) => Boolean(value.accountNumber || value.mobileMoneyPhone), {
@@ -90,7 +94,7 @@ export const approveSupplierBankChangeInputSchema = z.object({
   organizationId: idSchema,
   changeRequestId: idSchema,
   approvedById: idSchema,
-  documentHash: hashSchema,
+  documentHash: supplierBankDocumentHashSchema,
 })
 
 export const supplierPaymentAllocationInputSchema = z.object({

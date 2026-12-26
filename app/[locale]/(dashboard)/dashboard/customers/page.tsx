@@ -1,4 +1,7 @@
 import CustomerManagementDashboard from "@/components/customers/CustomerManagementDashboard"
+import { moduleVisibleInNavigation } from "@/lib/modules/navigation"
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
+import { getModuleNavigationSnapshot } from "@/services/modules/module-navigation.service"
 import { routeByKey, withCustomersSurfaceAccess } from "./customers-route-access"
 
 export const metadata = {
@@ -20,8 +23,12 @@ export default async function CustomersPage({
   return withCustomersSurfaceAccess({
     params,
     surface,
-    onAllowed: (context, locale) => {
+    onAllowed: async (context, locale) => {
       const basePath = `/${locale}/dashboard/customers`
+      const canCreate = hasRbacPermission(context.permissions, "customers.create") &&
+        moduleVisibleInNavigation(await getModuleNavigationSnapshot(context.orgId), {
+          href: `${basePath}/new`, accessIntent: "write",
+        })
 
       return (
         <div className="dashboard-landing-theme min-h-screen overflow-x-hidden">
@@ -30,6 +37,7 @@ export default async function CustomersPage({
               organizationId={context.orgId}
               locale={locale}
               basePath={basePath}
+              canCreate={canCreate}
             />
           </div>
         </div>

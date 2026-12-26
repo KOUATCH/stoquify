@@ -1,6 +1,9 @@
 import {
+  ComplianceAdapterEnvironment,
+  ComplianceSubmissionOperation,
   ComplianceSubmissionStatus,
   FiscalDocumentStatus,
+  Prisma,
 } from "@prisma/client"
 
 import { db } from "@/prisma/db"
@@ -18,6 +21,12 @@ import { getTenantOperatingSnapshotFromRelated } from "@/services/snapshots/tena
 
 import { resolveEInvoicingMetadata } from "./country-pack-hooks"
 import { getFiscalizationQueueSummary, type FiscalizationQueueSummary } from "./fiscalization-outbox.service"
+import {
+  COMPLIANCE_SUBMISSION_QUEUE_STATUSES,
+  EXCEPTION_COMPLIANCE_SUBMISSION_STATUSES,
+  OPEN_COMPLIANCE_SUBMISSION_STATUSES,
+  type ComplianceSubmissionQueueInput,
+} from "./submission-queue.contract"
 
 type CompliancePayrollForecastReadiness = {
   state: "READY" | "BLOCKED"
@@ -128,6 +137,90 @@ function decimalNumber(value: { toNumber: () => number } | number | null | undef
   return typeof value === "number" ? value : value.toNumber()
 }
 
+const submissionQueueSelection = {
+  id: true,
+  adapterConfigId: true,
+  fiscalDocumentId: true,
+  status: true,
+  operation: true,
+  authorityChannel: true,
+  environment: true,
+  attempts: true,
+  nextAttemptAt: true,
+  createdAt: true,
+  errorMessage: true,
+  rejectionReason: true,
+  payloadHash: true,
+} satisfies Prisma.ComplianceSubmissionSelect
+
+const submissionQueueOrder: Prisma.ComplianceSubmissionOrderByWithRelationInput[] = [
+  { nextAttemptAt: "asc" }, { createdAt: "asc" }, { id: "asc" },
+]
+
+function toQueueRow(submission: Prisma.ComplianceSubmissionGetPayload<{ select: typeof submissionQueueSelection }>) {
+  return {
+    id: submission.id,
+    adapterConfigId: submission.adapterConfigId,
+    fiscalDocumentId: submission.fiscalDocumentId,
+    status: submission.status,
+    operation: submission.operation,
+    authorityChannel: submission.authorityChannel,
+    environment: submission.environment,
+    attempts: submission.attempts,
+    nextAttemptAt: submission.nextAttemptAt.toISOString(),
+    lastError: submission.rejectionReason ?? submission.errorMessage,
+    payloadHash: submission.payloadHash,
+  }
+}
+
+export async function getComplianceSubmissionQueue(input: ComplianceSubmissionQueueInput & { organizationId: string }) {
+  const { organizationId, status, search } = input
+  const statuses = {
+    all: COMPLIANCE_SUBMISSION_QUEUE_STATUSES,
+    open: OPEN_COMPLIANCE_SUBMISSION_STATUSES,
+    exceptions: EXCEPTION_COMPLIANCE_SUBMISSION_STATUSES,
+  }
+  const selectedStatuses = status === "all" || status === "open" || status === "exceptions"
+    ? statuses[status]
+    : [status]
+  const where: Prisma.ComplianceSubmissionWhereInput = {
+    organizationId,
+    status: { in: [...selectedStatuses] },
+  }
+
+  if (search) {
+    const text = search.toLowerCase()
+    const match = { contains: search.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" as const }
+    where.OR = [
+      { id: match },
+      { fiscalDocumentId: match },
+      { authorityChannel: match },
+      { payloadHash: match },
+      { rejectionReason: match },
+      { rejectionReason: null, errorMessage: match },
+      { status: { in: selectedStatuses.filter((value) => value.toLowerCase().includes(text)) } },
+      { operation: { in: Object.values(ComplianceSubmissionOperation).filter((value) => value.toLowerCase().includes(text)) } },
+      { environment: { in: Object.values(ComplianceAdapterEnvironment).filter((value) => value.toLowerCase().includes(text)) } },
+    ]
+  }
+
+  return db.$transaction(async (tx) => {
+    const pageSize = 50
+    const total = await tx.complianceSubmission.count({ where })
+    const page = Math.min(input.page, Math.max(1, Math.ceil(total / pageSize)))
+    const submissions = total > 0 ? await tx.complianceSubmission.findMany({
+      where,
+      orderBy: submissionQueueOrder,
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      select: submissionQueueSelection,
+    }) : []
+    return { organizationId, page, pageSize, total, rows: submissions.map(toQueueRow) }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+}
+
+export type ComplianceSubmissionQueuePage = Awaited<ReturnType<typeof getComplianceSubmissionQueue>>
+
 export async function getComplianceCenterKernelSnapshot(input: {
   organizationId: string
   countryCode?: string
@@ -203,34 +296,11 @@ export async function getComplianceCenterKernelSnapshot(input: {
       db.complianceSubmission.findMany({
         where: {
           organizationId: input.organizationId,
-          status: {
-            in: [
-              ComplianceSubmissionStatus.PENDING,
-              ComplianceSubmissionStatus.LEASED,
-              ComplianceSubmissionStatus.RETRY_SCHEDULED,
-              ComplianceSubmissionStatus.REJECTED,
-              ComplianceSubmissionStatus.FAILED,
-              ComplianceSubmissionStatus.DEAD_LETTER,
-            ],
-          },
+          status: { in: [...COMPLIANCE_SUBMISSION_QUEUE_STATUSES] },
         },
-        orderBy: [{ nextAttemptAt: "asc" }, { createdAt: "asc" }],
+        orderBy: submissionQueueOrder,
         take: limit,
-        select: {
-          id: true,
-          adapterConfigId: true,
-          fiscalDocumentId: true,
-          status: true,
-          operation: true,
-          authorityChannel: true,
-          environment: true,
-          attempts: true,
-          nextAttemptAt: true,
-          createdAt: true,
-          errorMessage: true,
-          rejectionReason: true,
-          payloadHash: true,
-        },
+        select: submissionQueueSelection,
       }),
       db.complianceAdapterConfig.findMany({
         where: {
@@ -302,19 +372,7 @@ export async function getComplianceCenterKernelSnapshot(input: {
       lineCount: document._count.lines,
       submissionCount: document._count.submissions,
     })),
-    queuedSubmissions: queuedSubmissions.map((submission) => ({
-      id: submission.id,
-      adapterConfigId: submission.adapterConfigId,
-      fiscalDocumentId: submission.fiscalDocumentId,
-      status: submission.status,
-      operation: submission.operation,
-      authorityChannel: submission.authorityChannel,
-      environment: submission.environment,
-      attempts: submission.attempts,
-      nextAttemptAt: submission.nextAttemptAt.toISOString(),
-      lastError: submission.rejectionReason ?? submission.errorMessage,
-      payloadHash: submission.payloadHash,
-    })),
+    queuedSubmissions: queuedSubmissions.map(toQueueRow),
     adapterConfigs: adapterConfigs.map((adapter) => {
       const submissions = queuedSubmissions.filter(
         (submission) => submission.adapterConfigId === adapter.id,

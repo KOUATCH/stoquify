@@ -18,6 +18,7 @@ beforeEach(() => {
 })
 test("source reads and review use server-derived session scope", async () => {
   await loadInvoiceApproval({ search: "INV" }); await reviewInvoiceApproval({ invoiceId: "invoice" })
+  expect(requirePermission).toHaveBeenCalledWith("purchasing.ap.invoice.approve", { resource: "SupplierInvoice", auditAllowed: false })
   expect(loadInvoiceApprovalSources).toHaveBeenCalledWith({ search: "INV" }, scope)
   expect(previewInvoiceApproval).toHaveBeenCalledWith({ invoiceId: "invoice" }, scope)
 })

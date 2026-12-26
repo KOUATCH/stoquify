@@ -16,6 +16,7 @@ import {
   type PaymentReconciliationView,
 } from "@/services/purchasing/payment-reconciliation-contracts"
 import { paymentReconciliationCopy } from "./payment-reconciliation-copy"
+import { SupplierPaymentReturnReviewPanel } from "./SupplierPaymentReturnReviewPanel"
 
 const pendingSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("propose"), command: paymentReconciliationCommandSchema }).strict(),
@@ -56,14 +57,21 @@ function Workspace({ organizationId, actorId, initialPaymentId }: { organization
     try { sessionStorage.removeItem(storageKey); sessionStorage.removeItem(storageKey + ":draft") } catch { /* Clear memory regardless of browser storage. */ }
   }
   function fail(code?: string) { if (denied(code)) clearPrivate(); setError(explain(code)) }
-  async function loadQueue(after?: string) {
+  const queueSearch = useRef("")
+  async function loadQueue(after?: string, exceptionAfter?: string) {
     const current = epoch.current, sequence = ++queueSequence.current; setLoading(true); setQueueError("")
     try {
-      const result = await actions.loadSupplierPaymentReconciliationSources({ search, after })
+      const requestedSearch = after || exceptionAfter ? queueSearch.current : search
+      const result = await actions.loadSupplierPaymentReconciliationSources({ search: requestedSearch, after, ...(exceptionAfter ? {exceptionAfter} : {}) })
       if (current !== epoch.current || sequence !== queueSequence.current) return
       if (!result.success) { setQueue(null); if (denied(result.code)) clearPrivate(); setQueueError(explain(result.code)); return }
       if (!matches(result.data)) { clearPrivate(); setQueueError(copy.denied); return }
-      setQueue(previous => ({ ...result.data, rows: after ? [...(previous?.rows ?? []), ...result.data.rows] : result.data.rows }))
+      queueSearch.current = requestedSearch
+      setQueue(previous => ({ ...result.data,
+        rows: after ? [...(previous?.rows ?? []), ...result.data.rows] : exceptionAfter && previous ? previous.rows : result.data.rows,
+        next: exceptionAfter && previous ? previous.next : result.data.next,
+        exceptions: exceptionAfter ? {...result.data.exceptions, rows:[...(previous?.exceptions?.rows ?? []), ...result.data.exceptions.rows]} : after && previous?.exceptions ? previous.exceptions : result.data.exceptions,
+      }))
     } catch { if (current === epoch.current && sequence === queueSequence.current) { setQueue(null); setQueueError(copy.loadFailed) } }
     finally { if (current === epoch.current && sequence === queueSequence.current) setLoading(false) }
   }
@@ -96,7 +104,11 @@ function Workspace({ organizationId, actorId, initialPaymentId }: { organization
       if (raw && raw.length < 15000) { const parsed = pendingSchema.safeParse(JSON.parse(raw)); if (parsed.success) { setPending(parsed.data); id = pendingPayment(parsed.data); setDraft(previous => ({ ...previous, paymentRequestId: id! })); setOpen(true); setNeedsPassword(true) } }
     } catch { setError(copy.storage) }
     setHydrated(true); void queueRef.current(); if (id) void loadRef.current(id, true)
-    return () => { epoch.current++ }
+    const invalidate = () => {
+      epoch.current++
+      inFlight.current = false
+    }
+    return invalidate
     // The parent keys the workspace by trusted organization and actor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageKey])
@@ -176,7 +188,8 @@ function Workspace({ organizationId, actorId, initialPaymentId }: { organization
     finally { if (current === epoch.current) { inFlight.current = false; setBusy(false) } }
   }
   const locked = busy || !!pending, state = (value: string) => copy.states[value as keyof typeof copy.states] ?? copy.conditions
-  const method = (value: string) => value === "CASH" ? copy.cashMethod : value === "BANK_TRANSFER" ? copy.bankMethod : copy.unsupported
+  const terms = copy.paymentTerms, policy = terms.eligibility
+  const method = (value: string) => terms.methods[value as keyof typeof terms.methods] ?? value
   const operationAllowed = !!view && (operation === "propose" ? view.canPropose : operation === "APPROVE" || operation === "REJECT" ? view.canDecide : operation === "reopen" ? view.canReopen : operation === "finalize" && view.canFinalize)
   const time = (value: string) => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "long" }).format(new Date(value))
   const evidence = pending?.operation === "propose" ? pending.command.draft.evidence : preview?.draft.evidence ?? view?.evidence
@@ -194,6 +207,22 @@ function Workspace({ organizationId, actorId, initialPaymentId }: { organization
       {queue?.next && <Button variant="outline" className={button} disabled={locked || loading} onClick={() => void loadQueue(queue.next!)}>{copy.more}</Button>}
       {queue && <p className="text-xs">{copy.checked}: {time(queue.checkedAt)}</p>}
     </section>
+    {!!queue?.exceptions?.rows.length && <section className={panel + " space-y-4"} aria-labelledby="treasury-exceptions">
+      <h2 id="treasury-exceptions" className="text-lg font-semibold">{policy.exceptionQueue}</h2>
+      <ul className="space-y-3">{queue.exceptions.rows.map(row => <li key={row.id} className="space-y-2 rounded-lg border border-[var(--dash-border)] p-3">
+        <h3 className="break-words font-medium">{row.number} · {row.supplierName}</h3>
+        <p>{method(row.method)} · {row.total} {row.currency} · {terms.statuses[row.status as keyof typeof terms.statuses]}</p>
+        <p>{policy.reason[row.reasonCode]} {policy.nextAction[row.nextActionCode]}</p>
+        <p>{policy.exceptionOwner} · {row.owner.id ? row.owner.name : policy.treasuryManager}</p>
+        <details><summary className="cursor-pointer">{terms.history}</summary><dl className="mt-2 space-y-1 text-sm">
+          <div><dt>{copy.created}</dt><dd>{time(row.history.createdAt)}{row.history.requestedById && " · " + row.history.requestedById}</dd></div>
+          {row.history.approvedAt && <div><dt>{terms.approvedAt}</dt><dd>{time(row.history.approvedAt)}{row.history.approvedById && " · " + row.history.approvedById}</dd></div>}
+          {row.history.recordedAt && <div><dt>{copy.executedAt}</dt><dd>{time(row.history.recordedAt)}{row.history.recordedById && " · " + row.history.recordedById}</dd></div>}
+          {row.history.postingBatchId && <div><dt>{policy.postingBatch}</dt><dd className="break-all">{row.history.postingBatchId}</dd></div>}
+        </dl></details>
+      </li>)}</ul>
+      {queue.exceptions.next && <Button variant="outline" className={button} disabled={locked || loading} onClick={() => void loadQueue(undefined, queue.exceptions.next!)}>{policy.moreExceptions}</Button>}
+    </section>}
     {draft.paymentRequestId && <section className={`${panel} space-y-4`} aria-labelledby="handoff-payment"><div className="flex flex-wrap items-center justify-between gap-3"><h2 id="handoff-payment" className="text-lg font-semibold">{copy.payment}</h2><Button variant="outline" className={button} disabled={locked} onClick={() => void load(draft.paymentRequestId, true)}>{copy.refresh}</Button></div>
       {busy && !view && <p role="status">{copy.loading}</p>}
       {view && <><dl className="grid min-w-0 gap-3 sm:grid-cols-2">{[[copy.payment, view.paymentNumber], [copy.supplier, view.supplierName], [copy.amount, `${view.total} ${view.currency}`], [copy.method, method(view.method)], [copy.destination, view.method === "CASH" ? copy.cashMethod : view.destinationLabel === "UNAVAILABLE" ? copy.unavailable : view.destinationLabel], [copy.execution, view.executionReference], [copy.executedAt, time(view.executedAt)]].map(([term, value]) => <div key={term} className="min-w-0"><dt className="text-sm text-[var(--dash-text-soft)]">{term}</dt><dd className="break-words font-medium">{value}</dd></div>)}</dl><p className="font-medium">{state(view.status)}</p><p className="text-sm text-[var(--dash-warning)]">{copy.country}</p>
@@ -204,13 +233,15 @@ function Workspace({ organizationId, actorId, initialPaymentId }: { organization
             {(["voucherReference", "recipientName", "acknowledgedAt", "purpose", "evidenceUri", "evidenceSha256"] as const).map(field => <div key={field}><Label htmlFor={`handoff-${field}`}>{copy[field]}</Label><Input id={`handoff-${field}`} value={draft[field]} onChange={event => change(field, event.target.value)} disabled={locked} required maxLength={field === "evidenceUri" || field === "purpose" ? 1000 : field === "evidenceSha256" ? 64 : 191} type={field === "evidenceUri" ? "url" : "text"} /><p className="mt-1 text-xs text-[var(--dash-text-soft)]">{field === "evidenceUri" ? copy.uriHelp : field === "evidenceSha256" ? copy.hashHelp : null}</p></div>)}
             <div><Label htmlFor="handoff-file">{copy.file}</Label><Input id="handoff-file" type="file" disabled={locked} onChange={event => void hashFile(event.target.files?.[0])} /><p className="mt-1 text-xs">{copy.hashHelp}</p></div>
             <label className="flex items-start gap-3"><input type="checkbox" checked={draft.acknowledgment} disabled={locked} onChange={event => change("acknowledgment", event.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-[var(--dash-brand)]" /><span className="text-sm">{copy.acknowledgment}</span></label>
-          </> : <div><Label htmlFor="handoff-statement">{copy.statement}</Label><select id="handoff-statement" className="dashboard-control min-h-10 w-full min-w-0" value={draft.statementLineId} onChange={event => change("statementLineId", event.target.value)} disabled={locked || !choices} required><option value="">{copy.selectStatement}</option>{choices?.rows.map(row => <option key={row.statementLineId} value={row.statementLineId}>{row.providerName} · {row.reference ?? row.fileName} · {row.total} {row.currency} · {time(row.occurredAt)}</option>)}</select>{choices?.rows.length === 0 && <p className="mt-2 text-sm">{copy.noStatements}</p>}<Link className={link} href={`/${locale}/dashboard/finance/reconciliation`}>{copy.reconcile}</Link></div>}
+          </> : <div><Label htmlFor="handoff-statement">{copy.statement}</Label><select id="handoff-statement" className="dashboard-control min-h-10 w-full min-w-0" value={draft.statementLineId} onChange={event => change("statementLineId", event.target.value)} disabled={locked || !choices} required><option value="">{copy.selectStatement}</option>{choices?.rows.map(row => <option key={row.statementLineId} value={row.statementLineId}>{row.providerName} · {row.reference ?? row.fileName} · {row.total} {row.currency} · {time(row.occurredAt)}</option>)}</select>{choices?.rows.length === 0 && !choices.ambiguous && <p role="status" className="mt-2 text-sm">{choices.dateReview ? copy.dateReview : copy.noStatements}</p>}<Link className={link} href={`/${locale}/dashboard/finance/reconciliation`}>{copy.reconcile}</Link></div>}
+          {choices?.ambiguous && <p role="status" className="text-sm text-[var(--dash-warning)]">{copy.ambiguousStatement}</p>}
           {choices?.truncated && <p className="text-sm text-[var(--dash-warning)]">{copy.statementLimit}</p>}
           <Button type="submit" className={`dashboard-button-primary ${button}`} disabled={locked} onClick={event => { origin.current = event.currentTarget }}>{copy.preview}</Button>
         </form>}
         {view.status === "PROPOSED" && !view.canDecide && <p className="text-sm">{copy.independent}</p>}
         <div className="flex flex-wrap gap-3">{([["APPROVE", view.canDecide, copy.approve], ["REJECT", view.canDecide, copy.reject], ["reopen", view.canReopen, copy.reopen], ["finalize", view.canFinalize, copy.finalize]] as const).filter(([, allowed]) => allowed).map(([op, , text]) => <Button key={op} variant="outline" className={button} disabled={locked} onClick={event => { origin.current = event.currentTarget; void review(op) }}>{text}</Button>)}</div>
         {view.status === "ADMITTED" && <><p className="text-sm">{copy.bankHelp}</p><Link className={link} href={`/${locale}/dashboard/finance/reconciliation`}>{copy.reconcile}</Link></>}
+        {view.method === "BANK_TRANSFER" && <SupplierPaymentReturnReviewPanel key={view.paymentRequestId} organizationId={organizationId} actorId={actorId} locale={locale} paymentId={view.paymentRequestId} currency={view.currency} />}
         <h3 className="font-semibold">{copy.history}</h3>{view.history.length ? <ol className="space-y-2">{view.history.map(row => <li key={row.id} className="break-words border-b border-[var(--dash-border)] pb-2"><p>{state(row.status)} · {time(row.recordedAt)}</p>{row.reason && <p>{row.reason}</p>}</li>)}</ol> : <p>{copy.noHistory}</p>}<p className="text-xs">{copy.checked}: {time(view.checkedAt)}</p>
       </>}
     </section>}
@@ -219,7 +250,12 @@ function Workspace({ organizationId, actorId, initialPaymentId }: { organization
       {view && <div className="space-y-1"><p className="break-words font-semibold">{view.paymentNumber} · {view.supplierName}</p><p>{view.total} {view.currency}</p><p className="break-words">{copy.execution}: {view.executionReference}</p><p>{state(view.status)}</p></div>}
       {evidence?.kind === "CASH_VOUCHER" && <div className="space-y-2 text-sm"><p>{copy.cashHelp}</p><p className="break-words">{evidence.recipientName} · {evidence.voucherReference}</p><p>{evidence.acknowledgedAt}</p><p className="break-words">{evidence.purpose}</p><a className={link} href={evidence.evidenceUri} target="_blank" rel="noopener noreferrer">{copy.openEvidence}</a><p className="break-all font-mono text-xs">{evidence.evidenceSha256}</p></div>}
       {view?.evidenceIssue && <p role="alert">{copy.proofStale}</p>}
-      {evidence?.kind === "BANK_STATEMENT" && <div className="space-y-2 text-sm"><p>{copy.bankHelp}</p>{statement ? <><p className="break-words">{statement.providerName} · {statement.fileName}</p><p className="break-words">{statement.reference} · {statement.total} {statement.currency}</p><p>{time(statement.occurredAt)}</p></> : <p>{copy.evidenceRequired}</p>}<p className="break-all">{copy.statement}: {evidence.statementLineId}</p></div>}
+      {evidence?.kind === "BANK_STATEMENT" && <div className="space-y-2 text-sm"><p>{copy.bankHelp}</p>{statement ? <><p className="break-words">{statement.providerName} · {statement.fileName}</p><p className="break-words">{statement.reference} · {statement.total} {statement.currency}</p><p>{time(statement.occurredAt)}</p>{statement.timing && <dl className="grid gap-2 sm:grid-cols-2">
+        <div><dt>{copy.bankExecutionDate}</dt><dd>{statement.timing.executionLocalDate}</dd></div>
+        <div><dt>{copy.bankStatementDate}</dt><dd>{statement.timing.statementLocalDate}</dd></div>
+        <div><dt>{copy.bankDaysElapsed}</dt><dd>{statement.timing.elapsedBusinessDays}</dd></div>
+        <div><dt>{copy.bankCalendar}</dt><dd>{statement.timing.policyReference} · {statement.timing.timeZone}</dd></div>
+      </dl>}</> : <p>{copy.evidenceRequired}</p>}<p className="break-all">{copy.statement}: {evidence.statementLineId}</p></div>}
       {(operation === "APPROVE" || operation === "REJECT" || operation === "reopen") && !pending && <div><Label htmlFor="handoff-reason">{copy.reason}</Label><textarea id="handoff-reason" value={draft.reason} onChange={event => change("reason", event.target.value)} maxLength={1000} minLength={10} className="dashboard-control min-h-24 w-full" disabled={busy} /><p className="text-xs">{copy.reasonHelp}</p></div>}
       {(operation === "reopen" || pending?.operation === "reopen") && <p className="text-sm">{copy.withdrawal} {copy.retained}</p>}
       {pending && <div className="space-y-2 text-sm"><p>{copy.pending}</p><p className="break-all">{copy.reference}: {pending.command.idempotencyKey}</p>{"reason" in pending.command && <p className="break-words">{pending.command.reason}</p>}</div>}

@@ -1,9 +1,14 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 
 import { RbacError, requireAnyPermission } from "@/lib/security/rbac"
 import { getHrisEmployeeDirectory } from "@/services/hris/employee.service"
 
 import PeopleWorkspacePage from "../page"
+
+const mockPush = jest.fn()
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mockPush }),
+}))
 
 jest.mock("@/lib/security/rbac", () => {
   class MockRbacError extends Error {
@@ -81,6 +86,7 @@ function directoryResult() {
   return {
     organizationId: "org-1",
     asOf: "2026-07-14T00:00:00.000Z",
+    pagination: { page: 1, pageSize: 25, total: 1, totalPages: 1, authorizedTotal: 1 },
     employees: [
       {
         id: "emp-1",
@@ -173,13 +179,18 @@ describe("PeopleWorkspacePage", () => {
       organizationId: "org-1",
       actorId: "reader-1",
       actorPermissions: ["hris.people.read"],
-      limit: 50,
+      limit: 25,
+      page: 1,
+      search: "",
+      department: "",
     })
     expect(screen.getByRole("heading", { name: "Employee directory" })).toBeInTheDocument()
+    expect(screen.getByText("People at your managed locations")).toBeInTheDocument()
+    expect(screen.getByRole("columnheader", { name: "Employee" })).toBeInTheDocument()
+    expect(screen.getByRole("searchbox", { name: "Search employees or jobs" })).toHaveAttribute("maxlength", "120")
+    expect(screen.getByRole("button", { name: "Go to next page" })).toBeDisabled()
     expect(screen.getByText("Alice Ngono")).toBeInTheDocument()
-    expect(screen.getByText("Managed-location responsibility (compatibility)")).toBeInTheDocument()
-    expect(screen.getByText(/not direct-report authority/i)).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: "Open Alice Ngono profile" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open profile: Alice Ngono" })).toHaveAttribute(
       "href",
       "/en/dashboard/people/emp-1",
     )
@@ -190,12 +201,54 @@ describe("PeopleWorkspacePage", () => {
     expect(document.body.textContent).not.toMatch(/EMP-001|user-1|tax-hash|bank-account/i)
   })
 
+  it("preserves filters and page size while paging and starts a new search on page one", async () => {
+    const filters = { search: "Alice", status: "ACTIVE", department: "Operations" }
+    mockGetDirectory.mockResolvedValue({
+      ...directoryResult(),
+      pagination: { page: 2, pageSize: 10, total: 21, totalPages: 3, authorizedTotal: 42 },
+    })
+    render(await PeopleWorkspacePage({
+      params: params("fr"),
+      searchParams: Promise.resolve({ ...filters, page: "2", pageSize: "10" }),
+    }))
+
+    expect(mockGetDirectory).toHaveBeenCalledWith(expect.objectContaining({ ...filters, page: 2, limit: 10 }))
+    expect(screen.getByText("Page 2 sur 3")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Aller à la page suivante" }))
+    expect(mockPush).toHaveBeenCalledWith(
+      "/fr/dashboard/people?search=Alice&status=ACTIVE&department=Operations&pageSize=10&page=3",
+      { scroll: false },
+    )
+
+    const search = screen.getByRole("searchbox", { name: "Rechercher un employé ou un poste" })
+    fireEvent.change(search, { target: { value: "Marie" } })
+    const form = search.closest("form")
+    expect(form).toHaveAttribute("action", "/fr/dashboard/people")
+    expect(Object.fromEntries(new FormData(form!))).toEqual({ ...filters, search: "Marie", pageSize: "10" })
+    expect(screen.getByRole("link", { name: "Effacer les filtres" })).toHaveAttribute("href", "/fr/dashboard/people?pageSize=10")
+  })
+
+  it("keeps the no-match message outside the horizontally scrolling columns", async () => {
+    mockGetDirectory.mockResolvedValue({
+      ...directoryResult(),
+      employees: [],
+      pagination: { page: 1, pageSize: 25, total: 0, totalPages: 1, authorizedTotal: 42 },
+    })
+    render(await PeopleWorkspacePage({ params: params(), searchParams: Promise.resolve({ search: "Missing" }) }))
+
+    const region = screen.getByRole("region", { name: /Employee directory/ })
+    const empty = screen.getByText("No employees match these filters.")
+    expect(empty).toBeVisible()
+    expect(region).not.toContainElement(empty)
+    expect(screen.getByRole("button", { name: "Go to next page" })).toBeDisabled()
+  })
+
   it("returns a safe denied state before employee data is loaded", async () => {
     mockRequireAnyPermission.mockRejectedValue(new RbacError("Forbidden", "FORBIDDEN", 403))
 
     render(await PeopleWorkspacePage({ params: params("fr") }))
 
-    expect(screen.getByRole("heading", { name: "People workspace is not available for this role" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Accès au personnel non autorisé" })).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Back to dashboard" })).toHaveAttribute("href", "/fr/dashboard")
     expect(mockGetDirectory).not.toHaveBeenCalled()
   })

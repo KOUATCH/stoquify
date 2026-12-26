@@ -21,12 +21,13 @@ import { lockReconciliationCloseCatalogInTx, lockReconciliationClosePeriodsInTx 
 import type { ParsedStatementLine, PaymentProviderAdapter } from "./payment-ingestion.types"
 import { PaymentIngestionError } from "./payment-ingestion.types"
 import { STATEMENT_MAX_BYTES } from "./adapters/statement-pilot-format"
-import { sha256 } from "./adapters/mobile-money-hmac.adapter"
+import { sha256, StandardStatementAdapter } from "./adapters/mobile-money-hmac.adapter"
 
 export type ImportProviderStatementInput = {
   organizationId: string
   providerAccountId: string
-  adapter: PaymentProviderAdapter
+  adapter?: Pick<PaymentProviderAdapter, "providerCode" | "parseStatement" | "fingerprintStatementLine">
+  providerCode?: string
   rawContent: string
   fileName?: string
   importedById?: string
@@ -159,7 +160,7 @@ export async function importProviderStatement(
     const newWorkAdmitted = !retainedFile && !retainedDuplicate
     if (newWorkAdmitted) await assertModuleNewWorkInTx(tx, { organizationId: input.organizationId, moduleSlug: "payment_reconciliation", operation: "payment.statement.import" })
     await lockReconciliationCloseCatalogInTx(tx, input.organizationId)
-    const affectedPeriodIds = await lockReconciliationClosePeriodsInTx(tx, input.organizationId)
+    const lockedPeriodIds = await lockReconciliationClosePeriodsInTx(tx, input.organizationId)
     // Read provider status after acquiring the lock, including when another import held it.
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "provider_accounts" WHERE "id" = ${input.providerAccountId} AND "organizationId" = ${input.organizationId} FOR UPDATE`)
     const providerAccount = await tx.providerAccount.findFirst({
@@ -167,7 +168,7 @@ export async function importProviderStatement(
         id: input.providerAccountId,
         organizationId: input.organizationId,
       },
-      select: { id: true, status: true, providerCode: true, currencyCode: true },
+      select: { id: true, status: true, providerCode: true, currencyCode: true, paymentRail:{select:{type:true}} },
     })
 
     if (!providerAccount) {
@@ -261,7 +262,12 @@ export async function importProviderStatement(
     }
 
     if (!newWorkAdmitted) throw new PaymentIngestionError("INVALID_PAYLOAD", "Retained statement evidence changed while waiting; refresh and retry.")
-    const parsed = input.adapter.parseStatement({
+    // The normal upload resolves statement provenance from the account inside the import transaction.
+    if (providerAccount.paymentRail?.type === "BANK_TRANSFER" && input.providerCode && input.providerCode !== providerAccount.providerCode)
+      throw new PaymentIngestionError("INVALID_PAYLOAD", "The statement provider does not match the selected paying account.")
+    const adapter = input.adapter ?? new StandardStatementAdapter(input.providerCode ?? providerAccount.providerCode,
+      providerAccount.paymentRail.type === "BANK_TRANSFER" ? "BANK_STATEMENT" : "MOBILE_MONEY_STATEMENT")
+    const parsed = adapter.parseStatement({
       rawContent: input.rawContent,
       fileName: input.fileName,
     })
@@ -271,7 +277,7 @@ export async function importProviderStatement(
         "Statement file did not contain importable lines.",
         {
           correlationId,
-          providerCode: input.adapter.providerCode,
+          providerCode: adapter.providerCode,
           fileHash,
         },
       )
@@ -280,7 +286,7 @@ export async function importProviderStatement(
     const observedPeriodEnd = parsed.lines.reduce((last, line) => line.occurredAt > last ? line.occurredAt : last, parsed.lines[0].occurredAt)
     const declared = parsed.declaredCoverage
     if (declared && (declared.providerAccountId !== providerAccount.id || declared.providerCode !== providerAccount.providerCode ||
-      declared.providerCode !== input.adapter.providerCode || declared.currencyCode !== providerAccount.currencyCode ||
+      declared.providerCode !== adapter.providerCode || declared.currencyCode !== providerAccount.currencyCode ||
       !Number.isFinite(+declared.periodStart) || !Number.isFinite(+declared.periodEnd) || declared.periodStart > declared.periodEnd ||
       parsed.lines.some(line => line.currencyCode !== declared.currencyCode || line.occurredAt < declared.periodStart || line.occurredAt > declared.periodEnd))) {
       throw new PaymentIngestionError("INVALID_PAYLOAD", "Declared statement coverage does not match the provider account, currency or line dates.")
@@ -295,7 +301,7 @@ export async function importProviderStatement(
         periodStart: declared.periodStart.toISOString(), periodEnd: declared.periodEnd.toISOString(), sourceFileHash: fileHash } } : {}),
     }
     const preparedLines = parsed.lines.map((line) => {
-      const fingerprint = input.adapter.fingerprintStatementLine(line)
+      const fingerprint = adapter.fingerprintStatementLine(line)
       return {
         line,
         fingerprint,
@@ -474,7 +480,7 @@ export async function importProviderStatement(
         correlationId,
         metadata: {
           lineCount: parsed.lines.length,
-          adapter: input.adapter.providerCode,
+          adapter: adapter.providerCode,
           ...coverageMetadata,
         },
       },
@@ -566,7 +572,7 @@ export async function importProviderStatement(
         coverageKind: coverageMetadata.coverageKind,
         observedPeriodStart,
         observedPeriodEnd,
-        adapter: input.adapter.providerCode,
+        adapter: adapter.providerCode,
         correlationId,
       },
       outboxMessages: [
@@ -587,7 +593,8 @@ export async function importProviderStatement(
     await recordCloseCertificationInvalidationsForSourceInTx(tx, input.organizationId, {
       sourceCode: "PAYMENT_STATEMENT_IMPORT",
       sourceId: statementFile.id,
-      periodIds: affectedPeriodIds,
+      ...(providerAccount.paymentRail?.type === "BANK_TRANSFER" && parsed.sourceType === "BANK_STATEMENT"
+        ? { periodStart, periodEnd } : { periodIds: lockedPeriodIds }),
       staleReason: "Provider statement import changed payment evidence after close certification.",
       newEvidenceHash: fileHash,
       correlationId,

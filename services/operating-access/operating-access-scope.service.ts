@@ -16,6 +16,26 @@ import {
 
 type DbClient = typeof db | Prisma.TransactionClient
 
+function managedLocationWhere(context: OperatingAccessContext): Prisma.LocationWhereInput {
+  return { organizationId: context.orgId, managerId: context.userId, isActive: true, deletedAt: null }
+}
+
+export async function getCommandCenterNavigation(context: OperatingAccessContext, client: DbClient = db) {
+  if (!hasRbacPermission(context.permissions, OPERATING_ACCESS_REQUIRED_PERMISSION)) {
+    return { managerActionCenter: false, ownerWarRoom: false }
+  }
+
+  const tenantWide = Boolean(resolveTenantWideOperatingAuthority({
+    isSuperUser: context.isSuperUser,
+    roleCodes: context.roles.map((role) => role.code),
+  }))
+  const managesLocation = tenantWide || Boolean(await client.location.findFirst({
+    where: managedLocationWhere(context),
+    select: { id: true },
+  }).catch(() => null))
+  return { managerActionCenter: managesLocation, ownerWarRoom: tenantWide }
+}
+
 function safeJson(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue
 }
@@ -92,12 +112,7 @@ export async function resolveOperatingAccessScope(
   }
 
   const managedLocations = await client.location.findMany({
-    where: {
-      organizationId: context.orgId,
-      managerId: context.userId,
-      isActive: true,
-      deletedAt: null,
-    },
+    where: managedLocationWhere(context),
     orderBy: [{ name: "asc" }, { id: "asc" }],
     select: {
       id: true,

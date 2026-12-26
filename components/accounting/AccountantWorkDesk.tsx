@@ -34,6 +34,9 @@ export function AccountantWorkDesk({ locale = "en", evidenceRecoveryRef }: {
   const [requestClient, setRequestClient] = useState<string | null>(null)
   const revision = useRef(0)
   const detailHeading = useRef<HTMLHeadingElement>(null)
+  const reviewTrigger = useRef<HTMLButtonElement | null>(null)
+  const refreshButton = useRef<HTMLButtonElement>(null)
+  const restoreReviewFocus = useRef(false)
   const identityInput = useRef<HTMLInputElement>(null)
   const acceptButton = useRef<HTMLButtonElement>(null)
 
@@ -95,7 +98,22 @@ export function AccountantWorkDesk({ locale = "en", evidenceRecoveryRef }: {
     // Reload when the language/context page remounts; actions own authorization.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [language])
-  useEffect(() => { setReplacementReviewed(false); if (detail) detailHeading.current?.focus() }, [detail])
+  useEffect(() => {
+    setReplacementReviewed(false)
+    if (detail) {
+      restoreReviewFocus.current = true
+      detailHeading.current?.focus()
+    }
+  }, [detail])
+  useEffect(() => {
+    if (detail || pending || !restoreReviewFocus.current) return
+    restoreReviewFocus.current = false
+    const trigger = reviewTrigger.current
+    reviewTrigger.current = null
+    if (document.activeElement !== document.body) return
+    if (trigger?.isConnected && !trigger.disabled) trigger.focus()
+    else refreshButton.current?.focus()
+  }, [detail, pending])
   useEffect(() => {
     if (pending) return
     if (needsIdentity) identityInput.current?.focus()
@@ -178,7 +196,7 @@ export function AccountantWorkDesk({ locale = "en", evidenceRecoveryRef }: {
     <h2 id="accountant-work-title" className="text-lg font-semibold">{copy.title}</h2>
     <p className="mt-2 text-sm text-[var(--dash-text-soft)]">{copy.scope}</p>
     <div className="my-4 flex flex-wrap gap-2">
-      <button className={`${button} aria-disabled:opacity-50`} onClick={() => { if (!pending) void load() }} aria-disabled={pending}>{copy.refresh}</button>
+      <button ref={refreshButton} className={`${button} aria-disabled:opacity-50`} onClick={() => { if (!pending) void load() }} aria-disabled={pending}>{copy.refresh}</button>
       {data?.nextCursor && <button className={button} disabled={pending} onClick={() => void load(data.nextCursor!)}>{copy.next}</button>}
     </div>
     <p role="status" aria-live="polite">{pending ? copy.loading : message}</p>
@@ -196,7 +214,10 @@ export function AccountantWorkDesk({ locale = "en", evidenceRecoveryRef }: {
         <p>{item.evidenceState === "RESPONSE_SUBMITTED" ? copy.responseNotification : copy.requestNotification}: {copy.delivery[item.delivery ?? "UNKNOWN"]}</p>
         <p>{item.publication ? <>{copy.published}: <time dateTime={item.publication.publishedAt}>{date(item.publication.publishedAt)}</time></> : copy.notPublished}</p>
         {item.publication && <p className="text-sm text-[var(--dash-text-soft)]">{copy.publicationHelp}</p>}
-        {item.evidenceState !== "AWAITING_RESPONSE" && <button className={`${button} mt-3`} disabled={pending} onClick={() => void open(item.clientOrganizationId, item.requestId)} aria-label={`${copy.review}: ${item.clientName}, ${item.periodName}`}>{copy.review}</button>}
+        {item.evidenceState !== "AWAITING_RESPONSE" && <button className={`${button} mt-3`} disabled={pending} onClick={(event) => {
+          reviewTrigger.current = event.currentTarget
+          void open(item.clientOrganizationId, item.requestId)
+        }} aria-label={`${copy.review}: ${item.clientName}, ${item.periodName}`}>{copy.review}</button>}
       </li>)}
     </ul>
     {!!data?.clientContinuations?.length && <div className="my-4 space-y-3">

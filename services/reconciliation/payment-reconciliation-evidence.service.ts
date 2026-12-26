@@ -92,6 +92,19 @@ export function assertProviderAccountReconciliationReady(
   }
 }
 
+function unlinkedManualAllocations({ organizationId, providerAccountId, periodStart, periodEnd }: {
+  organizationId: string; providerAccountId: string; periodStart: Date; periodEnd: Date
+}): Prisma.MatchRecordWhereInput {
+  const scope = { organizationId, providerAccountId }
+  const period = { gte: periodStart, lt: periodEnd }
+  return { ...scope, reconciliationRunId: null, rule: "MANUAL", status: { in: ["APPROVED", "CORRECTED"] },
+    OR: [
+      { paymentTransaction: { is: { ...scope, occurredAt: period } } },
+      { statementLine: { is: { ...scope, occurredAt: period } } },
+      { providerEvent: { is: { ...scope, OR: [{ occurredAt: period }, { receivedAt: period }] } } },
+    ] }
+}
+
 export async function buildReconciliationEvidenceManifestInTx(
   tx: Prisma.TransactionClient,
   input: {
@@ -187,9 +200,19 @@ export async function buildReconciliationEvidenceManifestInTx(
       },
     }),
     tx.matchRecord.findMany({
-      where: { organizationId: input.organizationId, reconciliationRunId: input.reconciliationRunId },
+      where: { organizationId: input.organizationId, OR: [
+        { reconciliationRunId: input.reconciliationRunId },
+        // Legacy approvals can block a new signature, never become allocations
+        // of this run or change its retained historical evidence.
+        ...(input.requireCompleteCoverage ? [unlinkedManualAllocations(input)] : []),
+      ] },
       select: {
         id: true,
+        providerAccountId: true,
+        reconciliationRunId: true,
+        correctionOfId: true,
+        matchedById: true,
+        metadata: true,
         status: true,
         rule: true,
         paymentTransactionId: true,
@@ -204,6 +227,9 @@ export async function buildReconciliationEvidenceManifestInTx(
       where: { organizationId: input.organizationId, reconciliationRunId: input.reconciliationRunId },
       select: {
         id: true,
+        providerAccountId: true,
+        sourceId: true,
+        sourceType: true,
         type: true,
         severity: true,
         status: true,
@@ -247,6 +273,50 @@ export async function buildReconciliationEvidenceManifestInTx(
     // Signing requires every current source to have a retained disposition.
     const completedMatches = matchRecords.filter(row =>
       ([MatchStatus.AUTO_MATCHED, MatchStatus.APPROVED, MatchStatus.CORRECTED] as MatchStatus[]).includes(row.status))
+    const byId = new Map(matchRecords.map(row => [row.id, row]))
+    const byException = new Map(exceptions.map(row => [row.id, row]))
+    const decided = new Set<string>()
+    const manualPayments = new Set<string>(), manualEvents = new Set<string>(), manualLines = new Set<string>()
+    for (const row of completedMatches) {
+      if (row.rule !== "MANUAL") continue
+      const proposal = row.correctionOfId && byId.get(row.correctionOfId)
+      const { exceptionId, evidenceRevision } = suspenseMetadata(row.metadata)
+      const exception = typeof exceptionId === "string" && byException.get(exceptionId)
+      if (!row.reconciliationRunId || row.reconciliationRunId !== input.reconciliationRunId || row.providerAccountId !== input.providerAccountId
+        || !proposal || proposal.rule !== "MANUAL" || proposal.status !== "PROPOSED" || decided.has(proposal.id)
+        || proposal.providerAccountId !== input.providerAccountId || proposal.reconciliationRunId !== row.reconciliationRunId
+        || !row.matchedById || !proposal.matchedById || row.matchedById === proposal.matchedById
+        || !row.amountMatched?.gt(0) || !proposal.amountMatched?.eq(row.amountMatched)
+        || proposal.currencyCode !== row.currencyCode || typeof evidenceRevision !== "string" || !/^sha256:[a-f0-9]{64}$/.test(evidenceRevision)
+        || suspenseMetadata(proposal.metadata).evidenceRevision !== evidenceRevision || suspenseMetadata(proposal.metadata).exceptionId !== exceptionId
+        || !exception || exception.providerAccountId !== input.providerAccountId || exception.sourceType !== "ReconciliationRun"
+        || exception.sourceId !== input.reconciliationRunId || !row.paymentTransactionId || Boolean(row.providerEventId) === Boolean(row.statementLineId)
+        || [proposal, exception].some(source => source.paymentTransactionId !== row.paymentTransactionId
+          || source.providerEventId !== row.providerEventId || source.statementLineId !== row.statementLineId)) {
+        throw new ConflictError("Manual allocation history requires review before signing.")
+      }
+      decided.add(proposal.id)
+      manualPayments.add(row.paymentTransactionId)
+      if (row.providerEventId) manualEvents.add(row.providerEventId)
+      if (row.statementLineId) manualLines.add(row.statementLineId)
+    }
+    // A closed exception alone cannot prove the residual was allocated.
+    const assertAllocated = (ids: Set<string>, key: "paymentTransactionId" | "providerEventId" | "statementLineId",
+      sources: Array<{ id: string; currencyCode: string; amount: Prisma.Decimal | null }>) => {
+      if (!ids.size) return
+      const outstanding = new Map(sources.filter(row => ids.has(row.id)).map(row => [row.id, { ...row }]))
+      for (const match of completedMatches) {
+        const id = match[key]
+        if (!id || !ids.has(id)) continue
+        const source = outstanding.get(id)
+        if (!source?.amount || source.currencyCode !== match.currencyCode || !match.amountMatched?.gt(0)) throw new UnreconciledSourcesError()
+        source.amount = source.amount.minus(match.amountMatched)
+      }
+      if (outstanding.size !== ids.size || [...outstanding.values()].some(source => !source.amount?.isZero())) throw new UnreconciledSourcesError()
+    }
+    assertAllocated(manualPayments, "paymentTransactionId", paymentTransactions)
+    assertAllocated(manualEvents, "providerEventId", providerEvents)
+    assertAllocated(manualLines, "statementLineId", statementLines)
     const closedExceptions = exceptions.filter(row => exceptionDecisions.get(row.id))
     const dispositions = [...completedMatches, ...closedExceptions]
     const coveredPayments = new Set(dispositions.map(row => row.paymentTransactionId).filter(Boolean))
@@ -312,6 +382,13 @@ export async function buildReconciliationEvidenceManifestInTx(
       ledgerPostingBatchId: row.ledgerPostingBatchId,
       amountMatched: decimal(row.amountMatched),
       currencyCode: row.currencyCode,
+      ...(row.rule === "MANUAL" ? { history: {
+        correctionOfId: row.correctionOfId, matchedById: row.matchedById,
+        exceptionId: suspenseMetadata(row.metadata).exceptionId ?? null,
+        evidenceRevision: suspenseMetadata(row.metadata).evidenceRevision ?? null,
+        supersedesProposalId: suspenseMetadata(row.metadata).supersedesProposalId ?? null,
+        replacementProposalId: suspenseMetadata(row.metadata).replacementProposalId ?? null,
+      } } : {}),
     })),
     exceptions: sortedById(exceptions).map((row) => ({
       id: row.id,

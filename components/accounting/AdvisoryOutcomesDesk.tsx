@@ -59,10 +59,11 @@ function AdvisoryForm({ clientOrganizationId, periodId, locale = "en" }: Props) 
   const epoch = useRef(0), notice = useRef<HTMLParagraphElement>(null)
   const clear = () => { setDesk(null); setMetrics(null); setPrivateNote(""); setConclusion(""); setTask(""); setReason(""); setPassword(""); setPending(null); setFresh(false) }
   useEffect(() => {
-    const hide = () => { if (document.hidden) { epoch.current++; clear(); setWorkspace(null); setBusy(false) } }
-    const pagehide = () => { epoch.current++; clear(); setWorkspace(null); setBusy(false) }
+    const invalidate = () => { epoch.current++ }
+    const pagehide = () => { invalidate(); clear(); setWorkspace(null); setBusy(false) }
+    const hide = () => { if (document.hidden) pagehide() }
     document.addEventListener("visibilitychange", hide); window.addEventListener("pagehide", pagehide)
-    return () => { epoch.current++; document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", pagehide) }
+    return () => { invalidate(); document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", pagehide) }
   }, [])
   async function load(id?: string) {
     const generation = ++epoch.current; clear(); setBusy(true); setMessage("")

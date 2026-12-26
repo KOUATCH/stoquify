@@ -101,6 +101,14 @@ export const accountingRouteCatalog: AccountingRouteSurface[] = [
     permissions: ["accounting.journal.read"],
   },
   {
+    key: "accounting-expenses",
+    route: "/dashboard/accounting/expenses",
+    resource: "ExpenseAccrual",
+    title: "Expense accruals",
+    permissions: ["accounting.journal.read"],
+    module: { moduleSlug: "accounting", surface: "accounting-expenses", accessIntent: "read", mode: "enforce" },
+  },
+  {
     key: "accounting-journals-new",
     route: "/dashboard/accounting/journals/new",
     resource: "AccountingJournals",

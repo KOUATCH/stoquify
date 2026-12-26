@@ -14,6 +14,7 @@ import { DEFAULT_POSTING_RULES } from '../services/accounting/default-posting-ru
 import { createPostingRule, updatePostingRule } from '../services/accounting/posting-rules.service';
 import { upsertHrisEmployeeProfile } from '../services/hris/employee.service';
 import { createPayrollContract } from '../services/payroll/contract.service';
+import { initializeEmptyInventorySites } from '../services/inventory/initialize-empty-levels.service';
 
 const OUT = path.resolve('docs/engineering/database/disposable-dataset-2026-10-28');
 const PRIVATE = path.resolve('.seed-artifacts/disposable-dataset-2026-10-28');
@@ -63,7 +64,7 @@ async function reference(org: typeof orgs[number]) {
     const definition = definitions.find(r => r.code === roleCode);
     if (!definition) throw new Error('Missing role definition ' + roleCode);
     const roleId = `${organizationId}_role_${roleCode}`, userId = `${organizationId}_user_${roleCode}`;
-    const permissions = [...new Set([...definition.permissions, ...(roleCode === 'checker' ? ['purchasing.ap.invoice.post','purchasing.supplier.bank.approve'] : []), ...(roleCode === 'accountant' ? ['purchasing.ap.payment.release'] : []), ...(roleCode === 'manager' ? ['payments.reconciliation.read','payments.reconciliation.exception.resolve','payments.reconciliation.sign','accounting.journal.read'] : []), ...(roleCode === 'payroll_approver' ? ['hris.people.manage','hris.people.read','payroll.contracts.manage'] : [])])];
+    const permissions = [...new Set([...definition.permissions, ...(roleCode === 'checker' ? ['purchasing.supplier.bank.approve'] : []), ...(roleCode === 'accountant' ? ['purchasing.ap.payment.release'] : []), ...(roleCode === 'manager' ? ['payments.reconciliation.read','payments.reconciliation.exception.resolve','payments.reconciliation.sign','accounting.journal.read'] : []), ...(roleCode === 'payroll_approver' ? ['hris.people.manage','hris.people.read','payroll.contracts.manage'] : [])])];
     await db.role.upsert({ where: { id: roleId }, update: { permissions }, create: { id: roleId, organizationId, code: roleCode, nameEn: definition.nameEn, permissions } });
     let credential = credentials.find(c => c.userId === userId);
     if (!credential) {
@@ -82,7 +83,7 @@ async function reference(org: typeof orgs[number]) {
   for (const [i, product] of products.entries()) {
     const id = `${organizationId}_item_${i}`;
     await db.item.upsert({ where: { id }, update: {}, create: { id, organizationId, nameEn: product[0], nameFr: product[1], sku: `SYN-${i.toString().padStart(3,'0')}`, slug: `product-${i}`, imageUrls: [], costPrice: product[2], sellingPrice: product[3], unitId: unit.id, trackInventory: true } });
-    for (let branch = 0; branch < 3; branch++) await db.inventoryLevel.upsert({ where: { itemId_locationId: { itemId: id, locationId: `${organizationId}_loc_${branch}` } }, update: {}, create: { itemId: id, locationId: `${organizationId}_loc_${branch}`, quantityOnHand: 0, quantityAvailable: 0, quantityReserved: 0, averageCost: 0, totalValue: 0 } });
+    await db.$transaction(tx => initializeEmptyInventorySites(tx, organizationId, id, [0, 1, 2].map(branch => `${organizationId}_loc_${branch}`)));
   }
   for (let i = 0; i < 12; i++) {
     await db.customer.upsert({ where: { id: `${organizationId}_customer_${i}` }, update: {}, create: { id: `${organizationId}_customer_${i}`, organizationId, name: `${firstNames[i]} ${lastNames[i % 6]}`, code: `CLIENT-${i+1}`, email: `client${i+1}@${organizationId}.example.test`, creditLimit: 250000 } });

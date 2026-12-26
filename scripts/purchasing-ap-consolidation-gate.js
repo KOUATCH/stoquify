@@ -176,12 +176,13 @@ function buildPurchasingAPReadiness(root = process.cwd(), options = {}) {
         // The legacy action intentionally cannot bypass reviewed-revision approval.
         !/\bapproveSupplierInvoice\s*\(/.test(invoiceApprovalActionSection) &&
         invoiceApprovalActionSection.includes('return { success: false as const, data: null, error: "Review the current invoice before submitting its approval.", code: "REVIEW_REQUIRED" as const, status: 422 as const }') &&
-        invoiceApprovalActions.includes('requirePermission("purchasing.ap.invoice.post"') &&
+        invoiceApprovalActions.includes('requirePermission("purchasing.ap.invoice.approve"') &&
         invoiceApprovalActions.includes("const { claims } = await requireSession()") &&
         invoiceApprovalActions.includes("if (claims.userId !== actor.userId || claims.tenantId !== actor.orgId) throw new ForbiddenError(") &&
         invoiceApprovalActions.includes("return { organizationId: actor.orgId, actorId: actor.userId, sessionId: claims.sessionId, sessionToken: claims.sessionToken }") &&
         invoiceApprovalActions.includes("await confirmInvoiceApproval(command, await scope())") &&
-        invoicePostingAuthority.includes('!hasRbacPermission(permissions, "purchasing.ap.invoice.post")') &&
+        invoicePostingAuthority.includes('const permission = workflow === "approval" ? "purchasing.ap.invoice.approve" : "purchasing.ap.invoice.post"') &&
+        invoicePostingAuthority.includes('!hasRbacPermission(permissions, permission)') &&
         invoicePostingAuthority.includes("id: scope.sessionId, token: scope.sessionToken, userId: scope.actorId, expiresAt: { gt: now }") &&
         invoicePostingAuthority.includes('if (!session) throw new ForbiddenError(') &&
         invoicePostingAuthority.includes('session.assuranceOrganizationId === scope.organizationId && session.assuranceMethod === "password"') &&

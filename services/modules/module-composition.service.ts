@@ -24,6 +24,7 @@ export const COMPOSITION_DESTINATIONS: Partial<Record<CommercialModuleSlug, { hr
   dashboard: { href: "/dashboard", permissions: ["dashboard.read"] },
   inventory: { href: "/dashboard/inventory/items", permissions: ["inventory.items.read"] },
   sales: { href: "/dashboard/sales", permissions: ["sales.read"] },
+  commercial_agents: { href: "/dashboard/commercial-agents", permissions: ["COMMERCIAL_AGENTS_READ"] },
   pos: { href: "/dashboard/pos", permissions: ["OPERATE_POS"] },
   cash_drawer: { href: "/dashboard/finance/cash-drawer", permissions: ["finance.cash-drawer.read", "finance.read"] },
   accounting: { href: "/dashboard/accounting", permissions: ["accounting.reports.read"] },

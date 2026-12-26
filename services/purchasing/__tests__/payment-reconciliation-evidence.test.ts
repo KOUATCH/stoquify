@@ -13,13 +13,13 @@ function fixture() {
     execution: { event: { id: "execution" }, command: { draft: { executionReference: "BANK-1", executedAt: "2026-09-01T12:00:00Z", evidenceSha256: "a".repeat(64) } } },
     transaction: { id: "transaction", providerAccountId: "provider", occurredAt: new Date("2026-09-01") },
     journal: { lines: [{ accountId: "settlement", credit: new Prisma.Decimal(100), debit: new Prisma.Decimal(0), currency: "XAF" }] } } as unknown as PaymentReconciliationSource
-  const provider = { id: "provider", organizationId: "org", status: "ACTIVE", archivedAt: null, currencyCode: "XAF", settlementLedgerAccountId: "settlement", suspenseLedgerAccountId: "suspense",
+  const provider = { id: "provider", organizationId: "org", status: "ACTIVE", archivedAt: null, currencyCode: "XAF", settlementLedgerAccountId: "settlement", settlementLedgerAccount: {id:"settlement",organizationId:"org",isActive:true}, suspenseLedgerAccountId: "suspense",
     paymentRail: { isActive: true, type: "BANK_TRANSFER" }, settlementAccounts: [{ organizationId: "org", ledgerAccountId: "settlement", approvalStatus: "APPROVED", effectiveFrom: new Date("2026-01-01"), effectiveTo: null }] }
   const line = { id: "line", organizationId: "org", providerAccountId: "provider", providerAccount: provider, statementFile: { id: "file", organizationId: "org", providerAccountId: "provider", fileHash: "file-hash", status: "IMPORTED", archivedAt: null },
     fingerprint: "fingerprint", rawLineHash: "raw-hash", direction: "DEBIT", amount: new Prisma.Decimal(100), currencyCode: "XAF", providerReference: "BANK-1", providerTransactionId: "bank-transaction", occurredAt: new Date("2026-09-01T12:00:00Z"), postedAt: null, status: "UNMATCHED", archivedAt: null }
   const match = { id: "match", organizationId: "org", paymentTransactionId: "transaction", providerAccountId: "provider", statementLineId: "line", providerEventId: null, reconciliationRunId: "run", amountMatched: new Prisma.Decimal(100), currencyCode: "XAF", status: "AUTO_MATCHED" }
   const run = { id: "run", organizationId: "org", providerAccountId: "provider", status: "READY_FOR_SIGNOFF", periodStart: new Date("2026-09-01"), periodEnd: new Date("2026-09-02"), voidedAt: null }
-  const tx = { statementLine: { findFirst: jest.fn(async () => line) }, chartOfAccount: { findFirst: jest.fn(async () => ({ id: "settlement" })) }, matchRecord: { count: jest.fn(async () => 0), findMany: jest.fn(async () => [match]) }, reconciliationRun: { findFirst: jest.fn(async () => run) }, paymentException: { count: jest.fn(async () => 0) }, suspenseItem: { count: jest.fn(async () => 0) } }
+  const tx = { statementLine: { findFirst: jest.fn(async (_args:{where:{id:string}}) => line), findMany: jest.fn(async () => [line]) }, chartOfAccount: { findFirst: jest.fn(async () => ({ id: "settlement" })) }, matchRecord: { count: jest.fn(async () => 0), findMany: jest.fn(async () => [match]) }, reconciliationRun: { findFirst: jest.fn(async () => run) }, paymentException: { count: jest.fn(async () => 0) }, suspenseItem: { count: jest.fn(async () => 0) } }
   return { source, line, provider, match, run, tx, client: tx as unknown as Prisma.TransactionClient }
 }
 
@@ -27,7 +27,9 @@ describe("supplier payment evidence boundaries", () => {
   it("retains bank source hashes and exact imported debit facts without creating effects", async () => {
     const f = fixture(), proof = await readPaymentReconciliationBankEvidenceInTx(f.client, f.source, "line", true)
     expect(proof.snapshot).toMatchObject({ kind: "BANK_STATEMENT", fileHash: "file-hash", rawLineHash: "raw-hash", total: "100.00", reference: "BANK-1", settlementLedgerAccountId: "settlement" })
-    expect(f.tx.statementLine.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "line", organizationId: "org" } }))
+    expect(f.tx.statementLine.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: "org", providerAccountId: "provider" }) }))
+    expect(f.tx.statementLine.findFirst).not.toHaveBeenCalled()
+    expect(f.tx.chartOfAccount.findFirst).not.toHaveBeenCalled()
   })
   it.each(["different amount", "different reference", "foreign file", "wrong rail", "wrong settlement", "inactive provider", "later day", "claimed line", "archived line", "disputed line"])("refuses %s", async kind => {
     const f = fixture()
@@ -74,4 +76,13 @@ describe("supplier payment evidence boundaries", () => {
     const tx = { businessEvent: { findMany: jest.fn(async () => [row, { ...row, id: "two" }]) }, auditLog: { findFirst: jest.fn(async () => ({ id: "audit" })) } } as unknown as Prisma.TransactionClient
     await expect(readPaymentReconciliationHistoryInTx(tx, "org", "payment")).rejects.toMatchObject({ code: "REVIEW_REQUIRED" })
   })
+})
+
+it.each([true,false])("searches past fifty candidate rows and refuses a second independently attributable debit (%s)",async duplicate=>{
+  const f=fixture(), page=Array.from({length:50},(_,i)=>({...f.line,id:"page-"+i,occurredAt:duplicate && i===0 ? f.line.occurredAt : new Date("2026-08-31T12:00:00Z")}))
+  f.tx.statementLine.findMany.mockResolvedValueOnce(page).mockResolvedValueOnce([f.line])
+  const record=readPaymentReconciliationBankEvidenceInTx(f.client,f.source,"line",true)
+  if(duplicate)await expect(record).rejects.toMatchObject({code:"REVIEW_REQUIRED"})
+  else await expect(record).resolves.toMatchObject({snapshot:{statementLineId:"line"}})
+  expect(f.tx.statementLine.findMany).toHaveBeenCalledTimes(2)
 })

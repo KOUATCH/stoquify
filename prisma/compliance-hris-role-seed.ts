@@ -18,7 +18,7 @@ import {
   TransactionType,
 } from "@prisma/client";
 
-import { PERMISSIONS } from "../lib/permissions";
+import { PERMISSIONS, ROLE_TEMPLATES } from "../lib/permissions";
 
 type ComplianceRolePersona = {
   code: string;
@@ -60,7 +60,7 @@ export const DOCUMENT_G1_CANDIDATE_ROLES = [
 
 const BASE_ROLE_PERSONAS: ComplianceRolePersona[] = [
   { code: "owner", nameEn: "Owner", nameFr: "Proprietaire", description: "Synthetic tenant owner for authenticated non-production control testing.", emailLocalPart: "owner", firstName: "Mireille", lastName: "Nkoa", department: "EXECUTIVE", permissionTerms: [], allPermissions: true },
-  { code: "super_admin", nameEn: "Super Admin", nameFr: "Super administrateur", description: "Full local development tenant administration.", emailLocalPart: "super.admin", firstName: "Amina", lastName: "Ngono", department: "EXECUTIVE", permissionTerms: [], allPermissions: true },
+  { code: "super_admin", nameEn: "Super Admin", nameFr: "Super administrateur", description: "Full local development tenant administration.", emailLocalPart: "super.admin", firstName: "Amina", lastName: "Ngono", department: "EXECUTIVE", permissionTerms: [], explicitPermissions: ROLE_TEMPLATES.SUPER_ADMIN.permissions },
   { code: "admin", nameEn: "Admin", nameFr: "Administrateur", description: "Local development organization administration.", emailLocalPart: "admin", firstName: "Marc", lastName: "Dubois", department: "EXECUTIVE", permissionTerms: [], allPermissions: true },
   { code: "branch_manager", nameEn: "Branch Manager", nameFr: "Responsable agence", description: "Branch operations and local control oversight.", emailLocalPart: "branch.manager", firstName: "Claire", lastName: "Mballa", department: "OPERATIONS", permissionTerms: ["LOCATION", "INVENTORY", "PURCHASE", "SALES", "POS", "CASH", "REPORT", "ANALYTICS", "APPROVE"] },
   { code: "inventory_manager", nameEn: "Inventory Manager", nameFr: "Responsable inventaire", description: "Inventory catalog, stock and movement management.", emailLocalPart: "inventory.manager", firstName: "Jean", lastName: "Talla", department: "OPERATIONS", permissionTerms: ["INVENTORY", "ITEM", "CATEGORY", "BRAND", "UNIT", "STOCK", "TRANSFER", "ADJUST", "SERIAL", "GOODS"] },
@@ -163,6 +163,10 @@ function selectedPermissions(persona: ComplianceRolePersona) {
   const selected = ALL_PERMISSIONS.filter((permission) =>
     persona.permissionTerms.some((term) => permission.includes(term)),
   );
+  if (persona.code === "maker" || persona.code === "checker") {
+    return [...new Set<string>([...selected, "purchasing.ap.invoice.view", persona.code === "maker"
+      ? "purchasing.ap.invoice.prepare" : "purchasing.ap.invoice.approve"])];
+  }
   if (!persona.readOnly) return [...new Set(selected)];
   const matchedReadOnly = READ_ONLY_PERMISSIONS.filter((permission) =>
     persona.permissionTerms.some((term) => permission.includes(term)),

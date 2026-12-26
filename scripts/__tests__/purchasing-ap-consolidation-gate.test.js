@@ -137,7 +137,7 @@ function writeReadyFixture(root) {
     ].join("\n"),
   )
   write(root, "actions/purchasing/invoice-approval.actions.ts", [
-    'requirePermission("purchasing.ap.invoice.post"',
+    'requirePermission("purchasing.ap.invoice.approve"',
     "const { claims } = await requireSession()",
     'if (claims.userId !== actor.userId || claims.tenantId !== actor.orgId) throw new ForbiddenError("Scope mismatch")',
     "return { organizationId: actor.orgId, actorId: actor.userId, sessionId: claims.sessionId, sessionToken: claims.sessionToken }",
@@ -154,7 +154,8 @@ function writeReadyFixture(root) {
     "export async function loadInvoiceApprovalSources",
   ].join("\n"))
   write(root, "services/purchasing/invoice-ledger-recovery-authority.ts", [
-    '!hasRbacPermission(permissions, "purchasing.ap.invoice.post")',
+    'const permission = workflow === "approval" ? "purchasing.ap.invoice.approve" : "purchasing.ap.invoice.post"',
+    '!hasRbacPermission(permissions, permission)',
     "id: scope.sessionId, token: scope.sessionToken, userId: scope.actorId, expiresAt: { gt: now }",
     'if (!session) throw new ForbiddenError("Expired")',
     'session.assuranceOrganizationId === scope.organizationId && session.assuranceMethod === "password"',
@@ -211,7 +212,8 @@ describe("purchasing AP consolidation gate", () => {
     ["inspection ignores caller transaction", "services/purchase-order/purchase-order.service.ts", "export async function resolveGoodsReceiptInspection\nclient ? work(client) : db.$transaction(work, { timeout: 15000 })", "export async function resolveGoodsReceiptInspection\ndb.$transaction(work)", "goods_receipt_atomic_stock_posting"],
     ["legacy invoice path bypasses review", "actions/purchasing/ap-control.actions.ts", "export async function postSupplierInvoiceAction", "export async function postSupplierInvoiceAction\nreturn approveSupplierInvoice(parsed)", "supplier_invoice_maker_checker"],
     ["legacy invoice path claims success", "actions/purchasing/ap-control.actions.ts", "success: false as const", "success: true as const", "supplier_invoice_maker_checker"],
-    ["missing current invoice permission", "actions/purchasing/invoice-approval.actions.ts", 'requirePermission("purchasing.ap.invoice.post"', 'requirePermission("purchasing.ap.invoice.read"', "supplier_invoice_maker_checker"],
+    ["missing current invoice permission", "actions/purchasing/invoice-approval.actions.ts", 'requirePermission("purchasing.ap.invoice.approve"', 'requirePermission("purchasing.ap.invoice.prepare"', "supplier_invoice_maker_checker"],
+    ["preparation grant used for approval", "services/purchasing/invoice-ledger-recovery-authority.ts", '"purchasing.ap.invoice.approve"', '"purchasing.ap.invoice.prepare"', "supplier_invoice_maker_checker"],
     ["missing current session scope match", "actions/purchasing/invoice-approval.actions.ts", "claims.tenantId !== actor.orgId", "false", "supplier_invoice_maker_checker"],
     ["client-supplied approval scope", "actions/purchasing/invoice-approval.actions.ts", "confirmInvoiceApproval(command, await scope())", "confirmInvoiceApproval(command, command.scope)", "supplier_invoice_maker_checker"],
     ["unbound session token", "services/purchasing/invoice-ledger-recovery-authority.ts", "token: scope.sessionToken, ", "", "supplier_invoice_maker_checker"],

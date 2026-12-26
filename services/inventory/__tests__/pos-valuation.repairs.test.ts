@@ -17,6 +17,7 @@ beforeEach(() => {
   movements = []
   level = { id: 'level', version: 1, quantityOnHand: d(3), quantityAvailable: d(3), quantityReserved: d(0), totalValue: d('300.02'), averageCost: d('100.01') }
   tx = {
+    $queryRaw: jest.fn(async () => []),
     item: { findFirst: jest.fn(async () => ({ id: 'item', sku: 'item', trackInventory: true, costPrice: d('100.01') })) },
     location: { findFirst: jest.fn(async () => ({ id: 'location', allowNegativeStock: false })) },
     inventoryLevel: { findUnique: jest.fn(async () => level), updateMany: jest.fn(async ({ data }) => { level = { ...level, ...data, version: level.version + 1 }; return { count: 1 } }) },
@@ -67,4 +68,21 @@ it('does not change the existing negative-stock valuation policy', async () => {
   const result = await postPOSStockIssue(issue(4), tx)
   expect(result.totalCost.toFixed(2)).toBe('400.04')
   expect(level.totalValue.toFixed(2)).toBe('0.00')
+})
+
+it('blocks a stale cart at a negative-stock destination while allowing sale of its one inspected unit', async () => {
+  tx.location.findFirst.mockResolvedValue({ id: 'location', allowNegativeStock: true })
+  level = { ...level, quantityOnHand: d(1), quantityAvailable: d(1), totalValue: d(100), averageCost: d(100) }
+  tx.$queryRaw.mockImplementation(async (sql: TemplateStringsArray, ...params: unknown[]) => {
+    const statement = sql.join(' ')
+    if (!statement.includes('quantityQuarantined')) return []
+    expect(statement).toContain('inventory_levels')
+    expect(params).toEqual(expect.arrayContaining(['org', 'item', 'location']))
+    return [{ id: 'quarantined-at-destination' }]
+  })
+  await expect(postPOSStockIssue(issue(2, 'overdraw'), tx)).rejects.toThrow('Insufficient inventory')
+  expect(tx.inventoryLevel.updateMany).not.toHaveBeenCalled()
+  expect(movements).toHaveLength(0)
+  expect((await postPOSStockIssue(issue(1, 'available'), tx)).totalCost.toFixed(2)).toBe('100.00')
+  expect(level.quantityAvailable.toString()).toBe('0')
 })

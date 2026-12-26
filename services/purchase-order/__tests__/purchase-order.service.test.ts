@@ -113,7 +113,7 @@ it("blocks purchase-order cloning from creating a new aggregate while its source
   mockDb.$transaction.mockImplementation(async handler => handler(withOrderContext(tx)))
   mockDb.purchaseOrder.findFirst.mockResolvedValue(purchaseOrder())
   await expect(clonePurchaseOrder({ id: "po-1", organizationId: "org-1" }, "buyer-1")).rejects.toMatchObject({ name: "ModuleNewWorkStoppedError" })
-  expect(mockDb.purchaseOrder.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "po-1", organizationId: "org-1", deletedAt: null } }))
+  expect(mockDb.purchaseOrder.findFirst).not.toHaveBeenCalled()
   expect(tx.documentSequence.upsert).not.toHaveBeenCalled()
   expect(tx.purchaseOrder.create).not.toHaveBeenCalled()
   expect(tx.purchaseOrderLine.createMany).not.toHaveBeenCalled()

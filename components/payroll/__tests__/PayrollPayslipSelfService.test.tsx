@@ -168,6 +168,27 @@ function selfServiceData(): PayrollPayslipSelfServiceReadModel {
 }
 
 describe("PayrollPayslipSelfService", () => {
+  it("hides the payroll overview from a self-service employee by default", () => {
+    render(<PayrollPayslipSelfService data={selfServiceData()} locale="en" />);
+
+    expect(screen.queryByRole("link", { name: "Payroll overview" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["en", "Payroll overview"],
+    ["fr", "Vue d’ensemble de la paie"],
+  ] as const)("links to the authorized payroll overview in %s", (locale, title) => {
+    render(
+      <PayrollPayslipSelfService
+        data={selfServiceData()}
+        locale={locale}
+        canViewPayrollOverview
+      />,
+    );
+
+    expect(screen.getByRole("link", { name: title })).toHaveAttribute("href", `/${locale}/dashboard/payroll`);
+  });
+
   it("renders employee-scoped payslip proof drawer without unrelated employee data", () => {
     render(<PayrollPayslipSelfService data={selfServiceData()} locale="en" />);
 
@@ -218,5 +239,26 @@ describe("PayrollPayslipSelfService", () => {
       screen.getByRole("heading", { name: "Payslips unavailable" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Access denied")).toBeInTheDocument();
+  });
+
+  it("localizes the French payslip, proof and redaction explanations", () => {
+    const data = selfServiceData();
+    const payslip = data.payslips[0]!;
+    payslip.tieOut.paymentStatus = "IN_PROGRESS";
+    render(<PayrollPayslipSelfService data={data} locale="fr" />);
+
+    expect(screen.getByRole("heading", { name: "Mes bulletins de paie" })).toBeInTheDocument();
+    expect(screen.getByText("Net à payer")).toBeInTheDocument();
+    expect(screen.getByText("122000.00 XAF")).toBeInTheDocument();
+    expect(screen.getByText(/5 juil\. 2026/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Vue d’ensemble de la paie" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Consulter les preuves" }));
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("Empreinte du manifeste d’archive")).toBeInTheDocument();
+    expect(screen.getByText("Le règlement complet reste à justifier")).toBeInTheDocument();
+    expect(screen.getByText("Statut actuel du paiement : En cours.")).toBeInTheDocument();
+    expect(screen.getAllByText("sha256:payslip-document").length).toBeGreaterThan(0);
+    expect(screen.queryByText("EMP-999")).not.toBeInTheDocument();
   });
 });

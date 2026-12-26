@@ -5,9 +5,11 @@ import EnhancedEnterpriseDashboard, {
   type EnterpriseDashboardLabels,
 } from '@/components/dashboard/EnhancedEnterpriseDashboard';
 import { SessionRecoverySignOutButton } from "@/components/dashboard/SessionRecoverySignOutButton";
+import { CommandWorkHome, FirstWorkingWeek } from "@/components/dashboard/WorkspaceEntry";
 import { ErrorBoundary } from '@/config/error-boundary';
 import { localizePath, pickLocale } from "@/i18n/routing";
 import { RbacError, requireRbacContext } from "@/lib/security/rbac";
+import { getWorkspaceEntry, type WorkspaceEntry } from "@/services/dashboard/workspace-entry.service";
 import { redirect } from "next/navigation";
 
 function isRecoverableDashboardSessionError(error: unknown) {
@@ -79,10 +81,10 @@ export default async function DashboardPage({
   const messages = (await import(`@/messages/${locale}.json`)).default as {
     enterpriseDashboard: EnterpriseDashboardLabels
   }
-  let user
+  let context: Awaited<ReturnType<typeof requireRbacContext>>
 
   try {
-    user = (await requireRbacContext()).user
+    context = await requireRbacContext()
   } catch (error) {
     if (error instanceof RbacError && error.code === "UNAUTHENTICATED") {
       redirect(localizePath("/login", locale))
@@ -97,11 +99,15 @@ export default async function DashboardPage({
     throw error
   }
 
-  if (!user?.organizationId) {
+  if (!context.user?.organizationId) {
     return <DashboardSessionRecovery locale={locale} />
   }
 
-  const organizationId = user.organizationId
+  const organizationId = context.user.organizationId
+  const unavailableEntry: WorkspaceEntry = {
+    destinations: [], workHomePilot: false, firstSale: null, saleScope: "personal", canStartSale: false,
+  }
+  const entryPromise = getWorkspaceEntry(context).catch(() => unavailableEntry)
 
   let dashboardData
 
@@ -115,7 +121,16 @@ export default async function DashboardPage({
       return <DashboardSessionRecovery locale={locale} />
     }
     if (error instanceof RbacError && error.code === "FORBIDDEN") {
-      return <DashboardPermissionDenied locale={locale} />
+      const entry = await entryPromise
+      return <>
+        <DashboardPermissionDenied locale={locale} />
+        {entry.workHomePilot || entry.canStartSale ? (
+          <div className="mx-4 my-4 space-y-4">
+            <CommandWorkHome entry={entry} locale={locale} />
+            {entry.canStartSale ? <FirstWorkingWeek entry={entry} locale={locale} /> : null}
+          </div>
+        ) : null}
+      </>
     }
 
     throw error
@@ -129,6 +144,7 @@ export default async function DashboardPage({
         labels={messages.enterpriseDashboard}
         locale={locale}
         dashboardBasePath={localizePath("/dashboard", locale)}
+        workspaceEntry={await entryPromise}
       />
     </ErrorBoundary>
   )

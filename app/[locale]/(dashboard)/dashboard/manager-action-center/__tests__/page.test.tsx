@@ -123,6 +123,7 @@ describe("ManagerActionCenterPage", () => {
 
     expect(mockGetManagerActionCenterQuery).toHaveBeenCalledWith({
       accessContext: context,
+      locale: "en",
     })
     expect(mockGetManagerActionCenterQuery).toHaveBeenCalledTimes(1)
     expect(screen.getByText("Manager action center rendered")).toBeInTheDocument()
@@ -152,7 +153,7 @@ describe("ManagerActionCenterPage", () => {
     })
     render(ui)
 
-    expect(mockGetManagerActionCenterQuery).toHaveBeenCalledWith({ accessContext: context })
+    expect(mockGetManagerActionCenterQuery).toHaveBeenCalledWith({ accessContext: context, locale: "fr" })
     expect(mockGetManagerActionCenterQuery).toHaveBeenCalledTimes(1)
     expect(screen.getByText("Location action center rendered")).toBeInTheDocument()
     expect(screen.queryByText("Manager action center rendered")).not.toBeInTheDocument()
@@ -183,6 +184,20 @@ describe("ManagerActionCenterPage", () => {
       }),
     ).toBeInTheDocument()
     expect(screen.queryByText("Manager action center rendered")).not.toBeInTheDocument()
+    expect(screen.queryByText("Location action center rendered")).not.toBeInTheDocument()
+  })
+
+  it("gives a localized recovery path when a required database column is missing", async () => {
+    mockRequirePermission.mockResolvedValue(context)
+    mockGetManagerActionCenterQuery.mockRejectedValue(
+      Object.assign(new Error("inventory_levels.quarantinedValue is missing"), { code: "P2022" }),
+    )
+
+    render(await ManagerActionCenterPage({ params: Promise.resolve({ locale: "fr" }) }))
+
+    expect(screen.getByRole("heading", { name: "Une mise à jour de la base de données est nécessaire" })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Open command center" })).toHaveAttribute("href", "/fr/dashboard")
+    expect(screen.queryByText(/quarantinedValue/)).not.toBeInTheDocument()
     expect(screen.queryByText("Location action center rendered")).not.toBeInTheDocument()
   })
 })

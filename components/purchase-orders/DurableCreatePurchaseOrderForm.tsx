@@ -17,6 +17,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { translatePurchaseAuthoringForm, type PurchaseAuthoringFormCopyKey } from "./purchase-authoring-form-copy"
 import { usePurchaseAuthoring } from "./use-purchase-authoring"
 import { PurchaseAuthoringPanel, purchaseAuthoringCopy } from "./PurchaseAuthoringPanel"
+import { purchaseOrderCreateRequestKey } from "./purchase-order-create-request-storage"
 import { formatPurchaseOrderMoney, previewPurchaseOrderLine, previewPurchaseOrderTotals } from "./purchase-order-money"
 import { cn } from "@/lib/utils"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -130,6 +131,7 @@ function PurchaseOrderAuthoringForm({
   locations = [],
   items = [],
   organizationId,
+  actorId,
   locale,
   currency = "XAF",
   canReadOrders,
@@ -180,7 +182,7 @@ function PurchaseOrderAuthoringForm({
       paymentTerms: content.paymentTerms, notes: content.notes, shippingCost: content.shippingCost })
     setOrderLines(content.orderLines.map((line, index) => ({ ...line, id: `restored-${index}`, item: items.find(item => item.id === line.itemId) ?? { id: line.itemId, name: locale === "fr" ? "Article indisponible — remplacez-le" : "Item unavailable — replace it", sku: line.itemId } })))
     setCompletedSteps(new Set()); setCurrentStep("basic"); setShowItemSearch(false); setShowConfirmDialog(false)
-  })
+  }, purchaseOrderCreateRequestKey(organizationId, actorId, "authoring"))
   const isSaving = authoring.busy
 
   // Calculate progress based on completed steps and form validity

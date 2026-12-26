@@ -1,6 +1,11 @@
 import { z } from "zod"
+import type { DeliveryActor } from "./delivery-authority"
+import { transferSelectionLine } from "@/services/inventory/transfer-tracking-selection"
 
 const idSchema = z.string().trim().min(1).max(191)
+export const deliveryExternalReference = z.string().trim().min(1).max(100).refine(value =>
+  ![...value].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127),
+  "Enter a reference without control characters.")
 const quantitySchema = z
   .union([z.string(), z.number()])
   .transform((value) => String(value).trim())
@@ -17,6 +22,7 @@ export const createDeliveryOrderSchema = z
     dueDate: z.coerce.date().optional().nullable(),
     deliveryAddress: z.record(z.unknown()).optional().nullable(),
     notes: z.string().trim().max(2000).optional().nullable(),
+    externalReference: deliveryExternalReference.optional(),
     lines: z
       .array(
         z
@@ -38,29 +44,21 @@ const transitionSchema = z
   })
   .strict()
 
-export const confirmDeliveryOrderSchema = transitionSchema
+const picks = z.array(transferSelectionLine).min(1).max(500).optional()
+export const confirmDeliveryOrderSchema = transitionSchema.extend({ picks, approvedChargePlanId: idSchema.optional() })
+export const cancelDeliveryOrderSchema = transitionSchema.extend({ reason: z.string().trim().min(3).max(500) })
+export type CancelDeliveryOrderInput = z.infer<typeof cancelDeliveryOrderSchema> & DeliveryActor
 export const postDeliveryGoodsIssueSchema = transitionSchema.extend({
   occurredAt: z.coerce.date().optional(),
+  picks,
 })
 export const createDeliveryBillingOutcomeSchema = transitionSchema.extend({
   issuedAt: z.coerce.date().optional(),
 })
 
-export type CreateDeliveryOrderInput = z.infer<typeof createDeliveryOrderSchema> & {
-  organizationId: string
-  actorId: string
-}
-export type ConfirmDeliveryOrderInput = z.infer<typeof confirmDeliveryOrderSchema> & {
-  organizationId: string
-  actorId: string
-}
-export type PostDeliveryGoodsIssueInput = z.infer<typeof postDeliveryGoodsIssueSchema> & {
-  organizationId: string
-  actorId: string
-}
+export type CreateDeliveryOrderInput = z.infer<typeof createDeliveryOrderSchema> & DeliveryActor
+export type ConfirmDeliveryOrderInput = z.infer<typeof confirmDeliveryOrderSchema> & DeliveryActor
+export type PostDeliveryGoodsIssueInput = z.infer<typeof postDeliveryGoodsIssueSchema> & DeliveryActor
 export type CreateDeliveryBillingOutcomeInput = z.infer<
   typeof createDeliveryBillingOutcomeSchema
-> & {
-  organizationId: string
-  actorId: string
-}
+> & DeliveryActor

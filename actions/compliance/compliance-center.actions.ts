@@ -1,15 +1,22 @@
 "use server"
 
 import { revalidatePath } from "next/cache"
+import { z } from "zod"
 
 import { protect } from "@/services/_shared/protect"
 import {
   enqueueComplianceSubmission,
   getComplianceCenterKernelSnapshot,
+  getComplianceSubmissionQueue,
   getEInvoicingMetadataReadiness,
   createFiscalDocumentFromPostedSource,
   type ComplianceCenterKernelSnapshot,
+  type ComplianceSubmissionQueuePage,
 } from "@/services/compliance"
+import {
+  COMPLIANCE_SUBMISSION_QUEUE_FILTERS,
+  COMPLIANCE_SUBMISSION_SEARCH_LIMIT,
+} from "@/services/compliance/submission-queue.contract"
 import {
   complianceCenterQuerySchema,
   complianceMetadataResolutionSchema,
@@ -59,6 +66,32 @@ const getKernelSnapshot = protect<unknown, ComplianceCenterKernelSnapshot>(
 
 export async function getComplianceCenterKernelSnapshotAction(input: unknown = {}) {
   return getKernelSnapshot(input)
+}
+
+const submissionQueueInput = z.object({
+  status: z.enum(COMPLIANCE_SUBMISSION_QUEUE_FILTERS).default("all"),
+  search: z.string().trim().max(COMPLIANCE_SUBMISSION_SEARCH_LIMIT).default(""),
+  page: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(1),
+})
+
+const getSubmissionQueue = protect<unknown, ComplianceSubmissionQueuePage>(
+  {
+    permission: "compliance.documents.read",
+    auditResource: "ComplianceSubmission",
+    auditAllowed: false,
+    module: {
+      ...COMPLIANCE_MODULE_READ,
+      surface: "actions/compliance/compliance-center.actions.ts:getComplianceSubmissionQueueAction",
+    },
+  },
+  async (input, ctx) => getComplianceSubmissionQueue({
+    ...submissionQueueInput.parse(input ?? {}),
+    organizationId: ctx.orgId,
+  }),
+)
+
+export async function getComplianceSubmissionQueueAction(input: unknown = {}) {
+  return getSubmissionQueue(input)
 }
 
 const resolveMetadata = protect<unknown, unknown>(

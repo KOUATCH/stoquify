@@ -1,5 +1,7 @@
 "use client"
 import { useQuery } from "@tanstack/react-query"
+import { hasAnyRbacPermission } from "@/lib/security/rbac-permissions"
+import { getFinanceDashboardViewPermissions } from "@/services/finance/finance-dashboard-access"
 import { getReceivablesCollectionsAction, getPayablesWorkflowDashboardAction } from "@/actions/finance/open-items-dashboard.actions"
 
 type Result<T> = { success: true; data: T } | { success: false; error: string }
@@ -20,7 +22,11 @@ function useSupplement<T extends { organizationId: string }>(name: string, organ
   return { ...query, data: enabled && !query.isError ? query.data : undefined }
 }
 export function useReceivablesCollections(organizationId: string, scope: { locationId?: string; start: string; end: string }, identity: FinanceDashboardIdentity) {
-  return useSupplement<Extract<Awaited<ReturnType<typeof getReceivablesCollectionsAction>>, { success: true }>["data"]>("receivables-collections", organizationId, identity, scope, () => getReceivablesCollectionsAction(scope))
+  const canReadPayments = hasAnyRbacPermission(identity.permissionKey.split("|"), getFinanceDashboardViewPermissions("payments"))
+  return useSupplement<Extract<Awaited<ReturnType<typeof getReceivablesCollectionsAction>>, { success: true }>["data"]>(
+    "receivables-collections", organizationId, identity, scope,
+    () => canReadPayments ? getReceivablesCollectionsAction(scope) : Promise.resolve({ success: true, data: { organizationId, state: "restricted" } }),
+  )
 }
 export function usePayablesWorkflow(organizationId: string, identity: FinanceDashboardIdentity) {
   return useSupplement<Extract<Awaited<ReturnType<typeof getPayablesWorkflowDashboardAction>>, { success: true }>["data"]>("payables-workflow", organizationId, identity, {}, () => getPayablesWorkflowDashboardAction({}))

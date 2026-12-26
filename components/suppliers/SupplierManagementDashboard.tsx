@@ -95,6 +95,8 @@ interface SupplierManagementDashboardProps {
   locale?: Locale
   basePath?: string
   createPath?: string
+  canCreate?: boolean
+  canReadSuppliers?: boolean
   initialAction?: "create"
   initialEditId?: string
   initialAnalyticsId?: string
@@ -205,6 +207,7 @@ const copy = {
     editSummary: "Update this supplier while preserving purchasing, payable, and historical context.",
     detailSummary: "Review supplier state, risk, payable proof, purchasing activity, payments, and linked items.",
     backToSuppliers: "Back to suppliers",
+    backToDashboard: "Back to dashboard",
     backToSupplier: "Back to supplier",
     supplierRecord: "Supplier record",
     purchasingContext: "Purchasing context",
@@ -373,6 +376,7 @@ const copy = {
     editSummary: "Mettez a jour ce fournisseur en preservant le contexte achats, dettes et historique.",
     detailSummary: "Consultez statut, risque, preuve AP, achats, paiements et articles lies du fournisseur.",
     backToSuppliers: "Retour aux fournisseurs",
+    backToDashboard: "Retour au tableau de bord",
     backToSupplier: "Retour au fournisseur",
     supplierRecord: "Fiche fournisseur",
     purchasingContext: "Contexte achats",
@@ -576,6 +580,8 @@ export default function SupplierManagementDashboard({
   locale = "en",
   basePath = "/dashboard/purchases/suppliers",
   createPath = `${basePath}/create`,
+  canCreate = true,
+  canReadSuppliers = true,
   initialAction,
   initialEditId,
   initialAnalyticsId,
@@ -584,6 +590,8 @@ export default function SupplierManagementDashboard({
   canEdit = false,
 }: SupplierManagementDashboardProps) {
   const t = copy[locale]
+  const createReturnPath = canReadSuppliers ? basePath : `/${locale}/dashboard`
+  const createReturnLabel = canReadSuppliers ? t.backToSuppliers : t.backToDashboard
   const notifications = useNotifications()
   const router = useRouter()
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
@@ -624,7 +632,7 @@ export default function SupplierManagementDashboard({
     isError,
     error,
     refetch,
-  } = useSupplierManagementData(organizationId)
+  } = useSupplierManagementData(canReadSuppliers ? organizationId : "")
   const createMutation = useCreateManagedSupplier(organizationId, locale)
   const updateMutation = useUpdateManagedSupplier(organizationId, locale)
   const archiveMutation = useDeleteManagedSupplier(organizationId, locale)
@@ -678,8 +686,8 @@ export default function SupplierManagementDashboard({
     setFormError(null)
     setFormState(getDefaultForm())
     if (initialEditId) router.replace(basePath + "/" + initialEditId)
-    else if (initialAction) router.replace(basePath)
-  }, [basePath, initialAction, initialEditId, isSaving, router])
+    else if (initialAction) router.replace(createReturnPath)
+  }, [basePath, createReturnPath, initialAction, initialEditId, isSaving, router])
 
   useEffect(() => {
     if (initialRequestHandled || isLoading) return
@@ -781,7 +789,7 @@ export default function SupplierManagementDashboard({
         : await createMutation.mutateAsync(payload)
 
       if ((initialAction || initialEditId) && savedSupplier) {
-        router.replace(`${basePath}/${savedSupplier.id}`)
+        router.replace(canReadSuppliers ? `${basePath}/${savedSupplier.id}` : createReturnPath)
         return
       }
 
@@ -795,7 +803,9 @@ export default function SupplierManagementDashboard({
   }, [
     basePath,
     buildInput,
+    canReadSuppliers,
     createMutation,
+    createReturnPath,
     editingSupplier,
     initialAction,
     initialEditId,
@@ -1233,12 +1243,10 @@ export default function SupplierManagementDashboard({
             }
             actions={[
               {
-                label: initialEditId
-                  ? t.backToSupplier
-                  : t.backToSuppliers,
+                label: initialEditId ? t.backToSupplier : createReturnLabel,
                 href: initialEditId
                   ? basePath + "/" + initialEditId
-                  : basePath,
+                  : createReturnPath,
                 icon: ArrowLeft,
                 variant: "secondary",
               },
@@ -1408,12 +1416,14 @@ export default function SupplierManagementDashboard({
               <RefreshCw className={cn("h-4 w-4", isFetching && "animate-spin")} />
               {isFetching ? t.refreshing : t.refresh}
             </Button>
-            <Button asChild className="dashboard-button-create h-10 w-full rounded-lg sm:w-auto">
-              <Link href={createPath}>
-                <Plus className="h-4 w-4" />
-                {t.create}
-              </Link>
-            </Button>
+            {canCreate && (
+              <Button asChild className="dashboard-button-create h-10 w-full rounded-lg sm:w-auto">
+                <Link href={createPath}>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  {t.create}
+                </Link>
+              </Button>
+            )}
           </div>
         </div>
 

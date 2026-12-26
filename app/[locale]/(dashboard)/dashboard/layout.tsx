@@ -6,6 +6,7 @@ import { RbacError, requireRbacContext } from "@/lib/security/rbac";
 import { redirect } from "next/navigation";
 import { ReactNode } from "react";
 import { getModuleNavigationSnapshot } from "@/services/modules/module-navigation.service";
+import { getCommandCenterNavigation } from "@/services/operating-access/operating-access-scope.service";
 import { headers } from "next/headers";
 import { DASHBOARD_REQUEST_PATH_HEADER, dashboardLoginRecoveryHref } from "@/lib/security/dashboard-session-recovery";
 
@@ -43,6 +44,10 @@ export default async function DashboardLayout({
     throw error
   }
 
+  const [moduleNavigation, commandCenterNavigation] = await Promise.all([
+    getModuleNavigationSnapshot(rbacContext.orgId),
+    getCommandCenterNavigation(rbacContext),
+  ])
   const shellSession = {
     ...session,
     user: {
@@ -52,7 +57,8 @@ export default async function DashboardLayout({
       permissions: rbacContext.permissions,
       organizationId: rbacContext.orgId,
       organizationName: rbacContext.organizationName ?? rbacContext.user.organizationName,
-      moduleNavigation: await getModuleNavigationSnapshot(rbacContext.orgId),
+      moduleNavigation,
+      commandCenterNavigation,
     },
   }
 

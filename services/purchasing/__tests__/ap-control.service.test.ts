@@ -16,6 +16,8 @@ import {
 } from "@prisma/client"
 
 import { db } from "@/prisma/db"
+import { requireSupplierPaymentRouteInTx } from "../payment-method-eligibility"
+import { DEFAULT_POSTING_RULES } from "@/services/accounting/default-posting-rules"
 import { recordPostedJournalCloseInvalidationInTx } from "@/services/accounting/journal-close-invalidation.service"
 import { createLedgerPostingBatch, linkAccountingSource } from "@/services/accounting/posting.service"
 import { getOpenPeriodForDate } from "@/services/accounting/periods.service"
@@ -40,6 +42,8 @@ import {
   requestSupplierInvoiceMatchException,
   reviewSupplierInvoiceMatchException,
 } from "../ap-control.service"
+
+jest.mock("../payment-method-eligibility", () => ({ requireSupplierPaymentRouteInTx: jest.fn() }))
 
 jest.mock("@/prisma/db", () => ({
   db: {
@@ -118,6 +122,7 @@ function buildTx() {
       update: jest.fn(),
       updateMany: jest.fn(),
     },
+    supplierInvoiceCredit: { findMany: jest.fn().mockResolvedValue([]) },
     supplierCreditNote: { findMany: jest.fn().mockResolvedValue([]) },
     threeWayMatch: {
       create: jest.fn(),
@@ -468,25 +473,29 @@ describe("receipt inventory recognition kernel", () => {
   it.each(["valid", "payable", "opposite", "partial", "extra", "direct-account", "tax"])("validates actual receipt effects: %s", async (kind) => {
     const tx = buildTx()
     const cost = new Prisma.Decimal(100)
-    const rule = invoicePostingRule()
-    const receiptLines: Array<Record<string, unknown>> = [
-      { ...rule.lines[0], amountSource: PostingRuleAmountSource.COST_AMOUNT },
-      { ...rule.lines[2], mappingKey: "GRNI", amountSource: PostingRuleAmountSource.COST_AMOUNT },
-    ]
+    const rule = DEFAULT_POSTING_RULES.find(({ sourceType, postingPurpose }) =>
+      sourceType === AccountingSourceType.GOODS_RECEIPT && postingPurpose === AccountingPostingPurpose.GOODS_RECEIPT,
+    )
+    if (!rule) throw new Error("Default goods receipt posting rule is missing")
+    const receiptLines: Array<Record<string, unknown>> = rule.lines.map((line) => ({
+      ...line,
+      multiplier: "1",
+      condition: line.condition ?? null,
+    }))
     if (kind === "payable") receiptLines[1].mappingKey = "ACCOUNTS_PAYABLE"
     if (kind === "opposite") { receiptLines[0].side = PostingRuleLineSide.CREDIT; receiptLines[1].side = PostingRuleLineSide.DEBIT }
     if (kind === "partial") for (const line of receiptLines) line.multiplier = "0.5"
-    if (kind === "extra") receiptLines.push({ ...rule.lines[1], amountSource: PostingRuleAmountSource.COST_AMOUNT })
+    if (kind === "extra") receiptLines.push({ ...invoicePostingRule().lines[1], amountSource: PostingRuleAmountSource.COST_AMOUNT })
     if (kind === "direct-account") receiptLines[1].account = { ...apMappedAccounts[2], mappingKey: "ACCOUNTS_PAYABLE" }
-    mockedGetActivePostingRule.mockResolvedValue({ ...rule, sourceType: AccountingSourceType.GOODS_RECEIPT, postingPurpose: AccountingPostingPurpose.GOODS_RECEIPT, lines: receiptLines })
+    mockedGetActivePostingRule.mockResolvedValue({ ...rule, id: "rule-goods-receipt", lines: receiptLines })
     tx.chartOfAccount.findMany.mockResolvedValue([...apMappedAccounts, { ...apMappedAccounts[0], id: "acct-grni", mappingKey: "GRNI" }])
-    tx.journal.findFirst.mockResolvedValue({ id: "purchase-journal", code: "AC" })
+    tx.journal.findFirst.mockResolvedValue({ id: "inventory-journal", code: "ST" })
     tx.ledgerPostingBatch.update.mockImplementation(async ({ data }) => ({ id: "batch-1", ...data }))
     tx.journalEntry.create.mockImplementation(async ({ data }) => ({ ...data, id: "entry-1", lines: data.lines.create.map((line: Record<string, unknown>, index: number) => ({ ...line, id: `line-${index}` })) }))
     const result = await createAPLedgerPosting(tx as unknown as Prisma.TransactionClient, {
       organizationId: "org-1", periodId: "period-1", sourceType: AccountingSourceType.GOODS_RECEIPT,
       sourceId: "gr-1", sourceNumber: "GR-001", sourceDate: new Date("2026-06-15T12:00:00Z"),
-      postingPurpose: AccountingPostingPurpose.GOODS_RECEIPT, journalType: JournalType.PURCHASE,
+      postingPurpose: AccountingPostingPurpose.GOODS_RECEIPT, journalType: JournalType.INVENTORY,
       journalPrefix: "APGR", actorId: "receiver-1", supplierId: "supplier-1", currency: "USD",
       memo: "Accepted receipt", documentHash: "sha256:receipt-source", blockerCode: "RECEIPT_RULE_MISSING", blockerMessage: "Configure receipt rules",
       amounts: { sourceAmount: cost, costAmount: cost, netAmount: cost, grossAmount: cost, taxAmount: new Prisma.Decimal(kind === "tax" ? 10 : 0) },
@@ -494,8 +503,9 @@ describe("receipt inventory recognition kernel", () => {
     if (kind === "valid") {
       expect(result.ledgerStatus).toBe("POSTED")
       const entry = tx.journalEntry.create.mock.calls[0][0].data
-      expect(entry).toMatchObject({ entryNumber: "APGR-20260615-0001", currency: "USD", sourceType: AccountingSourceType.GOODS_RECEIPT })
+      expect(entry).toMatchObject({ entryNumber: "APGR-20260615-0001", journalId: "inventory-journal", currency: "USD", sourceType: AccountingSourceType.GOODS_RECEIPT })
       expect(entry.lines.create.map((line: { accountId: string; debit: Prisma.Decimal; credit: Prisma.Decimal }) => [line.accountId, line.debit.toString(), line.credit.toString()])).toEqual([["acct-inventory", "100", "0"], ["acct-grni", "0", "100"]])
+      for (const line of entry.lines.create) expect(line).toMatchObject({ supplierId: "supplier-1", currency: "USD" })
       expect(mockedLinkAccountingSource).toHaveBeenCalledTimes(1)
       expect(mockedRecordPostedJournalCloseInvalidation).toHaveBeenCalledTimes(1)
     } else {
@@ -509,6 +519,7 @@ describe("receipt inventory recognition kernel", () => {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(requireSupplierPaymentRouteInTx).mockImplementation(async (_tx,input) => input.method==="BANK_TRANSFER" ? {railId:"rail",providerAccountId:"provider",settlementAccountId:"settlement",ledgerAccountId:"ledger-bank"} : null)
   mockedReceiptRecognition.mockImplementation(async (_tx, input: InvoiceReceiptRecognitionInput) => legacyRecognition(input))
   mockedCreateLedgerPostingBatch.mockResolvedValue({ id: "batch-1" })
   mockedRecordPostedJournalCloseInvalidation.mockResolvedValue({
@@ -1987,10 +1998,10 @@ describe("ap-control.service", () => {
     expect(mockedMarkBusinessEventAppliedInTx).not.toHaveBeenCalled()
   })
 
-  it("releases approved supplier payments with bank evidence, allocations, event evidence, and ledger blocker", async () => {
+  it("releases approved supplier payments by cash with allocations, event evidence, and a recoverable ledger blocker", async () => {
     const tx = buildTx()
     mockDb.$transaction.mockImplementation(async (handler) => handler(tx))
-    tx.supplierPayment.findFirst.mockResolvedValue(approvedSupplierPayment())
+    tx.supplierPayment.findFirst.mockResolvedValue(approvedSupplierPayment({method:"CASH"}))
     tx.supplier.findFirst.mockResolvedValue({
       ...supplier,
       currentBalance: "100.00",
@@ -2016,7 +2027,7 @@ describe("ap-control.service", () => {
     })
     tx.supplierPayment.update
       .mockResolvedValueOnce({
-        ...approvedSupplierPayment({
+        ...approvedSupplierPayment({method:"CASH",
           status: SupplierPaymentStatus.RELEASED,
           releasedById: "releaser-1",
           releasedAt: new Date("2026-06-15T00:00:00.000Z"),

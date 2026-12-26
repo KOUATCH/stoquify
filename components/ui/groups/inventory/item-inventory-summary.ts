@@ -2,7 +2,7 @@ import type { ItemWithInventoryLevelsPayload } from "@/types/itemTypes"
 
 type InventorySummaryItem = Pick<
   ItemWithInventoryLevelsPayload,
-  "inventoryLevels" | "minStockLevel" | "reorderLevel" | "maxStockLevel" | "sellingPrice"
+  "siteStockSummary" | "inventoryLevels" | "minStockLevel" | "reorderLevel" | "maxStockLevel" | "sellingPrice"
 >
 
 export function getItemInventorySummary(item: InventorySummaryItem) {
@@ -11,23 +11,26 @@ export function getItemInventorySummary(item: InventorySummaryItem) {
       stock: sum.stock + Number(level.quantityOnHand),
       available: sum.available + Number(level.quantityAvailable),
       reserved: sum.reserved + Number(level.quantityReserved),
-      value: sum.value + Number(level.totalValue),
+      value: sum.value + Number(level.totalValue) + Number(level.quarantinedValue ?? 0),
+      quarantinedValue: sum.quarantinedValue + Number(level.quarantinedValue ?? 0),
       reorderPoint: Math.max(sum.reorderPoint, Number(level.reorderPoint)),
     }),
-    { stock: 0, available: 0, reserved: 0, value: 0, reorderPoint: 0 },
+    { stock: 0, available: 0, reserved: 0, value: 0, quarantinedValue: 0, reorderPoint: 0 },
   )
-  const stock = Number(totals.stock.toFixed(3))
-  const value = Number(totals.value.toFixed(2))
+  const summary = item.siteStockSummary ?? totals
+  const stock = Number(summary.stock.toFixed(3))
+  const value = Number(summary.value.toFixed(2))
+  const saleableValue = value - (summary.quarantinedValue ?? 0)
   const threshold = Math.max(Number(item.minStockLevel) || 0, Number(item.reorderLevel) || 0, totals.reorderPoint)
 
   return {
     stock,
-    available: Number(totals.available.toFixed(3)),
-    reserved: Number(totals.reserved.toFixed(3)),
+    available: Number(summary.available.toFixed(3)),
+    reserved: Number(summary.reserved.toFixed(3)),
     value,
     threshold,
     maxStock: Number(item.maxStockLevel) || 0,
-    potentialProfit: Number((stock * Number(item.sellingPrice) - value).toFixed(2)),
+    potentialProfit: Number((stock * Number(item.sellingPrice) - saleableValue).toFixed(2)),
   }
 }
 

@@ -18,6 +18,7 @@ import {
   UnitType,
 } from "@prisma/client"
 
+import { purchasePermissions } from "../config/permissions"
 import { DEFAULT_POSTING_RULES } from "../services/accounting/default-posting-rules"
 import { resolveCameroonStandardVatRateBps } from "../services/regulatory/country-packs/resolve"
 
@@ -34,7 +35,7 @@ const CAMEROON_STANDARD_VAT_RATE_PERCENT = CAMEROON_STANDARD_VAT_RATE_BPS / 100
 const CAMEROON_STANDARD_VAT_RATE_LABEL_FR = CAMEROON_STANDARD_VAT_RATE_PERCENT.toFixed(2).replace(".", ",")
 
 const ROLE_PERMISSIONS = {
-  ADMIN: ["*"],
+  ADMIN: ["*", ...purchasePermissions],
   MANAGER: [
     "DASHBOARD_READ",
     "READ_ITEMS",

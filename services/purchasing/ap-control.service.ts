@@ -1,3 +1,7 @@
+import { approvedBankRouteInTx } from "./payment-bank-route-binding"
+import { postedPaymentFollowUp } from "./payment-evidence-follow-up"
+import { requireSupplierPaymentRouteInTx } from "./payment-method-eligibility"
+import { conditionMatches } from "./posting-rule-condition"
 import { assertPaymentRequestApprovalTerms, readVerifiedPaymentApproval } from "./payment-request-evidence"
 import { lockSupplierPaymentSources, readSupplierPaymentBalances } from "./supplier-payment-balance"
 import { createHash } from "crypto"
@@ -72,6 +76,7 @@ import {
 } from "./ap-control.schemas"
 
 import { allocateInvoiceBasis, commercialMoney, readAvailableInvoiceCommercialBasis, readInvoiceCommercialMatch, readReceiptCommercialBasis, subtractInvoiceBasis, type InvoiceCommercialMatch } from "./invoice-commercial-basis"
+import type { InvoiceMatchComparison } from "./invoice-match-comparison"
 
 type DbClient = typeof db | Prisma.TransactionClient
 
@@ -191,7 +196,6 @@ export type APWorkbenchData = {
       supplierName: string
       requestedById: string
       requestedAt: string
-      reason: string | null
       bankAccountId: string | null
     }>
     releasedPayments: Array<{
@@ -394,18 +398,6 @@ function normalizeCountryCode(value?: string | null) {
 function normalizeMappingKey(value?: string | null) {
   const trimmed = value?.trim()
   return trimmed ? trimmed.toUpperCase() : null
-}
-
-function conditionMatches(condition: Prisma.JsonValue | null | undefined, context: Record<string, unknown>) {
-  if (!condition || typeof condition !== "object" || Array.isArray(condition)) return true
-
-  return Object.entries(condition as Record<string, unknown>).every(([key, expected]) => {
-    // Historical invoices had no recognition context. Keep their legacy rule
-    // branch available without changing retained posting request hashes.
-    const actual = key === "receiptRecognition" ? (context[key] ?? "LEGACY") : context[key]
-    if (Array.isArray(expected)) return expected.includes(actual)
-    return actual === expected
-  })
 }
 
 function amountForSource(source: PostingRuleAmountSource, amounts: PostingAmountContext) {
@@ -947,6 +939,30 @@ async function writeAPLedgerPosting(
     }
   }
 
+  if (input.sourceType === AccountingSourceType.SUPPLIER_INVOICE_CREDIT) {
+    const zero = new Prisma.Decimal(0)
+    const payableAccount = input.conditionContext?.invoiceCreditSourceAccount
+    const taxAccount = input.conditionContext?.invoiceCreditTaxAccount
+    const expected = new Map([
+      ["ACCOUNTS_PAYABLE", { debit: input.amounts.grossAmount, credit: zero, accountId: payableAccount }],
+      ["INVENTORY_VARIANCE", { debit: zero, credit: input.amounts.netAmount, accountId: null }],
+      ["INPUT_VAT", { debit: zero, credit: input.amounts.taxAmount, accountId: taxAccount }],
+    ])
+    const matches = input.postingPurpose === AccountingPostingPurpose.SUPPLIER_INVOICE_CREDIT &&
+      typeof payableAccount === "string" && (!input.amounts.taxAmount.gt(0) || typeof taxAccount === "string") &&
+      input.amounts.sourceAmount.eq(input.amounts.grossAmount) &&
+      input.amounts.netAmount.plus(input.amounts.taxAmount).eq(input.amounts.grossAmount) &&
+      postingLines.every(line => {
+        const mapping = expected.get(line.resolvedMappingKey ?? "")
+        return !!mapping && (!mapping.accountId || mapping.accountId === line.accountId)
+      }) && [...expected].every(([key, amounts]) => {
+        const lines = postingLines.filter(line => line.resolvedMappingKey === key)
+        return lines.reduce((sum, line) => sum.plus(line.debit), zero).eq(amounts.debit) &&
+          lines.reduce((sum, line) => sum.plus(line.credit), zero).eq(amounts.credit)
+      })
+    if (!matches) throw new BusinessRuleError("Invoice-only credit rules must adjust the original payable and input tax against price variance.", "INVOICE_EVIDENCE_REQUIRED")
+  }
+
   if (input.sourceType === AccountingSourceType.SUPPLIER_INVOICE && input.conditionContext?.receiptRecognition === "ACCRUAL") {
     const zero = new Prisma.Decimal(0)
     const variance = input.amounts.varianceAmount ?? zero
@@ -1333,11 +1349,9 @@ async function queueOutboundSupplierPaymentReconciliation(
       },
     }))
 
-  const exceptionType =
-    input.ledgerStatus === "POSTED"
-      ? PaymentExceptionType.MISSING_STATEMENT_LINE
-      : PaymentExceptionType.SUSPENSE_POSTING_BLOCKED
-  const reconciliationStatus = input.ledgerStatus === "POSTED" ? "AWAITING_STATEMENT_MATCH" : "LEDGER_BLOCKED"
+  const followUp = postedPaymentFollowUp(input.method)
+  const exceptionType = input.ledgerStatus === "POSTED" ? followUp.exceptionType : PaymentExceptionType.SUSPENSE_POSTING_BLOCKED
+  const reconciliationStatus = input.ledgerStatus === "POSTED" ? followUp.reconciliationStatus : "LEDGER_BLOCKED"
 
   const paymentException =
     (await tx.paymentException.findFirst({
@@ -1750,7 +1764,6 @@ export async function getAPWorkbenchData(
         supplierId: true,
         requestedById: true,
         requestedAt: true,
-        reason: true,
         bankAccountId: true,
         supplier: { select: { name: true } },
       },
@@ -1915,7 +1928,6 @@ export async function getAPWorkbenchData(
         supplierName: change.supplier.name,
         requestedById: change.requestedById,
         requestedAt: change.requestedAt.toISOString(),
-        reason: change.reason,
         bankAccountId: change.bankAccountId,
       })),
       releasedPayments: releasedPayments.map((payment) => ({
@@ -2089,6 +2101,7 @@ export async function postSupplierInvoice(input: PostSupplierInvoiceInput, clien
       where: {
         organizationId: parsed.organizationId,
         deletedAt: null,
+        reversalBusinessEventId: null,
         OR: [
           {
             supplierId: parsed.supplierId,
@@ -2831,7 +2844,23 @@ export async function validateInvoiceApprovalSource(tx: Prisma.TransactionClient
     throw new BusinessRuleError("Supplier invoice totals or match variance changed; reconcile the source before approval.", "INVOICE_EVIDENCE_REQUIRED")
   }
 
-  return { requiresMatchException, match, variance, priceVariance }
+  const comparisonByLineId = new Map(invoice.lines.map((line, index) => {
+    const plan = linePlans[index]
+    const expected = plan.commercial?.expected
+    const gross = commercialMoney(plan.unitCost.times(plan.quantity))
+    const compare = (kind: InvoiceMatchComparison["kind"], expectedAmount: string, invoiced: string, difference: Prisma.Decimal): InvoiceMatchComparison =>
+      ({ kind, expected: expectedAmount, invoiced, difference: difference.toFixed(2) })
+    const comparison = [compare("PRICE", expected?.gross ?? gross.minus(plan.priceVariance).toFixed(2), gross.toFixed(2), plan.priceVariance)]
+    if (plan.commercial && expected) {
+      comparison.push(
+        compare("DISCOUNT", expected.discount, plan.commercial.discount, plan.discountVariance),
+        compare("FREIGHT", expected.freight, plan.commercial.freight, plan.freightVariance),
+        compare("TAX", expected.tax, plan.taxAmount.toFixed(2), plan.taxVariance),
+      )
+    }
+    return [line.id, comparison] as const
+  }))
+  return { requiresMatchException, match, variance, priceVariance, comparisonByLineId }
 }
 
 export async function approveSupplierInvoice(input: ApproveSupplierInvoiceInput, client: DbClient = db) {
@@ -3176,13 +3205,20 @@ export async function requestSupplierBankChange(input: RequestSupplierBankChange
   const parsed = requestSupplierBankChangeInputSchema.parse(input)
 
   return inTransaction(client, async (tx) => {
+    await lockSupplierPaymentSources(tx, parsed.organizationId, parsed.supplierId, [])
     const supplier = await assertSupplier(tx, parsed.organizationId, parsed.supplierId)
+    const pending = await tx.supplierBankChangeRequest.findFirst({
+      where: { organizationId: parsed.organizationId, supplierId: supplier.id, status: SupplierBankChangeStatus.PENDING },
+      select: { id: true },
+    })
+    if (pending) throw new ConflictError("Resolve the pending destination change before submitting another request.")
     if (parsed.bankAccountId) {
       const bankAccount = await tx.supplierBankAccount.findFirst({
         where: {
           id: parsed.bankAccountId,
           organizationId: parsed.organizationId,
           supplierId: parsed.supplierId,
+          status: SupplierBankAccountStatus.APPROVED,
           deletedAt: null,
         },
         select: { id: true },
@@ -3201,6 +3237,13 @@ export async function requestSupplierBankChange(input: RequestSupplierBankChange
       requestedById: parsed.requestedById,
     }
 
+    // Payment commands take serializable snapshots before they acquire the
+    // supplier lock. Updating the lock target makes earlier snapshots retry.
+    await tx.supplier.update({
+      where: { id: supplier.id, organizationId: parsed.organizationId },
+      data: { updatedAt: new Date() },
+      select: { id: true },
+    })
     const change = await tx.supplierBankChangeRequest.create({
       data: {
         organizationId: parsed.organizationId,
@@ -3228,6 +3271,7 @@ export async function requestSupplierBankChange(input: RequestSupplierBankChange
       eventSource: "INTERNAL",
       schemaVersion: 1,
       idempotencyKey: `supplier-bank-change-requested:${change.id}`,
+      sourceId: change.id,
       payload: {
         changeRequestId: change.id,
         supplierId: supplier.id,
@@ -3268,34 +3312,48 @@ export async function requestSupplierBankChange(input: RequestSupplierBankChange
   })
 }
 
+async function lockPendingBankChange(tx: Prisma.TransactionClient, parsed: ReturnType<typeof approveSupplierBankChangeInputSchema.parse>) {
+  const subject = await loadSupplierBankChangeApprovalSubject(tx, parsed.organizationId, parsed.changeRequestId)
+  if (!subject) throw new NotFoundError("Supplier bank change request not found.")
+  if (subject.requestedById === parsed.approvedById) {
+    throw new BusinessRuleError("A separate approver is required for supplier bank changes.")
+  }
+  await lockSupplierPaymentSources(tx, parsed.organizationId, subject.supplierId, [])
+  const change = await tx.supplierBankChangeRequest.findFirst({
+    where: { id: parsed.changeRequestId, organizationId: parsed.organizationId, supplierId: subject.supplierId,
+      status: SupplierBankChangeStatus.PENDING },
+  })
+  if (!change) throw new ConflictError("This destination change has already been decided.")
+  await tx.supplier.update({
+    where: { id: subject.supplierId, organizationId: parsed.organizationId },
+    data: { updatedAt: new Date() },
+    select: { id: true },
+  })
+  return change
+}
+
 export async function approveSupplierBankChange(input: ApproveSupplierBankChangeInput, client: DbClient = db) {
   const parsed = approveSupplierBankChangeInputSchema.parse(input)
 
   return inTransaction(client, async (tx) => {
-    const change = await tx.supplierBankChangeRequest.findFirst({
-      where: {
-        id: parsed.changeRequestId,
-        organizationId: parsed.organizationId,
-        status: SupplierBankChangeStatus.PENDING,
-      },
-      include: { supplier: true },
-    })
-
-    if (!change) throw new NotFoundError("Pending supplier bank change request not found.")
-    if (change.requestedById === parsed.approvedById) {
-      throw new BusinessRuleError("A separate approver is required for supplier bank changes.")
-    }
+    const change = await lockPendingBankChange(tx, parsed)
+    await assertSupplier(tx, parsed.organizationId, change.supplierId)
 
     const approvedAt = new Date()
-    const existingPrimary = await tx.supplierBankAccount.count({
-      where: {
-        organizationId: parsed.organizationId,
-        supplierId: change.supplierId,
-        status: SupplierBankAccountStatus.APPROVED,
-        isPrimary: true,
-        deletedAt: null,
-      },
-    })
+    const activeAccounts = { organizationId: parsed.organizationId, supplierId: change.supplierId,
+      status: SupplierBankAccountStatus.APPROVED, deletedAt: null }
+    const replaced = change.bankAccountId ? await tx.supplierBankAccount.findFirst({
+      where: { ...activeAccounts, id: change.bankAccountId }, select: { id: true },
+    }) : null
+    if (change.bankAccountId && !replaced) throw new ConflictError("The destination being replaced is no longer available.")
+    if (replaced) {
+      // Retained payment approvals remain bound to the old destination ID.
+      await tx.supplierBankAccount.update({
+        where: { id: replaced.id, ...activeAccounts },
+        data: { status: SupplierBankAccountStatus.SUSPENDED, isPrimary: false, suspendedAt: approvedAt },
+      })
+    }
+    const existingPrimary = await tx.supplierBankAccount.count({ where: { ...activeAccounts, isPrimary: true } })
 
     const accountData = {
       organizationId: parsed.organizationId,
@@ -3320,12 +3378,7 @@ export async function approveSupplierBankChange(input: ApproveSupplierBankChange
       }),
     }
 
-    const bankAccount = change.bankAccountId
-      ? await tx.supplierBankAccount.update({
-          where: { id: change.bankAccountId },
-          data: accountData,
-        })
-      : await tx.supplierBankAccount.create({ data: accountData })
+    const bankAccount = await tx.supplierBankAccount.create({ data: accountData })
 
     const approvedChange = await tx.supplierBankChangeRequest.update({
       where: { id: change.id },
@@ -3343,10 +3396,12 @@ export async function approveSupplierBankChange(input: ApproveSupplierBankChange
       eventSource: "INTERNAL",
       schemaVersion: 1,
       idempotencyKey: `supplier-bank-change-approved:${approvedChange.id}`,
+      sourceId: approvedChange.id,
       payload: {
         changeRequestId: approvedChange.id,
         supplierId: change.supplierId,
         bankAccountId: bankAccount.id,
+        replacedBankAccountId: replaced?.id ?? null,
         changeHash: approvedChange.changeHash,
       },
       occurredAt: approvedAt,
@@ -3391,17 +3446,60 @@ export async function approveSupplierBankChange(input: ApproveSupplierBankChange
   })
 }
 
+async function rejectSupplierBankChange(input: ApproveSupplierBankChangeInput, tx: Prisma.TransactionClient) {
+  const parsed = approveSupplierBankChangeInputSchema.parse(input)
+  const change = await lockPendingBankChange(tx, parsed)
+  const rejectedAt = new Date()
+  const bankChangeRequest = await tx.supplierBankChangeRequest.update({
+    where: { id: change.id, organizationId: parsed.organizationId, status: SupplierBankChangeStatus.PENDING },
+    data: { status: SupplierBankChangeStatus.REJECTED, rejectedAt },
+  })
+  const { event } = await recordBusinessEventInTx(tx, {
+    organizationId: parsed.organizationId,
+    eventType: "supplier.bank_change.rejected", eventSource: "INTERNAL", schemaVersion: 1,
+    idempotencyKey: `supplier-bank-change-rejected:${change.id}`,
+    sourceId: change.id, actorId: parsed.approvedById, occurredAt: rejectedAt,
+    payload: { changeRequestId: change.id, supplierId: change.supplierId, priorBankAccountId: change.bankAccountId },
+    outboxMessages: [],
+  })
+  await markBusinessEventAppliedInTx(tx, parsed.organizationId, event.id)
+  await writeAudit(tx, {
+    organizationId: parsed.organizationId, entityType: "SupplierBankChangeRequest", entityId: change.id,
+    action: "SUPPLIER_BANK_CHANGE_REJECTED", actorId: parsed.approvedById,
+    changes: { before: { status: SupplierBankChangeStatus.PENDING }, after: { status: SupplierBankChangeStatus.REJECTED } },
+  })
+  return { bankChangeRequest, businessEventId: event.id }
+}
+
 export async function approveSupplierBankChangeWithControls(
   input: ApproveSupplierBankChangeInput,
   control: APControlActorContext,
   client: DbClient = db,
+) {
+  return supplierBankChangeWithControls(input, control, client, "supplier.bank-change.approve", approveSupplierBankChange)
+}
+
+export async function rejectSupplierBankChangeWithControls(
+  input: ApproveSupplierBankChangeInput,
+  control: APControlActorContext,
+  client: DbClient = db,
+) {
+  return supplierBankChangeWithControls(input, control, client, "supplier.bank-change.reject", rejectSupplierBankChange)
+}
+
+async function supplierBankChangeWithControls<T>(
+  input: ApproveSupplierBankChangeInput,
+  control: APControlActorContext,
+  client: DbClient,
+  action: "supplier.bank-change.approve" | "supplier.bank-change.reject",
+  apply: (input: ApproveSupplierBankChangeInput, tx: Prisma.TransactionClient) => Promise<T>,
 ) {
   const parsed = approveSupplierBankChangeInputSchema.parse(input)
   assertControlActorMatches(control, parsed.organizationId, [parsed.approvedById])
 
   const change = await loadSupplierBankChangeApprovalSubject(client, parsed.organizationId, parsed.changeRequestId)
   const controlInput = sensitiveInput(control, {
-    action: "supplier.bank-change.approve",
+    action,
     resourceType: "SupplierBankChangeRequest",
     resourceId: parsed.changeRequestId,
     subjectActorId: change?.requestedById ?? null,
@@ -3413,7 +3511,7 @@ export async function approveSupplierBankChangeWithControls(
   await auditDeniedSensitiveAction(client, controlInput)
   return inTransaction(client, async (tx) => {
     await auditAllowedSensitiveAction(tx, controlInput)
-    return approveSupplierBankChange(parsed, tx)
+    return apply(parsed, tx)
   })
 }
 
@@ -3539,6 +3637,7 @@ export async function approveSupplierPayment(input: ApproveSupplierPaymentInput,
 
     if (totalPayment.lte(0)) throw new BusinessRuleError("Supplier payment amount must be greater than zero.")
 
+    const settlementRoute = await requireSupplierPaymentRouteInTx(tx,{ organizationId:parsed.organizationId,method,currency:normalizeCurrency(invoices[0]?.currency),paymentDate },{ retained:request?.payload.settlementRoute, lock:true })
     const countryPackStatus = await resolveAPCountryPackStatus(tx, {
       organizationId: parsed.organizationId,
       documentDate: paymentDate,
@@ -3584,6 +3683,7 @@ export async function approveSupplierPayment(input: ApproveSupplierPaymentInput,
           ...asRecord(request?.payment.metadata),
           gate: "011-purchasing-ap-controls",
           approvalStatus: "APPROVED",
+          settlementRoute,
           bankDestinationEvidence: "approved",
           approvalIdempotencyPayloadHash: idempotencyPayloadHash,
           idempotencyPayloadHash,
@@ -3882,6 +3982,12 @@ export async function releaseSupplierPayment(input: ReleaseSupplierPaymentInput,
       throw new BusinessRuleError("Supplier payment release total does not match the approved amount.")
     }
 
+    let retainedRoute = asRecord(approvedPayment.metadata).settlementRoute
+    if (method==="BANK_TRANSFER" && !retainedRoute) {
+      const approval=await readVerifiedPaymentApproval(tx,parsed.organizationId,approvedPayment.id)
+      retainedRoute=await approvedBankRouteInTx(tx,approval,releasedById)
+    }
+    const settlementRoute = await requireSupplierPaymentRouteInTx(tx,{ organizationId:parsed.organizationId,method,currency:approvedPayment.currency,paymentDate },{ retained:retainedRoute, lock:true })
     const countryPackStatus = await resolveAPCountryPackStatus(tx, {
       organizationId: parsed.organizationId,
       documentDate: paymentDate,
@@ -4005,6 +4111,9 @@ export async function releaseSupplierPayment(input: ReleaseSupplierPaymentInput,
     })
     const ledgerBatch = postingResult.ledgerBatch
 
+    if (settlementRoute && (!postingResult.journalEntryId || await tx.journalEntryLine.count({ where: { organizationId:parsed.organizationId, journalEntryId:postingResult.journalEntryId, accountId:settlementRoute.ledgerAccountId, currency:payment.currency, debit:0, credit:totalPayment } }) !== 1)) {
+      throw new ConflictError("The payment journal no longer credits the approved bank settlement account. Review the posting rule before recording payment.")
+    }
     const reconciliationResult = await queueOutboundSupplierPaymentReconciliation(tx, {
       organizationId: parsed.organizationId,
       supplierPaymentId: payment.id,

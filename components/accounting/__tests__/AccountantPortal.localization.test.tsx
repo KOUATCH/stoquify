@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
+import type { SVGProps } from "react"
 import type { AccountantPortalData } from "@/actions/accounting/data-trust.actions"
 import { AccountantPortal } from "../AccountantPortal"
 import { portalEvidenceText } from "../accountantPortalCopy"
@@ -9,6 +10,13 @@ const mockRefresh = jest.fn()
 jest.mock("@/hooks/useAccountantPortal", () => ({
   useAccountantPortal: (options: unknown) => mockQuery(options),
   useExportAccountantTrustPack: () => ({ mutateAsync: mockExport, isPending: false }),
+}))
+jest.mock("../ObligationRegister", () => ({ ObligationRegister: () => null }))
+jest.mock("../ReviewWorkpaperBinder", () => ({ ReviewWorkpaperBinder: () => null }))
+jest.mock("../AdvisoryOutcomesDesk", () => ({ AdvisoryOutcomesDesk: () => null }))
+jest.mock("../FirmPracticeDesk", () => ({ FirmPracticeDesk: () => null }))
+jest.mock("lucide-react", () => new Proxy({ __esModule: true }, {
+  get: (_target, key) => key === "__esModule" ? true : (props: SVGProps<SVGSVGElement>) => <svg {...props} />,
 }))
 
 function fixture(): AccountantPortalData {
@@ -31,8 +39,13 @@ beforeEach(() => {
   mockQuery.mockReturnValue({ data: fixture(), isError: false, isLoading: false, isFetching: false, refetch: mockRefresh })
 })
 
-it.each(["en", "fr"] as const)("keeps certification and financial withholding intact in %s", locale => {
-  render(<AccountantPortal locale={locale} />)
+it.each(["en", "fr"] as const)("keeps scoped period visible when certification and financial figures are withheld in %s", locale => {
+  render(<AccountantPortal locale={locale} periodId="period-test" />)
+  expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({ periodId: "period-test" }))
+  expect(screen.getByText(locale === "fr" ? /^Période: October/ : /^Period: October/)).toBeVisible()
+  expect(screen.getByText(locale === "fr"
+    ? /^L’export du dossier comptable certifié exige le niveau T4/
+    : /^Certified accountant trust-pack export requires T4/)).toBeVisible()
   const button = screen.getByRole("button", { name: locale === "fr" ? "Exporter le dossier certifié" : "Export trust pack" })
   expect(button).toBeDisabled()
   fireEvent.click(button)

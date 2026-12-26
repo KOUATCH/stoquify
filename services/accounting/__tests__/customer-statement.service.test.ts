@@ -104,7 +104,10 @@ function openItem(
 function arResult(items: AROpenItem[], asOf: Date) {
   return {
     items,
+    summariesByCurrency: [],
     summary: {
+      currency: items.length ? "XAF" : null,
+      mixedCurrency: false,
       itemCount: items.length,
       openItemCount: items.filter((item) => item.openAmount !== "0.00").length,
       settledItemCount: items.filter((item) => item.openAmount === "0.00").length,
@@ -121,6 +124,9 @@ function arResult(items: AROpenItem[], asOf: Date) {
 function buildTx(options: {
   existing?: Record<string, unknown> | null
   latest?: Record<string, unknown> | null
+  schemaInstalled?: boolean
+  openingCredit?: string
+  creditMovements?: unknown[]
 } = {}) {
   const findFirst = jest
     .fn()
@@ -135,6 +141,7 @@ function buildTx(options: {
   }))
   return {
     tx: {
+      $queryRaw: jest.fn().mockResolvedValueOnce([{ installed: options.schemaInstalled ?? true }]).mockResolvedValueOnce([{ balance: new Prisma.Decimal(options.openingCredit ?? 0) }]).mockResolvedValueOnce(options.creditMovements ?? []),
       customerStatementSnapshot: { findFirst, create },
       user: {
         findFirst: jest.fn().mockResolvedValue({ id: "user-1" }),
@@ -178,6 +185,24 @@ beforeEach(() => {
 })
 
 describe("customer statement snapshot service", () => {
+  it("preserves the historical statement format before the receipt-credit migration", async () => {
+    mockOpenItems.mockResolvedValueOnce(arResult([], PERIOD_START)).mockResolvedValueOnce(arResult([], PERIOD_END))
+    const { tx } = buildTx({ schemaInstalled: false })
+    const result = await createCustomerStatementSnapshotInTx(tx, input())
+    expect(result.payload).not.toHaveProperty("customerCredit")
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps available customer credit separate from the open invoice balance", async () => {
+    mockOpenItems.mockResolvedValueOnce(arResult([], PERIOD_START)).mockResolvedValueOnce(arResult([], PERIOD_END))
+    const { tx } = buildTx({ openingCredit: "2.00", creditMovements: [
+      { id: "fact", operation: "APPROVE", effectiveAt: PERIOD_END, amount: new Prisma.Decimal(10), documentId: null },
+    ] })
+    const result = await createCustomerStatementSnapshotInTx(tx, input())
+    expect(result).toMatchObject({ closingBalance: "0.00", customerCredit: { closing: "12.00", netCustomerBalance: "-12.00" },
+      payload: { customerCredit: { opening: "2.00", received: "10.00", closing: "12.00", movements: [expect.objectContaining({ eventId: "fact" })] } } })
+  })
+
   it("freezes a complete redacted statement with reconciled balances and source hashes", async () => {
     const opening = openItem({
       stateHash: "c".repeat(64),
@@ -264,12 +289,14 @@ describe("customer statement snapshot service", () => {
       closingBalance: "25.00",
       movementCount: 3,
     })
-    expect(create.mock.calls[0][0].data.statementPayload.lines[0]).toMatchObject({
-      debitAmount: "100.00",
-      initialCreditAmount: "70.00",
-      movementCreditAmount: "5.00",
-      periodCreditAmount: "75.00",
-      closingBalance: "25.00",
+    expect(create.mock.calls[0][0].data.statementPayload).toMatchObject({
+      lines: [{
+        debitAmount: "100.00",
+        initialCreditAmount: "70.00",
+        movementCreditAmount: "5.00",
+        periodCreditAmount: "75.00",
+        closingBalance: "25.00",
+      }],
     })
   })
 

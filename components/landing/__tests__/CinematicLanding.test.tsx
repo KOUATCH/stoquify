@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { forwardRef } from "react"
-import { LandingRouteShell } from "../cinematic-shell"
+import { LandingRouteShell, useCinematicMotionOff } from "../cinematic-shell"
 import { CinematicHero } from "../cinematic-hero"
 import { CinematicProduct, CinematicStory } from "../cinematic-product"
 import { CinematicPeoplePayroll } from "../cinematic-people-payroll"
@@ -52,6 +52,18 @@ const shell = (children: React.ReactNode, signedIn = false) => (
   </LandingRouteShell>
 )
 
+const intersectionObserver = Object.getOwnPropertyDescriptor(window, "IntersectionObserver")
+const animate = Object.getOwnPropertyDescriptor(Element.prototype, "animate")
+
+function mockWorkflowObserver() {
+  // Manual navigation tests do not need viewport-triggered autoplay.
+  window.IntersectionObserver = jest.fn().mockImplementation(() => ({
+    observe: jest.fn(),
+    unobserve: jest.fn(),
+    disconnect: jest.fn(),
+  }))
+}
+
 beforeEach(() => {
   mockLocale = "en"
   mockPathname = "/"
@@ -72,7 +84,13 @@ beforeEach(() => {
     dispatchEvent: jest.fn(),
   }))
 })
-afterEach(() => jest.restoreAllMocks())
+afterEach(() => {
+  jest.restoreAllMocks()
+  if (intersectionObserver) Object.defineProperty(window, "IntersectionObserver", intersectionObserver)
+  else Reflect.deleteProperty(window, "IntersectionObserver")
+  if (animate) Object.defineProperty(Element.prototype, "animate", animate)
+  else Reflect.deleteProperty(Element.prototype, "animate")
+})
 
 test("preview logos share current artwork within each page and work outside the shell", () => {
   const { container } = render(<>
@@ -105,6 +123,45 @@ test.each(["en", "fr"])("hero shows the real dashboard capture with sample-data 
   expect(container.querySelector(".hero-dashboard-disclosure")).toHaveTextContent(
     locale === "fr" ? "Tableau de bord réel · Données d’exemple" : "Actual dashboard · Sample data",
   )
+})
+
+test.each([
+  {
+    locale: "en",
+    heading: "From goods receipt to supplier payable",
+    sample: "Sample workflow · Fictional data",
+    steps: ["Receive the goods", "Match the invoice", "Review and approve"],
+    outcome: "Payable recorded",
+    link: "Explore supplier payables",
+  },
+  {
+    locale: "fr",
+    heading: "De la réception à la dette fournisseur",
+    sample: "Parcours de démonstration · Données fictives",
+    steps: ["Réceptionner les articles", "Rapprocher la facture", "Vérifier et valider"],
+    outcome: "Dette fournisseur enregistrée",
+    link: "Explorer les dettes fournisseurs",
+  },
+])("featured supplier walkthrough carries evidence through approval in $locale", ({ locale, heading, sample, steps, outcome, link }) => {
+  mockLocale = locale
+  render(<CinematicProduct />)
+  const walkthrough = within(screen.getByRole("region", { name: heading }))
+
+  expect(walkthrough.getByText(sample)).toBeVisible()
+  expect(walkthrough.getByRole("radio", { name: steps[0] })).toBeChecked()
+  expect(walkthrough.getByText("GR-014")).toBeVisible()
+  expect(walkthrough.queryByText(outcome)).not.toBeInTheDocument()
+
+  fireEvent.click(walkthrough.getByRole("radio", { name: steps[1] }))
+  expect(walkthrough.getByText("GR-014")).toBeVisible()
+  expect(walkthrough.getByText("INV-014")).toBeVisible()
+
+  const approve = walkthrough.getByRole("radio", { name: steps[2] })
+  fireEvent.click(approve)
+  expect(approve).toBeChecked()
+  expect(walkthrough.getByText(outcome)).toBeVisible()
+  expect(walkthrough.getByText("INV-014")).toBeVisible()
+  expect(walkthrough.getByRole("link", { name: link })).toHaveAttribute("href", `/${locale}/products/payables`)
 })
 
 test.each(["en", "fr"])(
@@ -270,7 +327,7 @@ test("preserves signed-in dashboard navigation and French routes", () => {
     screen.getByRole("link", { name: "Switch to English" }),
   ).toHaveAttribute("href", "/en")
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
-    "De la première vente à la clôture du mois.",
+    "Pilotez votre commerce. Suivez chaque opération.",
   )
   expect(screen.queryByRole("link", { name: "Créer votre compte" })).toBeNull()
 })
@@ -307,6 +364,74 @@ test("mobile menu controls global motion and returns focus without covering page
   expect(container.querySelector('.cinematic-home')).toHaveClass('motion-off')
   expect(menu).toHaveAttribute('aria-expanded', 'false')
   expect(menu).toHaveFocus()
+})
+
+test("header scroll updates its appearance without rerendering motion consumers", () => {
+  const scrollPosition = jest.replaceProperty(window, "scrollY", 0)
+  let nextFrame: FrameRequestCallback = () => {}
+  jest.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+    nextFrame = callback
+    return 1
+  })
+  jest.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {})
+  const renderMotion = jest.fn()
+  function MotionConsumer() {
+    const motionOff = useCinematicMotionOff()
+    renderMotion(motionOff)
+    return null
+  }
+  render(shell(<MotionConsumer />))
+  const header = screen.getByRole("banner")
+  act(() => nextFrame(0))
+  expect(renderMotion).toHaveBeenLastCalledWith(false)
+  renderMotion.mockClear()
+
+  const scrollTo = (position: number) => {
+    scrollPosition.replaceValue(position)
+    fireEvent.scroll(window)
+    act(() => nextFrame(0))
+  }
+  scrollTo(24)
+  expect(header).not.toHaveAttribute("data-scrolled")
+  scrollTo(25)
+  expect(header).toHaveAttribute("data-scrolled")
+  scrollTo(0)
+  expect(header).not.toHaveAttribute("data-scrolled")
+  expect(renderMotion).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole("button", { name: "Pause motion" }))
+  expect(renderMotion).toHaveBeenLastCalledWith(true)
+})
+
+test.each(["in flight", "settled"])("Back respects the origin when the hero CTA scroll is %s", (phase) => {
+  jest.replaceProperty(window, "scrollY", 120)
+  const scrollTo = jest.spyOn(window, "scrollTo").mockImplementation(() => {})
+  const frames = jest.spyOn(window, "requestAnimationFrame")
+  const { container } = render(shell(
+    <>
+      <CinematicHero />
+      <section tabIndex={-1}><span id="showcase" /></section>
+    </>,
+  ))
+  const target = container.querySelector("#showcase")!
+  const scrollIntoView = jest.fn()
+  Object.defineProperty(target, "scrollIntoView", { value: scrollIntoView })
+
+  fireEvent.click(screen.getByRole("link", { name: "Explore a sample workflow" }))
+  expect(window.location.hash).toBe("#showcase")
+  expect(scrollIntoView).toHaveBeenCalledWith({ block: "start", behavior: "smooth" })
+  expect(target.parentElement).toHaveFocus()
+  if (phase === "settled") fireEvent(document, new Event("scrollend"))
+
+  window.history.replaceState(null, "", "/")
+  fireEvent(window, new PopStateEvent("popstate"))
+  if (phase === "in flight") {
+    expect(scrollTo).toHaveBeenNthCalledWith(1, { top: 120, behavior: "instant" })
+    act(() => frames.mock.lastCall![0](0))
+    expect(scrollTo).toHaveBeenNthCalledWith(2, { top: 120, behavior: "instant" })
+  } else {
+    expect(scrollTo).not.toHaveBeenCalled()
+  }
 })
 
 function loadScrolledScene(container: HTMLElement) {
@@ -510,6 +635,7 @@ test.each(["en", "fr"])(
 test.each(["en", "fr"])(
   "original previews retain their indices in the expanded keyboard workflow library in %s",
   (locale) => {
+    mockWorkflowObserver()
     mockLocale = locale
     const { container } = render(<CinematicProduct />)
     const selectors = Array.from(
@@ -555,108 +681,114 @@ test.each(["en", "fr"])(
   },
 )
 
-test("mobile preview fades once on entry and skips motion when paused", () => {
+test("mobile scroll keeps the monitor static and reveals the workflow without a timer", () => {
   mockMobile = true
-  let now = 0
-  let nextFrame: FrameRequestCallback = () => {}
-  jest.spyOn(performance, "now").mockImplementation(() => now)
-  jest.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
-    nextFrame = callback
-    return 1
+  mockWorkflowObserver()
+  Element.prototype.animate = jest.fn().mockImplementation(() => ({ cancel: jest.fn(), pause: jest.fn(), play: jest.fn() }))
+  const frames: FrameRequestCallback[] = []
+  const requestFrame = jest.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+    frames.push(callback)
+    return frames.length
   })
   jest.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {})
-  const { container, unmount } = render(shell(<><CinematicHero /><section className="workflow-showcase"><div className="product-copy reveal"><h2>Connected workflows</h2></div><div className="demo-stage reveal" /></section></>))
+  const { container } = render(shell(<><CinematicHero /><CinematicProduct /></>))
+  const scene = container.querySelector(".cinema") as HTMLElement
+  const sticky = container.querySelector(".hero-sticky") as HTMLElement
   const showcase = container.querySelector(".workflow-showcase") as HTMLElement
-  const stage = container.querySelector(".demo-stage") as HTMLElement
   const image = container.querySelector(".hero-image") as HTMLImageElement
-  const bounds = jest.spyOn(stage, "getBoundingClientRect")
-  jest.spyOn(container.querySelector(".product-copy")!, "getBoundingClientRect").mockImplementation(() => stage.getBoundingClientRect())
-  bounds.mockReturnValue({ top: 1000, bottom: 2000 } as DOMRect)
+  const preview = container.querySelector(".zoom-preview") as HTMLElement
+  Object.defineProperty(image, "clientWidth", { value: 390 })
+  Object.defineProperty(image, "clientHeight", { value: 300 })
+  Object.defineProperty(sticky, "offsetHeight", { value: 700 })
+  Object.defineProperty(scene, "offsetHeight", { value: 700 })
+  const bounds = jest.spyOn(scene, "getBoundingClientRect")
+  bounds.mockReturnValue({ top: 0 } as DOMRect)
   fireEvent.load(image)
-  expect(showcase.style.getPropertyValue("--mobile-preview-opacity")).toBe("0")
-  bounds.mockReturnValue({ top: 200, bottom: 1200 } as DOMRect)
-  fireEvent.load(image)
-  now = 150
-  act(() => nextFrame(now))
-  expect(Number(showcase.style.getPropertyValue("--mobile-heading-opacity"))).toBeGreaterThan(0)
-  expect(showcase.style.getPropertyValue("--mobile-preview-opacity")).toBe("0")
-  now = 525
-  act(() => nextFrame(now))
-  expect(Number(showcase.style.getPropertyValue("--mobile-heading-opacity"))).toBeGreaterThan(0.5)
-  expect(Number(showcase.style.getPropertyValue("--mobile-heading-opacity"))).toBeLessThan(1)
-  expect(Number(showcase.style.getPropertyValue("--mobile-preview-opacity"))).toBeCloseTo(0.5)
-  now = 600
-  act(() => nextFrame(now))
-  expect(showcase.style.getPropertyValue("--mobile-heading-opacity")).toBe("1")
-  now = 899
-  act(() => nextFrame(now))
-  expect(Number(showcase.style.getPropertyValue("--mobile-preview-opacity"))).toBeLessThan(1)
-  now = 900
-  act(() => nextFrame(now))
-  expect(showcase.style.getPropertyValue("--mobile-preview-opacity")).toBe("1")
-  bounds.mockReturnValue({ top: 1000, bottom: 2000 } as DOMRect)
-  fireEvent.load(image)
-  expect(showcase.style.getPropertyValue("--mobile-preview-opacity")).toBe("1")
+  const restingTransform = preview.style.transform
+  expect(preview).toHaveAttribute("data-positioned")
+  expect(restingTransform).toContain("scale(")
+  expect(screen.getByRole("heading", { name: "Operations, people and accounts. Connected." }).closest(".showcase-heading")).not.toHaveClass("reveal")
+  expect(showcase.querySelector(".showcase-inner")).not.toHaveClass("reveal")
+
+  act(() => frames.splice(0).forEach(callback => callback(0)))
+  requestFrame.mockClear()
+  bounds.mockReturnValue({ top: -650 } as DOMRect)
+  fireEvent.scroll(window)
+  act(() => frames.splice(0).forEach(callback => callback(16)))
+  expect(requestFrame).toHaveBeenCalledTimes(1)
+  expect(preview.style.transform).toBe(restingTransform)
+  expect(preview.style.opacity).toBe("1")
+  expect(showcase.style.opacity).toBe("")
+  expect(showcase.style.getPropertyValue("--mobile-preview-opacity")).toBe("")
+  expect(showcase).not.toHaveAttribute("data-mobile-preview")
+
   fireEvent.click(screen.getByRole("button", { name: "Pause motion" }))
-  expect(showcase).not.toHaveAttribute("data-mobile-preview")
+  expect(preview.style.transform).toBe(restingTransform)
   fireEvent.click(screen.getByRole("button", { name: "Enable motion" }))
-  expect(showcase.style.getPropertyValue("--mobile-preview-opacity")).toBe("1")
-  unmount()
-  expect(showcase).not.toHaveAttribute("data-mobile-preview")
+  expect(preview.style.transform).toBe(restingTransform)
 })
 
-test("bakery all-in-one screen expands on scroll and returns to its original screen bounds", () => {
-  const { container, unmount } = render(shell(<><CinematicHero /><section className="workflow-showcase" /></>))
+test("desktop monitor exits with scroll while the workflow stays visible", () => {
+  const frames: FrameRequestCallback[] = []
+  jest.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+    frames.push(callback)
+    return frames.length
+  })
+  jest.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {})
+  const { container } = render(shell(<><CinematicHero /><section className="workflow-showcase" /></>))
   const scene = container.querySelector(".cinema") as HTMLElement
+  const sticky = container.querySelector(".hero-sticky") as HTMLElement
   const image = container.querySelector(".hero-image") as HTMLImageElement
   const preview = container.querySelector(".zoom-preview") as HTMLElement
   const showcase = container.querySelector(".workflow-showcase") as HTMLElement
+  const copy = container.querySelector(".hero-copy") as HTMLElement
   expect(preview).not.toHaveAttribute("data-positioned")
   expect(preview.style.visibility).toBe("")
   Object.defineProperty(image, "clientWidth", { value: 1672 })
   Object.defineProperty(image, "clientHeight", { value: 941 })
+  Object.defineProperty(sticky, "offsetHeight", { value: 941 })
   Object.defineProperty(scene, "offsetHeight", { value: 2000 })
   const bounds = jest.spyOn(scene, "getBoundingClientRect")
+  const scrollTo = (position: number) => {
+    bounds.mockReturnValue({ top: -position } as DOMRect)
+    fireEvent.scroll(window)
+    act(() => frames.splice(0).forEach(callback => callback(0)))
+  }
+
   bounds.mockReturnValue({ top: 0 } as DOMRect)
   fireEvent.load(image)
-  expect(preview.style.left).toBe("928px")
   expect(preview.style.visibility).toBe("visible")
   expect(preview).toHaveAttribute("data-positioned")
-  expect(preview.style.top).toBe("594px")
-  expect(preview.style.transform).toContain("scale(0.426)")
+  expect(preview.style.transform).toBe("translate(928px, 594px) translate(-50%, -50%) scale(0.426)")
   expect(preview.style.opacity).toBe("1")
   const restingTransform = preview.style.transform
-  bounds.mockReturnValue({ top: -1000 } as DOMRect)
-  fireEvent.load(image)
+
+  scrollTo(scene.offsetHeight - sticky.offsetHeight)
   expect(preview.style.opacity).toBe("1")
   expect(preview.style.transform).not.toBe(restingTransform)
-  expect((container.querySelector(".hero-copy") as HTMLElement).inert).toBe(
-    true,
-  )
-  const exitStart = scene.offsetHeight - window.innerHeight
-  bounds.mockReturnValue({ top: -exitStart } as DOMRect)
-  fireEvent.load(image)
+  expect(preview.style.transform).toContain("translate(836px, ")
+  expect(copy.inert).toBe(true)
+
+  const exitStart = scene.offsetHeight - window.innerHeight + 20
+  const exitTravel = window.innerHeight * 0.52
+  scrollTo(exitStart)
   expect(preview.style.opacity).toBe("1")
-  expect(showcase.style.getPropertyValue("--hero-entry-opacity")).toBe("0")
-  bounds.mockReturnValue({ top: -(exitStart + window.innerHeight * 0.275) } as DOMRect)
-  fireEvent.load(image)
+  scrollTo(exitStart + exitTravel / 2)
   expect(Number(preview.style.opacity)).toBeCloseTo(0.5)
-  expect(Number(showcase.style.getPropertyValue("--hero-entry-opacity"))).toBeCloseTo(0.5)
-  bounds.mockReturnValue({ top: -(exitStart + window.innerHeight * 0.55) } as DOMRect)
-  fireEvent.load(image)
-  expect(Number(preview.style.opacity)).toBeCloseTo(0)
-  expect(Number(showcase.style.getPropertyValue("--hero-entry-opacity"))).toBeCloseTo(1)
-  bounds.mockReturnValue({ top: 0 } as DOMRect)
-  fireEvent.load(image)
+  expect(showcase.style.opacity).toBe("")
+  expect(showcase.style.getPropertyValue("--hero-entry-opacity")).toBe("")
+  expect(showcase).not.toHaveAttribute("data-hero-handoff")
+  const halfwayTransform = preview.style.transform
+  scrollTo(exitStart + exitTravel)
+  expect(preview.style.opacity).toBe("0")
+
+  scrollTo(exitStart + exitTravel / 2)
+  expect(Number(preview.style.opacity)).toBeCloseTo(0.5)
+  expect(preview.style.transform).toBe(halfwayTransform)
+  scrollTo(0)
   expect(preview.style.opacity).toBe("1")
   expect(preview.style.transform).toBe(restingTransform)
-  expect((container.querySelector(".hero-copy") as HTMLElement).inert).toBe(
-    false,
-  )
-  expect(showcase.style.getPropertyValue("--hero-entry-opacity")).toBe("0")
-  unmount()
-  expect(showcase).not.toHaveAttribute("data-hero-handoff")
-  expect(showcase.style.getPropertyValue("--hero-entry-opacity")).toBe("")
+  expect(copy.inert).toBe(false)
 })
 
 test.each(["en", "fr"])(
@@ -701,7 +833,7 @@ test.each(["en", "fr"])(
   (locale) => {
     mockLocale = locale
     const { container } = render(<CinematicBusinessStory />)
-    const photos = screen.getAllByRole("img").filter(element => element.tagName === "IMG")
+    const photos = container.querySelectorAll(".sme-photo img")
     expect(photos).toHaveLength(3)
     const computerScreens = container.querySelectorAll(".sme-computer-screen")
     expect(computerScreens).toHaveLength(3)
@@ -715,6 +847,20 @@ test.each(["en", "fr"])(
       expect(photo).toHaveAttribute("width", "1536")
       expect(photo).toHaveAttribute("height", "1024")
     }
+    const bakery = screen.getByRole("region", {
+      name: locale === "fr" ? "Au comptoir de la boulangerie" : "At the bakery counter",
+    })
+    const bakeryPhotos = within(bakery).getAllByRole("img")
+    expect(bakeryPhotos.map(photo => photo.getAttribute("src"))).toEqual([
+      "/landing/cinematic/delicious-bakes-masterplan/shawarma-kitchen-1440.webp",
+      "/landing/cinematic/delicious-bakes-editorial/02-pastries-and-doughnuts.webp",
+      "/landing/cinematic/delicious-bakes-editorial/05-bread.webp",
+    ])
+    for (const photo of bakeryPhotos) {
+      expect(photo).toHaveAttribute("loading", "lazy")
+      expect(photo.getAttribute("alt")).toContain("Delicious Bakes")
+    }
+    expect(within(bakery).getByRole("link")).toHaveAttribute("href", `/${locale}/workflows?example=bakery`)
     expect(container.querySelector("#accounting-firm")).toHaveTextContent(
       locale === "fr" ? /cabinet comptable/i : /accounting firm/i,
     )
@@ -788,6 +934,7 @@ test("workflows shares landing theme controls and preserves its locale destinati
 
 
 test.each(["en", "fr"])("expanded workflows include the firm and every existing atlas family in %s", locale => {
+  mockWorkflowObserver()
   mockLocale = locale
   const { container } = render(<CinematicProduct />)
   const select = screen.getByRole("combobox")

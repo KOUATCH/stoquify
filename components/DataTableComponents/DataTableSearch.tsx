@@ -6,6 +6,8 @@ import { cn } from "@/lib/utils"
 export function DataTableSearch({
   value,
   onChange,
+  name,
+  maxLength,
   placeholder = "Search table data...",
   ariaLabel = placeholder,
   clearButtonLabel = "Clear table search",
@@ -14,6 +16,8 @@ export function DataTableSearch({
 }: {
   value: string
   onChange: (value: string) => void
+  name?: string
+  maxLength?: number
   placeholder?: string
   ariaLabel?: string
   clearButtonLabel?: string
@@ -28,6 +32,8 @@ export function DataTableSearch({
       </div>
       <input
         type={type}
+        name={name}
+        maxLength={maxLength}
         autoComplete="off"
         aria-label={ariaLabel}
         placeholder={placeholder}

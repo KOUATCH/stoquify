@@ -4,19 +4,18 @@ jest.mock("@/services/purchasing/payment-release.service", () => ({ confirmPayme
 jest.mock("@/services/purchasing/payment-request.service", () => ({ confirmPaymentRequestApproval: jest.fn() }))
 import { revalidatePath } from "next/cache"
 
-import { requireFreshAuth, FreshAuthRequiredError } from "@/lib/security/auth-session"
+import { requireSession, requireFreshAuth, FreshAuthRequiredError } from "@/lib/security/auth-session"
 import { requirePermission, RbacError } from "@/lib/security/rbac"
 import {
-  approveSupplierBankChangeWithControls,
   approveSupplierInvoice,
   approveSupplierPaymentWithControls,
   getAPWorkbenchData,
   prepareSupplierInvoice,
   releaseSupplierPaymentWithControls,
   requestSupplierInvoiceMatchException,
-  requestSupplierBankChange,
   reviewSupplierInvoiceMatchException,
 } from "@/services/purchasing/ap-control.service"
+import { decideSupplierBankChange, submitSupplierBankChange } from "@/services/purchasing/supplier-bank-workbench.service"
 
 import {
   approveSupplierBankChangeAction,
@@ -24,6 +23,7 @@ import {
   getAPWorkbenchAction,
   postSupplierInvoiceAction,
   prepareSupplierInvoiceAction,
+  rejectSupplierBankChangeAction,
   releaseSupplierPaymentAction,
   requestSupplierInvoiceMatchExceptionAction,
   requestSupplierBankChangeAction,
@@ -64,6 +64,7 @@ jest.mock("@/lib/security/auth-session", () => {
   return {
     FreshAuthRequiredError: MockFreshAuthRequiredError,
     requireFreshAuth: jest.fn(),
+    requireSession: jest.fn(),
   }
 })
 
@@ -75,15 +76,17 @@ jest.mock("@/lib/logger", () => ({
 }))
 
 jest.mock("@/services/purchasing/ap-control.service", () => ({
-  approveSupplierBankChangeWithControls: jest.fn(),
   approveSupplierInvoice: jest.fn(),
   approveSupplierPaymentWithControls: jest.fn(),
   getAPWorkbenchData: jest.fn(),
   prepareSupplierInvoice: jest.fn(),
   releaseSupplierPaymentWithControls: jest.fn(),
   requestSupplierInvoiceMatchException: jest.fn(),
-  requestSupplierBankChange: jest.fn(),
   reviewSupplierInvoiceMatchException: jest.fn(),
+}))
+jest.mock("@/services/purchasing/supplier-bank-workbench.service", () => ({
+  decideSupplierBankChange: jest.fn(),
+  submitSupplierBankChange: jest.fn(),
 }))
 
 const mockRequirePermission = requirePermission as jest.Mock
@@ -92,8 +95,8 @@ const mockPrepareSupplierInvoice = prepareSupplierInvoice as jest.Mock
 const mockApproveSupplierInvoice = approveSupplierInvoice as jest.Mock
 const mockRequestSupplierInvoiceMatchException = requestSupplierInvoiceMatchException as jest.Mock
 const mockReviewSupplierInvoiceMatchException = reviewSupplierInvoiceMatchException as jest.Mock
-const mockRequestSupplierBankChange = requestSupplierBankChange as jest.Mock
-const mockApproveSupplierBankChangeWithControls = approveSupplierBankChangeWithControls as jest.Mock
+const mockRequestSupplierBankChange = jest.mocked(submitSupplierBankChange)
+const mockDecideSupplierBankChange = jest.mocked(decideSupplierBankChange)
 const mockApproveSupplierPaymentWithControls = approveSupplierPaymentWithControls as jest.Mock
 const mockReleaseSupplierPaymentWithControls = releaseSupplierPaymentWithControls as jest.Mock
 const mockGetAPWorkbenchData = getAPWorkbenchData as jest.Mock
@@ -145,9 +148,11 @@ function invoiceInput() {
 describe("AP control actions", () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    mockRequireFreshAuth.mockImplementation(async () => ({
-      claims: { userId: currentActor, tenantId: "org-1", lastAuthAt: "2026-07-02T12:00:00.000Z" },
-    }))
+    const verified = async () => ({
+      claims: { userId: currentActor, tenantId: "org-1", sessionId: "session-1", sessionToken: "session-token", lastAuthAt: "2026-07-02T12:00:00.000Z" },
+    })
+    mockRequireFreshAuth.mockImplementation(verified)
+    jest.mocked(requireSession).mockImplementation(verified as never)
   })
 
   it("requires reviewed preparation and never forwards a legacy client command to the writer", async () => {
@@ -283,10 +288,10 @@ describe("AP control actions", () => {
     expect(mockGetAPWorkbenchData).not.toHaveBeenCalled()
   })
 
-  it("requires fresh auth before approving supplier bank changes", async () => {
+  it.each([approveSupplierBankChangeAction, rejectSupplierBankChangeAction])("requires fresh auth before deciding supplier bank changes", async decide => {
     mockRequireFreshAuth.mockRejectedValue(new FreshAuthRequiredError())
 
-    const result = await approveSupplierBankChangeAction({
+    const result = await decide({
       changeRequestId: "change-1",
     })
 
@@ -302,42 +307,27 @@ describe("AP control actions", () => {
     )
     expect(result).toHaveProperty("correlationId")
     expect(mockRequirePermission).not.toHaveBeenCalled()
-    expect(mockApproveSupplierBankChangeWithControls).not.toHaveBeenCalled()
+    expect(mockDecideSupplierBankChange).not.toHaveBeenCalled()
   })
 
   it("delegates supplier bank approval to the AP service with trusted actor controls", async () => {
     mockRequirePermission.mockResolvedValue(rbacContext("approver-1", ["purchasing.supplier.bank.approve"]))
-    mockApproveSupplierBankChangeWithControls.mockResolvedValue({
-      bankChangeRequest: { id: "change-1" },
-    })
+    mockDecideSupplierBankChange.mockResolvedValue({ id: "change-1", status: "APPROVED" } as never)
 
     const result = await approveSupplierBankChangeAction({
       organizationId: "client-org",
       changeRequestId: "change-1",
       approvedById: "client-approver",
-      documentHash: "bank-change-proof-hash",
+      documentHash: "a".repeat(64),
     })
 
     expect(result.success).toBe(true)
     expect(mockRequireFreshAuth).toHaveBeenCalledTimes(1)
-    expect(mockApproveSupplierBankChangeWithControls).toHaveBeenCalledWith(
-      expect.objectContaining({
-        organizationId: "org-1",
-        changeRequestId: "change-1",
-        approvedById: "approver-1",
-        documentHash: "bank-change-proof-hash",
-      }),
-      expect.objectContaining({
-        organizationId: "org-1",
-        actorId: "approver-1",
-        actorPermissions: ["purchasing.supplier.bank.approve"],
-        lastAuthAt: expect.any(Number),
-      }),
+    expect(mockDecideSupplierBankChange).toHaveBeenCalledWith(
+      "change-1", "approve",
+      { organizationId: "org-1", actorId: "approver-1", sessionId: "session-1", sessionToken: "session-token" },
+      `sha256:${"a".repeat(64)}`,
     )
-    expect(mockApproveSupplierBankChangeWithControls.mock.calls[0][0]).not.toMatchObject({
-      organizationId: "client-org",
-      approvedById: "client-approver",
-    })
   })
 
   it("rejects the former approval payload that supplied a requester", async () => {
@@ -403,14 +393,13 @@ describe("AP control actions", () => {
   })
   it("injects the requester ID for supplier bank change requests", async () => {
     mockRequirePermission.mockResolvedValue(rbacContext("requester-1", ["purchasing.supplier.bank.request"]))
-    mockRequestSupplierBankChange.mockResolvedValue({
-      bankChangeRequest: { id: "change-1" },
-    })
+    mockRequestSupplierBankChange.mockResolvedValue({ id: "change-1", status: "PENDING" } as never)
 
     const result = await requestSupplierBankChangeAction({
       organizationId: "client-org",
       supplierId: "supplier-1",
       requestedById: "client-user",
+      metadata: { privateValue: "should not pass the action boundary" },
       mobileMoneyProvider: "MTN",
       mobileMoneyPhone: "+237699000000",
     })
@@ -421,7 +410,9 @@ describe("AP control actions", () => {
         organizationId: "org-1",
         requestedById: "requester-1",
         supplierId: "supplier-1",
+        metadata: undefined,
       }),
+      { organizationId: "org-1", actorId: "requester-1", sessionId: "session-1", sessionToken: "session-token" },
     )
   })
 })

@@ -28,3 +28,14 @@ it("requires a new preview after configuration changes",async()=>{jest.mocked(ac
 it("does not submit after a failed password check",async()=>{jest.mocked(stepUpWithPasswordAction).mockResolvedValue({success:false} as never);mount();const dialog=await review();await submit(dialog);await waitFor(()=>expect(within(dialog).getByRole("alert")).toHaveTextContent(en.passwordFailed));expect(actions.confirmSupplierPaymentPostingRecovery).not.toHaveBeenCalled();expect(JSON.parse(sessionStorage.getItem(key)!)).toEqual(command)})
 it("does not turn a failed queue into an empty result",async()=>{jest.mocked(actions.loadSupplierPaymentPostingRecoverySources).mockRejectedValue(new Error("database failed"));mount();expect(await screen.findByRole("alert")).toHaveTextContent(en.loadFailed);expect(screen.queryByText(en.empty)).not.toBeInTheDocument()})
 it("clears private state on mismatched review identity",async()=>{jest.mocked(actions.reviewSupplierPaymentPostingRecovery).mockResolvedValue({success:true,data:{...preview,organizationId:"other"}} as never);mount();fireEvent.click(await screen.findByRole("button",{name:en.review}));expect(await screen.findByRole("alert")).toHaveTextContent(en.denied);expect(screen.queryByText("PAY-1")).not.toBeInTheDocument();expect(sessionStorage.getItem(key)).toBeNull()})
+
+it.each(["en", "fr"])("directs a recovered cash payment to independent voucher review in %s", async locale => {
+  const copy = locale === "fr" ? fr : en
+  sessionStorage.setItem(key, JSON.stringify(command))
+  jest.mocked(actions.confirmSupplierPaymentPostingRecovery).mockResolvedValue({ success: true, data: { ...outcome, reconciliationStatus: "AWAITING_CASH_VOUCHER" } } as never)
+  mount(locale)
+  const dialog = await screen.findByRole("dialog")
+  fireEvent.change(within(dialog).getByLabelText(copy.password), { target: { value: "password" } })
+  fireEvent.click(within(dialog).getByRole("button", { name: copy.retry }))
+  await waitFor(() => expect(within(dialog).getByRole("status")).toHaveTextContent(copy.cashVoucher))
+})

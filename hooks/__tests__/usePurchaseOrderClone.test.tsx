@@ -13,6 +13,7 @@ jest.mock("@/actions/purchaseOrderWorkflow/purchaseOrderSystemAction", () => ({ 
 jest.mock("@/lib/notifications/notify", () => ({ notify: { success: jest.fn() } }))
 const action = clonePurchaseOrder as jest.Mock
 const input = { id: "source-1", organizationId: "org-1", actorId: "actor-1", locale: "fr" as const, allowed: true }
+const draft = { id: "new-draft", orderNumber: "PO-NEW", status: "DRAFT" }
 function show(overrides = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   const invalidation = jest.spyOn(client, "invalidateQueries")
@@ -28,7 +29,7 @@ describe("real purchase order clone controller", () => {
     expect(result.current.failure).toBe("denied")
   })
   it.each([true, false])("opens the actual returned draft with edit authority %s", async (canEdit) => {
-    action.mockResolvedValue({ success: true, data: { id: "new-draft", status: "DRAFT" }, canEdit })
+    action.mockResolvedValue({ success: true, data: draft, canEdit })
     const { result, invalidation } = show()
     await act(async () => { await result.current.clone() })
     expect(action).toHaveBeenCalledWith({ id: "source-1", organizationId: "org-1", requestId: expect.any(String) })
@@ -45,7 +46,7 @@ describe("real purchase order clone controller", () => {
     await act(async () => { first = result.current.clone(); await result.current.clone() })
     expect(action).toHaveBeenCalledTimes(1)
     expect(result.current.pending).toBe(true)
-    await act(async () => { resolve({ success: true, data: { id: "new-draft", status: "DRAFT" }, canEdit: true }); await first })
+    await act(async () => { resolve({ success: true, data: draft, canEdit: true }); await first })
   })
   it.each(["denied", "unavailable"] as const)("keeps the source and cache on %s without false success", async failure => {
     action.mockResolvedValue({ success: false, failure })
@@ -64,38 +65,48 @@ describe("real purchase order clone controller", () => {
     expect(result.current.failure).toBe("stopped")
     expect(mockPush).not.toHaveBeenCalled()
   })
-  it.each(["structured", "transport", "malformed"])("never resends an uncertain %s outcome", async type => {
+  it.each(["structured", "transport", "malformed"])("reuses the request identity after an uncertain %s outcome", async type => {
     if (type === "transport") action.mockRejectedValue(new Error("transport"))
     else action.mockResolvedValue(type === "structured" ? { success: false, failure: "unknown" } : { success: true, data: { status: "DRAFT" } })
     const { result, invalidation } = show()
     await act(async () => { await result.current.clone() })
     await act(async () => { await result.current.clone() })
     expect(action).toHaveBeenCalledTimes(2)
-    expect(action.mock.calls[1][0]).toMatchObject({ requestId: action.mock.calls[0][0].requestId, recoverOnly: true })
+    expect(action.mock.calls[1][0]).toEqual(action.mock.calls[0][0])
     expect(result.current.failure).toBe("unknown")
     expect(result.current.retryBlocked).toBe(false)
     expect(result.current.pending).toBe(false)
     expect(invalidation).not.toHaveBeenCalled()
     expect(mockPush).not.toHaveBeenCalled()
   })
-  it("recovers the retained receipt after remount without resending a clone", async () => {
+  it("recovers the retained receipt after remount with the original request", async () => {
     action.mockRejectedValue(new Error("lost reply"))
     const first = show()
     await act(async () => { await first.result.current.clone() })
     first.unmount()
-    action.mockResolvedValue({ success: true, data: { id: "retained-order", status: "APPROVED" }, canEdit: true })
+    action.mockResolvedValue({ success: true, data: { id: "retained-order", orderNumber: "PO-RECOVERED", status: "APPROVED" }, canEdit: true })
     const second = show()
+    expect(second.result.current.failure).toBe("unknown")
     await act(async () => { await second.result.current.clone() })
     expect(action).toHaveBeenCalledTimes(2)
-    expect(action.mock.calls[1][0]).toMatchObject({ requestId: action.mock.calls[0][0].requestId, recoverOnly: true })
+    expect(action.mock.calls[1][0]).toEqual(action.mock.calls[0][0])
     expect(mockPush).toHaveBeenCalledWith("/fr/dashboard/purchase-orders/retained-order")
   })
   it("does not reuse another signed-in actor's retained identity", async () => {
     sessionStorage.setItem("purchase-clone:org-1:previous-actor:source-1", "previous-request")
-    action.mockResolvedValue({ success: true, data: { id: "new-draft", status: "DRAFT" }, canEdit: true })
+    action.mockResolvedValue({ success: true, data: draft, canEdit: true })
     const { result } = show()
     await act(async () => { await result.current.clone() })
     expect(action.mock.calls[0][0].requestId).not.toBe("previous-request")
     expect(action.mock.calls[0][0].recoverOnly).toBeUndefined()
+  })
+  it("looks up an unversioned browser key without admitting new work", async () => {
+    const requestId = "b9c051cb-d0b2-4eff-b0e8-ced5caa3aaa4"
+    sessionStorage.setItem("purchase-clone:org-1:actor-1:source-1", requestId)
+    action.mockResolvedValue({ success: false, failure: "unknown" })
+    const { result } = show()
+    await act(async () => { await result.current.clone() })
+    expect(action).toHaveBeenCalledWith({ id: "source-1", organizationId: "org-1", requestId, recoverOnly: true })
+    expect(sessionStorage.getItem("purchase-clone:org-1:actor-1:source-1")).toBe(requestId)
   })
 })

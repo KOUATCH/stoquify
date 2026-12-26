@@ -5,15 +5,16 @@ const path = require("path")
 const { createHash } = require("node:crypto")
 const ts = require("typescript")
 
+const STOCK_WRITES = ["create", "createMany", "createManyAndReturn", "update", "updateMany", "updateManyAndReturn", "upsert", "delete", "deleteMany"]
 const FORBIDDEN_MUTATIONS = [
   {
     delegate: "inventoryLevel",
-    operations: ["create", "createMany", "update", "updateMany", "upsert", "delete", "deleteMany"],
+    operations: STOCK_WRITES,
     risk: "Stock projection changed outside the inventory kernel",
   },
   {
     delegate: "inventoryTransaction",
-    operations: ["create", "createMany", "update", "updateMany", "upsert", "delete", "deleteMany"],
+    operations: STOCK_WRITES,
     risk: "Immutable stock movement history changed outside the inventory kernel",
   },
 ]
@@ -31,7 +32,7 @@ const IGNORE_DIRS = new Set([
   "transaction-history",
 ])
 
-const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"])
+const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"])
 
 // Exact reviewed executables only. A manifest cannot approve another path or
 // omit a transitive database guard. Changes require source review, never an
@@ -45,7 +46,34 @@ const WORKFLOW_GUARDS = [
   "scripts/modern-modules-local-verification.js",
   "scripts/prisma-local-fresh-bootstrap.js",
 ]
+// An archived before-image or generated bundle is evidence only at its reviewed
+// path and content. Modified copies and new files in these directories are scanned.
+const INVENTORY_SNAPSHOTS = new Map([
+  ["docs/stoquify-potential/development/close-production-prep-2026-11-09/rendered-ui/attempt-2014b19083/bundle.js",
+    "4eb819b600d277a93e9f7040fdc4b80bf1508a451a9e786642c7de8ea03b9cf9"],
+  ["what-next/pos-purchasing-inventory-audit-2026-10-26/phase2/baseline/services/inventory/inventory-stock-event.service.ts",
+    "658cea499a4d3b0324629551baf3536b98a6acf5ab37aca5607e799e4c78aaeb"],
+  ["what-next/workflow-modernization/2026-09-05-run-01/evidence/receipt-recognition-before-2026-09-30/services__inventory__inventory-stock-event.service.ts",
+    "408354d2a78cc8665c37e3ae4b46b54d610b4df55324cb1db265aa63a54476e7"],
+  ["what-next/workflow-modernization/2026-09-05-run-01/evidence/source-reversal-before-inventory-7626709c-c422-4302-a71c-5a2224db92d8/inventory-adjustment-reversal.service.ts",
+    "6b92de3b730354345ecb1b954b6910e11f787f81c19ef43a98f62afe6d113085"],
+  ["what-next/workflow-modernization/2026-09-05-run-01/evidence/source-reversal-before-purchase-39d08eb3-36be-4d4e-aca3-1c08191482b2/candidate/services__inventory__inventory-stock-event.service.ts",
+    "98b1acd43cd596edd4be633d1edff6847dc7a4337ddaf03e93409d8da4b1f668"],
+  ["what-next/workflow-modernization/2026-09-05-run-01/evidence/source-reversal-before-purchase-39d08eb3-36be-4d4e-aca3-1c08191482b2/services__inventory__inventory-stock-event.service.ts",
+    "5de9dc9a543352438f5402b153538411ef17c2f62b6d5363f8e4c97448359f17"],
+])
+const localFixtureGuards = ["scripts/reviewed-stock-fixture-guards.cjs", "scripts/disposable-fixture-guard.js"]
 const FIXTURE_GUARDS = new Map([
+  [".seed-artifacts/manual-uat-20261206/provision.ts", ["scripts/disposable-fixture-guard.js","prisma/db.ts"]],
+  ["docs/command-center/phase-10-combined-release-2026-10-25/seed-recurrence.cjs", [...localFixtureGuards, "docs/command-center/phase-10-combined-release-2026-10-25/environment.cjs","docs/command-center/phase-8-blocker-fixes-2026-10-25/environment.cjs"]],
+  ["docs/command-center/phase-10-combined-release-2026-10-25/seed.cjs", [...localFixtureGuards, "docs/command-center/phase-10-combined-release-2026-10-25/environment.cjs","docs/command-center/phase-8-blocker-fixes-2026-10-25/environment.cjs"]],
+  ["docs/command-center/phase-7-release-2026-10-24/seed.cjs", [...localFixtureGuards, "docs/command-center/phase-7-release-2026-10-24/environment.cjs"]],
+  ["docs/command-center/phase-9-parity-acceptance-2026-10-25/seed.cjs", [...localFixtureGuards, "docs/command-center/phase-9-parity-acceptance-2026-10-25/environment.cjs","docs/command-center/phase-8-blocker-fixes-2026-10-25/environment.cjs"]],
+  ["docs/retention/execution/P08/evidence/browser-manager.cjs", [...localFixtureGuards, "docs/retention/execution/P08/evidence/DATABASE_TARGET.json","docs/retention/execution/P08/evidence/APPLICATION_TARGET.json"]],
+  ["docs/retention/execution/P08/evidence/manager-fixture.cjs", [...localFixtureGuards, "docs/retention/execution/P08/evidence/DATABASE_TARGET.json"]],
+  ["docs/stoquify-potential/development/authenticated-sales-accounting-2026-11-08/fixture.cjs", [...localFixtureGuards, "docs/stoquify-potential/development/authenticated-sales-accounting-2026-11-08/runtime.cjs"]],
+  ["what-next/workflow-modernization/2026-09-05-run-01/lanes/environment/verify-inventory-close-freshness.cjs", WORKFLOW_GUARDS],
+  ["what-next/workflow-modernization/2026-09-05-run-01/lanes/environment/verify-inventory-direction.cjs", WORKFLOW_GUARDS],
   ...["boost-pos-demo-stock.ts", "supplier-po-ack-e2e-fixture.js", "modern-modules-lifecycle-fixture.ts"].map(file => [`scripts/${file}`, ["scripts/disposable-fixture-guard.js"]]),
   ...[
     "verify-cart-access-browser-v130.cjs", "verify-cart-access-v130.cjs", "verify-digest-inventory.cjs",
@@ -275,6 +303,8 @@ function scanFile(root, filePath, reviewedFixtures) {
   const findings = []
 
   if (!/inventoryLevel|inventoryTransaction/.test(text)) return findings
+  const snapshotDigest = INVENTORY_SNAPSHOTS.get(relativePath)
+  const archived = snapshotDigest && createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex") === snapshotDigest
   const source = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true)
   function visit(node) {
     if (ts.isCallExpression(node)) {
@@ -283,7 +313,10 @@ function scanFile(root, filePath, reviewedFixtures) {
       const rule = FORBIDDEN_MUTATIONS.find(rule => rule.delegate === delegate && rule.operations.includes(operation))
       if (rule) {
         const index = source.getLineAndCharacterOfPosition(node.getStart(source)).line
-        const classification = classifyFinding(relativePath, rule.delegate, operation, reviewedFixtures)
+        const classification = archived
+          ? { allowed: true, classification: "RETAINED_STOCK_SNAPSHOT", migrationOrder: 0,
+              reason: "Historical evidence with a reviewed path and SHA-256. No runtime or fixture authorization." }
+          : classifyFinding(relativePath, rule.delegate, operation, reviewedFixtures)
         findings.push({
           file: relativePath,
           line: index + 1,
@@ -341,7 +374,10 @@ function renderMarkdown(root, mode, findings, includeAllowed) {
   lines.push("## Summary")
   lines.push("")
   lines.push(`- Active violations: ${summary.activeViolationCount}`)
-  lines.push(`- Allowed kernel/test findings: ${summary.allowedFindingCount}`)
+  lines.push(`- Classified findings: ${summary.allowedFindingCount}`)
+  for (const category of [...new Set(allowed.map(row => row.classification))].sort()) {
+    lines.push(`  - ${category}: ${allowed.filter(row => row.classification === category).length}`)
+  }
   lines.push(`- Total stock mutation callsites scanned: ${summary.totalFindings}`)
   lines.push("")
 

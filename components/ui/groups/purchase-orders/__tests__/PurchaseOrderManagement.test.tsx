@@ -95,11 +95,11 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 
-function purchaseOrder(orderNumber: string, orderDate: string) {
+function purchaseOrder(orderNumber: string, orderDate: string, canReceive = false) {
   return {
     id: orderNumber,
     orderNumber,
-    status: "DRAFT",
+    status: canReceive ? "APPROVED" : "DRAFT",
     orderDate,
     expectedDeliveryDate: orderDate,
     createdAt: orderDate,
@@ -110,7 +110,7 @@ function purchaseOrder(orderNumber: string, orderDate: string) {
     capabilities: {
       edit: { allowed: false },
       approve: { allowed: false },
-      receive: { allowed: false },
+      receive: { allowed: canReceive },
       cancel: { allowed: false },
       archive: { allowed: false },
     },
@@ -189,6 +189,23 @@ describe("PurchaseOrderManagement table controls", () => {
     jest.useRealTimers()
   })
 
+  it("links straight to receiving only for rows the server marked eligible", () => {
+    mockUsePurchaseOrders.mockReturnValue({ data: undefined, error: null, isLoading: false, refetch: jest.fn() })
+    const day = "2026-08-31T12:00:00.000Z"
+    const props = {
+      title: "Purchase orders", organizationId: "org-1",
+      initialPurchaseOrderData: [purchaseOrder("PO-READY", day, true), purchaseOrder("PO-DRAFT", day)],
+      initialSupplierData: [], initialLocationData: [], currency: "XAF", canCreate: false,
+    }
+    const { rerender } = render(<PurchaseOrderManagement {...props} />)
+
+    expect(screen.getByRole("link", { name: "Receive goods" })).toHaveAttribute(
+      "href", "/en/dashboard/purchase-orders/PO-READY?tab=receive",
+    )
+    rerender(<PurchaseOrderManagement {...props} receivingEnabled={false} />)
+    expect(screen.queryByRole("link", { name: "Receive goods" })).not.toBeInTheDocument()
+  })
+
   it("does not navigate on initial display but still updates an edited search", () => {
     jest.useFakeTimers()
     mockUsePurchaseOrders.mockReturnValue({ data: undefined, error: null, isLoading: false, refetch: jest.fn() })
@@ -244,4 +261,7 @@ describe("PurchaseOrderManagement table controls", () => {
   })
 })
 
-jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
+jest.mock("next-intl", () => ({
+  useTranslations: (namespace: string) => (key: string) =>
+    namespace === "purchaseReceiving" && key === "open" ? "Receive goods" : key,
+}))

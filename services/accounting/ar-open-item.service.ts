@@ -10,11 +10,13 @@ import {
   ConflictError,
 } from "@/services/_shared/action-errors"
 
+import { receivableCreditedAmount } from "./customer-receivable-credit-balance"
+import { invoiceReceiptCreditHistory } from "./customer-receipt-credit-history"
 import { CUSTOMER_RECEIVABLE_REFERENCE_TYPE } from "./customer-receivable-document.service"
 
 type DbClient = Pick<
   Prisma.TransactionClient,
-  "customerReceivableDocument" | "customerLedgerEntry"
+  "customerReceivableDocument" | "customerLedgerEntry" | "$queryRaw"
 >
 
 const RECEIVABLE_CREDIT_TYPES = new Set<LedgerEntryType>([
@@ -48,6 +50,7 @@ export type AROpenItemInput = {
 }
 
 export type AROpenItemAllocation = {
+  receiptCreditOperation?: "APPLY" | "UNDO"
   ledgerEntryId: string
   type: LedgerEntryType
   amount: string
@@ -73,6 +76,8 @@ export type AROpenItem = {
   initialPaidAmount: string
   initialUnpaidAmount: string
   paidAmount: string
+  creditedAmount?: string
+  appliedCustomerCreditAmount?: string
   allocatedAmount: string
   openAmount: string
   status: AROpenItemStatus
@@ -164,11 +169,12 @@ function assertReceivableStateConservation(
   totalAmount: Prisma.Decimal,
   paidAmount: Prisma.Decimal,
   unpaidAmount: Prisma.Decimal,
+  creditedAmount: Prisma.Decimal,
 ) {
-  if (paidAmount.lt(0) || unpaidAmount.lt(0)) {
+  if (paidAmount.lt(0) || unpaidAmount.lt(0) || creditedAmount.lt(0)) {
     throw new ConflictError("Posted receivable state contains a negative balance")
   }
-  if (!paidAmount.plus(unpaidAmount).eq(totalAmount)) {
+  if (!paidAmount.plus(creditedAmount).plus(unpaidAmount).eq(totalAmount)) {
     throw new ConflictError("Posted receivable state does not conserve its document total")
   }
 }
@@ -209,6 +215,7 @@ export async function getCustomerAROpenItems(input: AROpenItemInput): Promise<AR
     throw new BusinessRuleError("Choose a narrower receivable scope before reporting.")
   }
   const documentIds = documents.map((document) => document.id)
+  const receiptCredits = await invoiceReceiptCreditHistory(client, input.organizationId, documentIds, asOf, recordedThrough)
   const entries = documentIds.length && input.includeAllocations !== false
     ? await client.customerLedgerEntry.findMany({
         where: {
@@ -241,11 +248,16 @@ export async function getCustomerAROpenItems(input: AROpenItemInput): Promise<AR
     const totalAmount = money(document.totalAmount)
     const paidAmount = money(state.paidAmount)
     const openAmount = money(state.unpaidAmount)
+    const creditedAmount = receivableCreditedAmount(state.metadata)
+    const appliedCustomerCredit = receiptCredits.byDocument.get(document.id) ?? money(0)
+    if (appliedCustomerCredit.lt(0) || appliedCustomerCredit.gt(paidAmount)) {
+      throw new ConflictError("The applied customer credit does not reconcile to this invoice.")
+    }
     const terminal =
       state.status === CustomerReceivableDocumentStatus.CANCELLED ||
       state.status === CustomerReceivableDocumentStatus.VOIDED
     if (!terminal) {
-      assertReceivableStateConservation(totalAmount, paidAmount, openAmount)
+      assertReceivableStateConservation(totalAmount, paidAmount, openAmount, creditedAmount)
     }
     const allocatedAmount = totalAmount.minus(openAmount).toDecimalPlaces(2)
     const daysPastDue = openAmount.gt(0)
@@ -271,10 +283,12 @@ export async function getCustomerAROpenItems(input: AROpenItemInput): Promise<AR
       openingAmount: moneyText(totalAmount),
       initialPaidAmount: moneyText(document.initialPaidAmount),
       initialUnpaidAmount: moneyText(document.initialUnpaidAmount),
-      paidAmount: moneyText(paidAmount),
+      paidAmount: moneyText(paidAmount.minus(appliedCustomerCredit)),
+      ...(appliedCustomerCredit.gt(0) ? { appliedCustomerCreditAmount: moneyText(appliedCustomerCredit) } : {}),
+      ...(creditedAmount.gt(0) ? { creditedAmount: moneyText(creditedAmount) } : {}),
       allocatedAmount: moneyText(allocatedAmount),
       openAmount: moneyText(openAmount),
-      status: itemStatus(state.status, paidAmount, openAmount),
+      status: itemStatus(state.status, paidAmount.plus(creditedAmount), openAmount),
       daysPastDue,
       agingBucket: agingBucket(daysPastDue),
       evidenceGrade: "posted",
@@ -287,6 +301,7 @@ export async function getCustomerAROpenItems(input: AROpenItemInput): Promise<AR
         .map((entry) => ({
           ledgerEntryId: entry.id,
           type: entry.type,
+          ...(receiptCredits.byLedgerEntry.has(entry.id) ? { receiptCreditOperation: receiptCredits.byLedgerEntry.get(entry.id) } : {}),
           amount: RECEIVABLE_ALLOCATION_REVERSAL_TYPES.has(entry.type)
             ? moneyText(money(entry.debit).negated())
             : moneyText(entry.credit),

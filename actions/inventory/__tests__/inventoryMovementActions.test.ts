@@ -6,12 +6,16 @@ import {
   getTransfers,
 } from "../inventoryMovementActions"
 import { requirePermission } from "@/lib/security/rbac"
+import { getStockTransfers } from "../inventoryActions"
 import {
   getStockMovementSummary as readStockMovementSummary,
   listInventoryTransactionMovements,
   listStockTransfers,
+  listStockTransferRecords,
 } from "@/services/inventory/inventory-read.service"
 import { createStockTransfer, postStockTransfer } from "@/services/inventory/inventory-transfer.service"
+import { loadTransferDetail } from "@/services/inventory/inventory-transfer-lifecycle.service"
+import { executeTransferCommand } from "../transferLifecycleActions"
 import { observeModuleAccess } from "@/services/modules/module-entitlement.service"
 
 jest.mock("@/lib/error-handling", () => ({
@@ -20,19 +24,25 @@ jest.mock("@/lib/error-handling", () => ({
 
 jest.mock("@/lib/security/rbac", () => ({
   requirePermission: jest.fn(),
+  hasRbacPermission: jest.requireActual("@/lib/security/rbac-permissions").hasRbacPermission,
 }))
 
 jest.mock("@/services/inventory/inventory-transfer.service", () => ({
   createStockTransfer: jest.fn(),
   postStockTransfer: jest.fn(),
 }))
+jest.mock("@/services/inventory/inventory-transfer-lifecycle.service", () => ({ loadTransferDetail: jest.fn() }))
+jest.mock("../transferLifecycleActions", () => ({ executeTransferCommand: jest.fn() }))
 
 jest.mock("@/services/inventory/inventory-read.service", () => ({
   getStockMovementSummary: jest.fn(),
   listInventoryTransactionMovements: jest.fn(),
   listStockTransfers: jest.fn(),
+  listStockTransferRecords: jest.fn(),
   toLocationTransferDTO: jest.fn((value: unknown) => value),
 }))
+jest.mock("@/services/inventory/inventory-adjustment.service", () => ({}))
+jest.mock("@/services/item/item.service", () => ({}))
 
 jest.mock("@/services/modules/module-entitlement.service", () => ({
   observeModuleAccess: jest.fn(),
@@ -119,17 +129,11 @@ beforeEach(() => {
   mockRequirePermission.mockResolvedValue({
     orgId: "org-session",
     userId: "user-session",
+    roles: [],
+    isSuperUser: false,
     permissions: ["inventory.stock.transfer"],
   })
   mockCreateStockTransfer.mockResolvedValue({ transfer })
-  mockPostStockTransfer.mockResolvedValue({
-    transfer: {
-      ...transfer,
-      status: "COMPLETED",
-      approvedById: "user-session",
-    },
-    replayed: false,
-  })
   mockObserveModuleAccess.mockResolvedValue({ allowed: true })
   mockListStockTransfers.mockResolvedValue([])
   mockListInventoryTransactionMovements.mockResolvedValue([])
@@ -166,10 +170,16 @@ describe("inventory movement transfer actions", () => {
     expect(result.data.transfer.organizationId).toBe("org-session")
   })
 
-  it("approves transfers through the posting service using the RBAC tenant and approver", async () => {
+  it("routes compatibility approval through the lifecycle without posting stock", async () => {
+    mockRequirePermission.mockResolvedValue({
+      orgId: "org-session", userId: "user-session", permissions: ["inventory.stock.transfer", "inventory.transfer.approve"],
+    })
+    const revision = new Date("2026-06-16T11:00:00Z")
+    ;(loadTransferDetail as jest.Mock).mockResolvedValue({ ...transfer, updatedAt: revision })
+    ;(executeTransferCommand as jest.Mock).mockResolvedValue({ success: true, data: { transfer: { ...transfer, status: "APPROVED" } } })
     const result = await approveTransfer({
       transferId: "transfer-1",
-      organizationId: "client-org",
+      organizationId: "org-session",
       approvedById: "client-user",
     })
 
@@ -178,17 +188,48 @@ describe("inventory movement transfer actions", () => {
       resourceId: "transfer-1",
       auditAllowed: true,
     })
-    expect(mockPostStockTransfer).toHaveBeenCalledWith({
+    expect(loadTransferDetail).toHaveBeenCalledWith("org-session", "transfer-1")
+    expect(executeTransferCommand).toHaveBeenCalledWith({
       transferId: "transfer-1",
       organizationId: "org-session",
-      approvedById: "user-session",
+      operation: "APPROVE",
+      requestId: "approve:transfer-1:user-session",
+      expectedUpdatedAt: revision.toISOString(),
     })
-    expect(result.success).toBe(true)
-    expect(result.data.message).toContain("approved and completed")
+    expect(mockPostStockTransfer).not.toHaveBeenCalled()
+    expect(result.data.transfer.status).toBe("APPROVED")
+  })
+  it("rejects compatibility approval across tenants before looking up the transfer", async () => {
+    await expect(approveTransfer({ transferId: "transfer-1", organizationId: "client-org", approvedById: "client-user" }))
+      .rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(loadTransferDetail).not.toHaveBeenCalled()
+    expect(executeTransferCommand).not.toHaveBeenCalled()
+    expect(mockPostStockTransfer).not.toHaveBeenCalled()
+  })
+  it("requires the approval grant before the compatibility action reads a transfer", async () => {
+    await expect(approveTransfer({ transferId: "transfer-1", organizationId: "org-session", approvedById: "client-user" }))
+      .rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(loadTransferDetail).not.toHaveBeenCalled()
+    expect(executeTransferCommand).not.toHaveBeenCalled()
   })
 })
 
 describe("inventory history read authorization", () => {
+  it("derives the same managed location filter for the workbench and legacy list", async () => {
+    mockRequirePermission.mockResolvedValue({
+      orgId: "org-session", userId: "manager", roles: [{ code: "location_manager" }],
+      isSuperUser: false, permissions: ["TRANSFERS_READ", "inventory.levels.read"],
+    })
+    const managedSite = { managerId: "manager", isActive: true, deletedAt: null }
+    await getTransfers({ organizationId: "org-session" })
+    await getStockTransfers({ organizationId: "org-session" })
+    expect(mockListStockTransfers).toHaveBeenCalledWith(expect.objectContaining({ managedSite }))
+    expect(listStockTransferRecords).toHaveBeenCalledWith("org-session", managedSite)
+    mockObserveModuleAccess.mockResolvedValue({ allowed: false })
+    await expect(getStockTransfers({ organizationId: "org-session" })).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect(listStockTransferRecords).toHaveBeenCalledTimes(1)
+  })
+
   it("uses RBAC tenant scope and enforced inventory entitlement for every history read", async () => {
     await getTransfers({ organizationId: "org-session" })
     await getInventoryTransactionsMovement({ organizationId: "org-session" })
@@ -262,5 +303,14 @@ describe("inventory history read authorization", () => {
     )
 
     expect(mockListInventoryTransactionMovements).not.toHaveBeenCalled()
+  })
+})
+
+it("scopes the transfer history query to both endpoints of the branch manager's site responsibility", async () => {
+  mockRequirePermission.mockResolvedValue({ userId: "manager", orgId: "org-session", roles: [{ code: "branch_manager" }], permissions: ["inventory.levels.read"], isSuperUser: false })
+  await getTransfers({ organizationId: "org-session", filters: { page: 2 } })
+  expect(mockListStockTransfers).toHaveBeenCalledWith({
+    organizationId: "org-session", filters: { page: 2 },
+    managedSite: { managerId: "manager", isActive: true, deletedAt: null },
   })
 })

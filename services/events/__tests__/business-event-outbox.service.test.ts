@@ -367,7 +367,7 @@ describe("business event outbox gateway", () => {
       await expect(terminal(input(), client)).resolves.toEqual({ messageId: "outbox-1", status: "LEASE_LOST" })
       const expectedIdentity = {
         id: "outbox-1", organizationId: "org-1", status: "LOCKED", lockedBy: "worker-1", attempts: 1, lockedAt: now,
-        eventName: { not: "pos.receipt.whatsapp.requested" },
+        eventName: { not: "pos.receipt.whatsapp.requested", notIn: ["payment.provider_event.scoped_receipt"] },
       }
       expect(client.businessEventOutbox.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expectedIdentity }))
       expect(client.businessEventOutbox.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expectedIdentity }))
@@ -410,7 +410,7 @@ describe("business event outbox gateway", () => {
     expect(handler.mock.calls.map(([claimed]) => claimed.id)).toEqual(["outbox-1", "outbox-2"])
     expect(client.businessEventOutbox.findFirst).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: {
       id: "outbox-1", organizationId: "org-1", status: "LOCKED", lockedBy: "worker-1", attempts: 1, lockedAt: now,
-      eventName: { not: "pos.receipt.whatsapp.requested" },
+      eventName: { not: "pos.receipt.whatsapp.requested", notIn: ["payment.provider_event.scoped_receipt"] },
     } }))
     expect(client.businessEventOutbox.updateMany).toHaveBeenCalledTimes(3) // Two claims; only the second terminal write.
     expect(client.businessEventAudit.create).toHaveBeenCalledTimes(1)

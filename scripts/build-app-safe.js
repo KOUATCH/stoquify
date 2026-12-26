@@ -353,6 +353,40 @@ function cleanNextOutput(root, inspection) {
   return true
 }
 
+// Next copies environment files independently of tracing. On Windows it can
+// also trace the development-only public upload fallback despite exclusions.
+function excludeStandalonePrivateFiles(root, nextDir) {
+  const standalone = path.join(nextDir, "standalone")
+  if (!pathExists(standalone)) return
+  const relative = path.relative(root, nextDir)
+  if (!/^\.next(?:-[\w.-]+)?$/.test(relative) ||
+      path.relative(path.join(fs.realpathSync(root), relative, "standalone"), fs.realpathSync(standalone)) ||
+      fs.lstatSync(nextDir).isSymbolicLink() || fs.lstatSync(standalone).isSymbolicLink()) {
+    throw new Error("Unsafe standalone build directory")
+  }
+  const copies = []
+  function checkCopy(name, kind) {
+    const copy = path.join(standalone, name)
+    const stat = fs.lstatSync(copy, { throwIfNoEntry: false })
+    if (!stat) return
+    const source = path.join(root, name)
+    if (!stat.isFile() || stat.nlink !== 1 || !fs.lstatSync(source, { throwIfNoEntry: false })?.isFile() ||
+        !fs.readFileSync(copy).equals(fs.readFileSync(source))) {
+      throw new Error(`Unexpected ${kind} file in standalone output`)
+    }
+    copies.push(copy)
+  }
+  for (const name of [".env", ".env.production"]) checkCopy(name, "environment")
+  const { tracedUploadCopies } = require("./release-artifact.cjs")
+  const uploads = tracedUploadCopies(root, standalone)
+  for (const name of uploads) checkCopy(name, "upload")
+  for (const copy of copies) fs.unlinkSync(copy)
+  // Only remove empty generated tenant folders. Never descend for deletion.
+  for (const dir of new Set(uploads.map(name => path.dirname(path.join(standalone, name))))) fs.rmdirSync(dir)
+  if (uploads.length) fs.rmdirSync(path.join(standalone, "public/uploads"))
+  return copies.length
+}
+
 function resolveNextBuildCommand(root) {
   const nextEntry = path.join(root, "node_modules", "next", "dist", "bin", "next")
   if (!pathExists(nextEntry)) {
@@ -522,6 +556,7 @@ async function runSafeBuild(options = {}) {
     childPid: build.childPid || null,
   }
 
+  if (build.exitCode === 0 && !build.timedOut) excludeStandalonePrivateFiles(root, nextOutput.nextDir)
   const postBuildNextOutput = inspectNextOutput(root, options)
   summary.postBuildNextOutput = {
     nextDir: postBuildNextOutput.nextDir,
@@ -636,6 +671,7 @@ if (require.main === module) {
 module.exports = {
   DEFAULT_BUILD_TIMEOUT_MS,
   cleanNextOutput,
+  excludeStandalonePrivateFiles,
   expectsStandaloneOutput,
   findOrphanedBuildProcesses,
   devProcessUsesBuildOutput,

@@ -3,6 +3,7 @@ import { db } from "@/prisma/db"
 import { closeAccountingPeriod } from "@/services/accounting/periods.service"
 import { reopenAccountingPeriod } from "@/services/accounting/period-control.service"
 import { lockCloseSourceRevisionInTx } from "@/services/accounting/close-source-revision.service"
+import { reconcileLedger } from "@/services/accounting/reconciliations.service"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 jest.mock("@/prisma/db", () => {
@@ -20,6 +21,8 @@ const deferred = () => { let resolve!: () => void; const promise = new Promise<v
 beforeAll(async () => {
   const [migration] = await client.$queryRaw<Array<{ checksum: string }>>`SELECT checksum FROM _prisma_migrations WHERE migration_name = '20261017090000_period_close_control' AND finished_at IS NOT NULL AND rolled_back_at IS NULL`
   expect(migration?.checksum).toBe(createHash("sha256").update(readFileSync("prisma/migrations/20261017090000_period_close_control/migration.sql")).digest("hex"))
+  const [guard] = await client.$queryRaw<Array<{ checksum: string }>>`SELECT checksum FROM _prisma_migrations WHERE migration_name = '20261226150000_journal_posted_construction_guard' AND finished_at IS NOT NULL AND rolled_back_at IS NULL`
+  expect(guard?.checksum).toBe(createHash("sha256").update(readFileSync("prisma/migrations/20261226150000_journal_posted_construction_guard/migration.sql")).digest("hex"))
 })
 // Keep cold connection acquisition out of the row-lock observation window.
 // Writer, closer and observer each need a ready, independent connection.
@@ -130,6 +133,81 @@ it("rejects period-state bypass and closed-period header/line writes", async () 
   await expect(client.accountingPeriod.update({ where: { id: periodId }, data: { status: "OPEN" } })).rejects.toThrow("receipt")
   await expect(client.accountingPeriod.update({ where: { id: periodId }, data: { endDate: new Date("2026-10-31") } })).rejects.toThrow("scope")
   await expect(client.accountingPeriod.delete({ where: { id: periodId } })).rejects.toThrow("retained")
+})
+
+async function journalPair() {
+  const account = await client.chartOfAccount.create({ data: { organizationId: org, code: "411", nameEn: "Test", nameFr: "Test", type: "ASSET", normalBalance: "DEBIT" } })
+  return [1, 2].map(lineNumber => ({
+    organizationId: org, accountId: account.id, lineNumber, currency: "XAF",
+    debit: lineNumber === 1 ? 100 : 0, credit: lineNumber === 2 ? 100 : 0,
+    baseDebit: lineNumber === 1 ? 100 : 0, baseCredit: lineNumber === 2 ? 100 : 0,
+  }))
+}
+
+it("retains nested postings and reversals while rejecting late single and balanced inserts", async () => {
+  const pair = await journalPair()
+  const header = { organizationId: org, periodId, journalId: `${org}-journal`, entryDate: new Date("2026-09-15"), status: "POSTED" as const, postedAt: new Date() }
+  const entry = await client.journalEntry.create({ data: { ...header, entryNumber: "original", lines: { create: pair } } })
+  const late = pair.map(line => ({ ...line, journalEntryId: entry.id, lineNumber: line.lineNumber + 2 }))
+  const retained = () => client.journalEntryLine.findMany({ where: { journalEntryId: entry.id }, orderBy: { lineNumber: "asc" } })
+  const before = await retained()
+  expect(before.map(line => [line.debit.toString(), line.credit.toString()])).toEqual([["100", "0"], ["0", "100"]])
+  await expect(client.journalEntryLine.create({ data: late[0] })).rejects.toThrow("additional lines")
+  await expect(client.journalEntryLine.createMany({ data: late })).rejects.toThrow("additional lines")
+  await expect(client.$transaction(async tx => {
+    await tx.journalEntry.update({ where: { id: entry.id }, data: { updatedAt: new Date() } })
+    await tx.journalEntryLine.createMany({ data: late })
+  }, options)).rejects.toThrow("additional lines")
+  await expect(client.$executeRaw`UPDATE journal_entries SET "constructionTransaction" = stoquify_journal_construction_transaction() WHERE id = ${entry.id}`).rejects.toThrow("cannot be changed")
+  await expect(client.journalEntry.update({ where: { id: entry.id }, data: { currency: "EUR" } })).rejects.toThrow("compensating correction")
+  await expect(client.journalEntry.delete({ where: { id: entry.id } })).rejects.toThrow("compensating correction")
+  await client.$transaction(async tx => {
+    await tx.journalEntry.create({ data: { ...header, entryNumber: "reversal", reversalOfEntryId: entry.id, lines: {
+      create: pair.map(line => ({ ...line, debit: line.credit, credit: line.debit, baseDebit: line.baseCredit, baseCredit: line.baseDebit })),
+    } } })
+    await tx.journalEntry.update({ where: { id: entry.id }, data: { status: "REVERSED", reversedAt: new Date(), reversedById: actor } })
+  }, options)
+  await expect(client.journalEntryLine.createMany({ data: late })).rejects.toThrow("additional lines")
+  expect(await retained()).toEqual(before)
+})
+
+it("rechecks a waiting append against the committed draft-to-posted transition", async () => {
+  const entry = await draft(), pair = await journalPair()
+  await client.journalEntryLine.createMany({ data: pair.map(line => ({ ...line, journalEntryId: entry.id })) })
+  const ready = deferred(), release = deferred()
+  let posterPid = 0
+  const posting = client.$transaction(async tx => {
+    posterPid = (await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0].pid
+    await tx.journalEntry.update({ where: { id: entry.id }, data: { status: "POSTED", postedAt: new Date() } })
+    ready.resolve()
+    await release.promise
+  }, options)
+  await Promise.race([ready.promise, posting])
+  const append = client.journalEntryLine.createMany({ data: pair.map(line => ({
+    ...line, journalEntryId: entry.id, lineNumber: line.lineNumber + 2,
+  })) }).then(() => null, error => String(error))
+  try { await waitForBlockedWriter(posterPid) } finally { release.resolve() }
+  await posting
+  expect(await append).toContain("additional lines")
+  const after = await client.journalEntryLine.aggregate({ where: { journalEntryId: entry.id }, _sum: { debit: true, credit: true } })
+  expect([after._sum.debit?.toString(), after._sum.credit?.toString()]).toEqual(["100", "100"])
+})
+
+it("excludes a later source link from the cutoff and invalidates the prior signed assessment", async () => {
+  const pair = await journalPair()
+  const source = { organizationId: org, sourceType: "POS_SALE" as const, sourceId: `${org}-source` }
+  const posting = { ...source, periodId, postingPurpose: "SALE_COMPLETION" as const, status: "POSTED" as const, postedAt: new Date() }
+  const batch = await client.ledgerPostingBatch.create({ data: { ...posting, sourceVersion: 1, metadata: { sourceVersion: 1 }, idempotencyKey: org } })
+  const entry = await client.journalEntry.create({ data: { ...posting, postingBatchId: batch.id, journalId: `${org}-journal`, entryNumber: "sale", entryDate: new Date("2026-09-15"), lines: { create: pair } } })
+  const cutoff = new Date(Math.max(entry.createdAt.getTime(), posting.postedAt.getTime()))
+  const pack = await approved()
+  await client.accountingSourceLink.create({ data: {
+    ...source, journalEntryId: entry.id, postingBatchId: batch.id, metadata: { sourceVersion: 1 }, createdAt: new Date(cutoff.getTime() + 1),
+  } })
+  expect((await reconcileLedger(org, { periodId, recordedThrough: cutoff })).isClean).toBe(false)
+  expect((await reconcileLedger(org, { periodId, recordedThrough: new Date(cutoff.getTime() + 1) })).isClean).toBe(true)
+  expect((await client.closePackExport.findUniqueOrThrow({ where: { id: pack.id } })).metadata).toMatchObject({ staleState: { status: "EVIDENCE_STALE" } })
+  await expect(close()).rejects.toThrow("independent certified approval")
 })
 
 it("keeps draft header and line deletion available in an open period", async () => {

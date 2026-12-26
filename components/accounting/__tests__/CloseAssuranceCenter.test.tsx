@@ -20,6 +20,7 @@ import {
 } from "@/hooks/accounting/useCloseAssurance"
 
 jest.mock("@/hooks/usePermissions", () => ({ usePermissions: jest.fn() }))
+jest.mock("next-intl/routing", () => ({ defineRouting: (configuration: unknown) => configuration }))
 jest.mock("@/components/accounting/CloseEvidenceWorkflowPanel", () => ({ CloseEvidenceWorkflowPanel: () => <section aria-label="Evidence recovery" /> }))
 jest.mock("@/actions/security/step-up-auth.actions", () => ({ stepUpWithPasswordAction: jest.fn() }))
 jest.mock("@/actions/accounting/close-assurance.actions", () => ({ exportCertifiedClosePackAction: jest.fn() }))
@@ -193,9 +194,27 @@ describe("CloseAssuranceCenter", () => {
       render(<CloseAssuranceCenter initialData={dashboardData()} locale={locale} />)
       expect(screen.getByText(instant)).toBeInTheDocument()
       expect(screen.getByText(period)).toBeInTheDocument()
+      expect(screen.getByRole("link", {
+        name: locale === "fr" ? "Justificatifs de cette période" : "Evidence for this period",
+      })).toHaveAttribute("href", `/${locale}/dashboard/accounting/accountant-portal?periodId=period-2026-06`)
     } finally {
       formatter.mockRestore()
     }
+  })
+
+  it("does not offer the period evidence link when only Close read is available", () => {
+    ;(usePermissions as jest.Mock).mockReturnValue({
+      user: { id: "actor-1" },
+      organizationId: "org-1",
+      permissionState: "ready",
+      hasPermission: (permission: string) => permission === "accounting.close.read",
+      refreshPermissions: jest.fn(),
+    })
+
+    render(<CloseAssuranceCenter locale="en" />)
+
+    expect(screen.getByRole("combobox", { name: "Period" })).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Evidence for this period" })).not.toBeInTheDocument()
   })
 
   it("keeps the checklist full width and groups certification, review, and export on wide screens", () => {
@@ -263,16 +282,16 @@ describe("CloseAssuranceCenter", () => {
   })
 
   it.each([
-    ["blocked", "Review required", "danger"],
-    ["raw", "Current certification is unverified", "warning"],
-    ["operational", "Operational evidence", "warning"],
-    ["certified", "Current certification evidence", "success"],
-  ] as const)("presents current %s proof separately from the saved run status", (grade, label, tone) => {
+    ["blocked", "Review required", "text-[var(--dash-danger)]"],
+    ["raw", "Current certification is unverified", "text-[var(--dash-warning)]"],
+    ["operational", "Operational evidence", "text-[var(--dash-warning)]"],
+    ["certified", "Current certification evidence", "text-[var(--dash-success)]"],
+  ] as const)("presents current %s proof separately from the saved run status", (grade, label, expectedClass) => {
     const data = dashboardData()
     data.run.status = "CERTIFIED"
     data.currentProof = { checkedAt: data.source.asOf, grade, blockers: [] }
     render(<CloseReadinessJourneyPanel data={data} locale="en" />)
-    expect(screen.getByText(label, { exact: true })).toHaveClass(`text-[var(--dash-${tone})]`)
+    expect(screen.getByText(label, { exact: true })).toHaveClass(expectedClass)
     expect(screen.getByText("Recorded status: CERTIFIED")).toBeInTheDocument()
   })
 
@@ -362,6 +381,30 @@ describe("CloseAssuranceCenter", () => {
     expect(screen.getByRole("button", { name: "Export certified JSON" })).toBeDisabled()
     fireEvent.click(within(region).getByRole("button", { name: "Refresh" }))
     expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it("replaces the initial unavailable message with the latest close read error after retry", () => {
+    const initialError = "Close evidence is temporarily unavailable."
+    const retryError = new Error("The close evidence refresh timed out. Try again.")
+    const terminalError = new Error("The close evidence service is unavailable. Try again shortly.")
+    const retry = jest.fn()
+    const query = { data: null, error: null, failureReason: null, isLoading: false, isFetching: false, refetch: retry }
+    mockUseCloseAssurance.mockReturnValue(query)
+
+    const view = render(<CloseAssuranceCenter initialError={initialError} locale="en" />)
+    expect(screen.getAllByText(initialError)).toHaveLength(2)
+    fireEvent.click(screen.getByRole("button"))
+    expect(retry).toHaveBeenCalledTimes(1)
+
+    mockUseCloseAssurance.mockReturnValue({ ...query, failureReason: retryError, isFetching: true })
+    view.rerender(<CloseAssuranceCenter initialError={initialError} locale="en" />)
+    expect(screen.getAllByText(retryError.message)).toHaveLength(2)
+    expect(screen.queryByText(initialError)).not.toBeInTheDocument()
+
+    mockUseCloseAssurance.mockReturnValue({ ...query, error: terminalError, failureReason: terminalError })
+    view.rerender(<CloseAssuranceCenter initialError={initialError} locale="en" />)
+    expect(screen.getAllByText(terminalError.message)).toHaveLength(2)
+    expect(screen.queryByText(retryError.message)).not.toBeInTheDocument()
   })
 
   it.each([
@@ -766,6 +809,9 @@ describe("CloseAssuranceCenter", () => {
     try {
       const view = render(<CloseAssuranceCenter locale="en" />)
       fireEvent.change(screen.getByRole("textbox", { name: "Decision notes" }), { target: { value: "Private June draft" } })
+      expect(screen.getByRole("link", { name: "Evidence for this period" })).toHaveAttribute(
+        "href", "/en/dashboard/accounting/accountant-portal?periodId=period-2026-06",
+      )
       fireEvent.click(screen.getByRole("button", { name: "Export draft JSON" }))
       await waitFor(() => expect(draft).toHaveBeenCalledTimes(1))
       const next = dashboardData()
@@ -776,6 +822,9 @@ describe("CloseAssuranceCenter", () => {
       setDashboardData(next, 2)
       view.rerender(<CloseAssuranceCenter locale="en" />)
       expect(screen.getByRole("textbox", { name: "Decision notes" })).toHaveValue("")
+      expect(screen.getByRole("link", { name: "Evidence for this period" })).toHaveAttribute(
+        "href", "/en/dashboard/accounting/accountant-portal?periodId=period-2026-07",
+      )
       expect(mockUseCloseAssurance.mock.calls.at(-1)?.[0].periodId).toBeUndefined()
       expect(mockUseExportClosePack.mock.calls.at(-1)?.[1]).toMatchObject({ periodId: "period-2026-07" })
       await act(async () => { release({ exportId: "june-export", content: "June bytes", contentHash: "june-hash", documentDigest: "june-digest", fileName: "june.json", mimeType: "application/json", mode: "DRAFT_NOT_CERTIFIED", isCertified: false }); await Promise.resolve() })

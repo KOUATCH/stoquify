@@ -1,7 +1,7 @@
 import { AccountingPostingPurpose, AccountingSourceType, Prisma } from "@prisma/client"
 
 import { db } from "@/prisma/db"
-import { BusinessRuleError } from "@/services/_shared/action-errors"
+import { BusinessRuleError, ConflictError } from "@/services/_shared/action-errors"
 import {
   DEFAULT_AP_POSTING_RULES,
   DEFAULT_DELIVERY_ORDER_POSTING_RULES,
@@ -79,6 +79,7 @@ async function createDefaultPostingRule(
   template: DefaultPostingRuleTemplate,
   actorId: string | null | undefined,
   tx: Prisma.TransactionClient | typeof db,
+  effectiveFrom?: Date,
 ) {
   const lines = await validatePostingRuleLines(organizationId, template.lines, tx)
   const created = await tx.postingRule.create({
@@ -93,6 +94,7 @@ async function createDefaultPostingRule(
       postingPurpose: template.postingPurpose,
       priority: template.priority,
       isActive: true,
+      ...(effectiveFrom ? { effectiveFrom } : {}),
       lines: {
         create: lines.map((line) => ({
           organizationId,
@@ -116,6 +118,60 @@ async function createDefaultPostingRule(
   })
 
   return created
+}
+
+async function findAccountingSetupPostingRuleDefaults(
+  organizationId: string,
+  tx: Prisma.TransactionClient | typeof db,
+  now: Date,
+) {
+  const templates = DEFAULT_POSTING_RULES.filter(({ sourceType, postingPurpose }) =>
+    (sourceType === AccountingSourceType.GOODS_RECEIPT && postingPurpose === AccountingPostingPurpose.GOODS_RECEIPT) ||
+    (sourceType === AccountingSourceType.STOCK_ADJUSTMENT && postingPurpose === AccountingPostingPurpose.INVENTORY_ADJUSTMENT),
+  )
+  const existing = await tx.postingRule.findMany({
+    where: {
+      organizationId,
+      OR: [
+        { code: { in: templates.map(({ code }) => code) } },
+        ...templates.map(({ sourceType, postingPurpose }) => ({ sourceType, postingPurpose })),
+      ],
+    },
+    select: { code: true, sourceType: true, postingPurpose: true, effectiveTo: true },
+  })
+
+  return templates.filter((template) => !existing.some((rule) =>
+    rule.code === template.code || (
+      rule.sourceType === template.sourceType && rule.postingPurpose === template.postingPurpose &&
+      (rule.effectiveTo === null || rule.effectiveTo >= now)
+    ),
+  ))
+}
+
+export async function listAccountingSetupPostingRuleDefaults(organizationId: string) {
+  const templates = await findAccountingSetupPostingRuleDefaults(organizationId, db, new Date())
+  return templates.map(({ code, nameEn, nameFr, descriptionEn, descriptionFr }) => ({ code, nameEn, nameFr, descriptionEn, descriptionFr }))
+}
+
+export async function installAccountingSetupPostingRuleDefaults(
+  organizationId: string,
+  actorId: string,
+  reviewedCodes: readonly string[],
+) {
+  return db.$transaction(async (tx) => {
+    const now = new Date()
+    const templates = await findAccountingSetupPostingRuleDefaults(organizationId, tx, now)
+    const codes = templates.map(({ code }) => code)
+    const reviewed = new Set(reviewedCodes)
+    if (codes.length === 0 || reviewed.size !== codes.length || codes.some((code) => !reviewed.has(code))) {
+      throw new ConflictError("Available posting rules changed. Refresh Accounting Setup and review the defaults again.")
+    }
+
+    for (const template of templates) {
+      await createDefaultPostingRule(organizationId, template, actorId, tx, now)
+    }
+    return codes
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
 }
 
 export async function ensureDefaultPOSPostingRules(

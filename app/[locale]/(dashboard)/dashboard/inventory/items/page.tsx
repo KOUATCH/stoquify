@@ -4,7 +4,10 @@ import { inventoryItemsText } from "@/components/inventory/inventory-items-copy"
 import { routeByKey, withInventorySurfaceAccess } from "../inventory-route-access"
 import getOrgBrands from "@/actions/brands/getOrgBrands"
 import getOrgCategories from "@/actions/categories/getOrgCategories"
-import { getOrgItemsWithInventoryLevels } from "@/actions/itemsShow/getOrgItemsWithInventoryLevels"
+import { siteShortagePolicyEnabled } from "@/services/inventory/site-shortage-feature"
+import { branchReplenishmentReviewEnabled } from "@/services/inventory/branch-replenishment-feature"
+import { branchReplenishmentCopy } from "@/components/inventory/replenishment/BranchReplenishmentCopy"
+import { getInventoryCataloguePage, getOrgItemsWithInventoryLevels } from "@/actions/itemsShow/getOrgItemsWithInventoryLevels"
 import getOrgTaxRates from "@/actions/taxRate/getOrgTaxRates"
 import getOrgUnits from "@/actions/units/getOrgUnits"
 import { Button } from "@/components/ui/button"
@@ -29,6 +32,9 @@ import {
 import { getLocale } from "next-intl/server"
 import { Link } from "@/i18n/navigation"
 import { createOrganizationMoneyFormatter } from "@/lib/i18n/organization-money"
+import { moduleVisibleInNavigation } from "@/lib/modules/navigation"
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
+import { getModuleNavigationSnapshot } from "@/services/modules/module-navigation.service"
 import { getOrganizationSettingsForOrg } from "@/services/organization/organization-settings.service"
 import { Suspense, type CSSProperties } from "react"
 
@@ -101,9 +107,42 @@ function matchesStockFilter(item: ItemWithInventoryLevelsPayload, filter: StockS
   return true
 }
 
+async function loadCatalogue(organizationId: string, q: string, stockFilter: StockStatusFilter, page: number, pageSize: number, sitePolicy: boolean, canReadStock: boolean) {
+  if (sitePolicy) {
+    const result = await getInventoryCataloguePage({ q, stock: stockFilter, page, pageSize })
+    if (!result.success || !result.data) throw new Error("Inventory items could not be loaded")
+    return result.data
+  }
+  const result = await getOrgItemsWithInventoryLevels(organizationId)
+  if (!result?.success || !Array.isArray(result.data)) {
+    throw new Error("Inventory items could not be loaded")
+  }
+  const allItemData: ItemWithInventoryLevelsPayload[] = result.data
+
+  const searchedItemData = q
+    ? allItemData.filter((item) => {
+        const searchValue = q.toLowerCase()
+        return [
+          item.name,
+          item.sku,
+          item.category?.title,
+          item.brand?.brandName,
+        ].some((value) => value?.toLowerCase().includes(searchValue))
+      })
+    : allItemData
+
+  const filteredItemData =
+    stockFilter === "all"
+      ? searchedItemData
+      : searchedItemData.filter((item) => matchesStockFilter(item, stockFilter))
+
+  const totalItems = filteredItemData.length
+  return { items: filteredItemData.slice((page - 1) * pageSize, page * pageSize), totalItems, ...summarizeInventoryItems(filteredItemData), stockVisible: canReadStock }
+}
+
 async function ItemsPageImpl(props: {
   searchParams?: Promise<SearchParams>
-}) {
+}, canCreate: boolean, canReadStock: boolean, canPlanReplenishment: boolean) {
   await checkPermission("inventory.items.read")
 
   const resolvedSearchParams: SearchParams = props.searchParams ? await props.searchParams : {}
@@ -133,9 +172,10 @@ async function ItemsPageImpl(props: {
     )
   }
 
-  const [organizationSettings, itemsRes, brandsRes, unitsRes, taxRatesRes, catsRes] = await Promise.all([
+  const sitePolicy = siteShortagePolicyEnabled()
+  const [organizationSettings, catalogue, brandsRes, unitsRes, taxRatesRes, catsRes] = await Promise.all([
     getOrganizationSettingsForOrg(userOrg),
-    getOrgItemsWithInventoryLevels(userOrg),
+    loadCatalogue(userOrg, q, stockFilter, page, pageSize, sitePolicy, canReadStock),
     getOrgBrands(userOrg).catch(() => null),
     getOrgUnits(userOrg).catch(() => null),
     getOrgTaxRates(userOrg).catch(() => null),
@@ -147,30 +187,6 @@ async function ItemsPageImpl(props: {
     currency: organizationSettings?.currency,
   })
 
-  if (!itemsRes?.success || !Array.isArray(itemsRes.data)) {
-    throw new Error("Inventory items could not be loaded")
-  }
-  const allItemData: ItemWithInventoryLevelsPayload[] = itemsRes.data
-
-  const searchedItemData = q
-    ? allItemData.filter((item) => {
-        const searchValue = q.toLowerCase()
-        return [
-          item.name,
-          item.sku,
-          item.category?.title,
-          item.brand?.brandName,
-        ].some((value) => value?.toLowerCase().includes(searchValue))
-      })
-    : allItemData
-
-  const filteredItemData =
-    stockFilter === "all"
-      ? searchedItemData
-      : searchedItemData.filter((item) => matchesStockFilter(item, stockFilter))
-
-  const totalItems = filteredItemData.length
-  const initialItemData = filteredItemData.slice((page - 1) * pageSize, page * pageSize)
   const initialCategoryData = catsRes?.success && Array.isArray(catsRes.data) ? catsRes.data : []
   const initialBrandData = brandsRes?.success && Array.isArray(brandsRes.data) ? brandsRes.data : []
   const initialUnitData = unitsRes?.success ? unitsRes.data ?? [] : []
@@ -189,8 +205,9 @@ async function ItemsPageImpl(props: {
   ]
 
 
-  const { totalValue, totalProfit, lowStockCount, outOfStockCount } = summarizeInventoryItems(filteredItemData)
+  const { items: initialItemData, totalItems, totalValue, totalProfit, lowStockCount, outOfStockCount, stockVisible } = catalogue
 
+  const hiddenValue = inventoryItemsText("Unavailable", locale)
   const statsCards = [
     {
       label: inventoryItemsText("Total Items", locale),
@@ -202,27 +219,27 @@ async function ItemsPageImpl(props: {
     },
     {
       label: inventoryItemsText("Total Value", locale),
-      value: moneyFormatter.format(totalValue),
+      value: stockVisible ? moneyFormatter.format(totalValue) : hiddenValue,
       Icon: DollarSign,
       accent: "var(--dash-info)",
       soft: "var(--dash-info-soft)",
-      sub: inventoryItemsText("Cost across all locations", locale),
+      sub: inventoryItemsText("Cost across authorized sites", locale),
     },
     {
       label: inventoryItemsText("Low Stock", locale),
-      value: lowStockCount.toString(),
+      value: stockVisible ? lowStockCount.toString() : hiddenValue,
       Icon: AlertTriangle,
       accent: "var(--dash-warning)",
       soft: "var(--dash-warning-soft)",
-      sub: inventoryItemsText("Need attention", locale),
+      sub: inventoryItemsText(sitePolicy ? "Item-site pairs in this search" : "Need attention", locale),
     },
     {
       label: inventoryItemsText("Out of Stock", locale),
-      value: outOfStockCount.toString(),
+      value: stockVisible ? outOfStockCount.toString() : hiddenValue,
       Icon: ShoppingCart,
       accent: "var(--dash-danger)",
       soft: "var(--dash-danger-soft)",
-      sub: inventoryItemsText("Unavailable", locale),
+      sub: inventoryItemsText(sitePolicy ? "Item-site pairs in this search" : "Unavailable", locale),
     },
     {
       label: inventoryItemsText("Categories", locale),
@@ -234,7 +251,7 @@ async function ItemsPageImpl(props: {
     },
     {
       label: inventoryItemsText("Profit Potential", locale),
-      value: moneyFormatter.format(totalProfit),
+      value: stockVisible ? moneyFormatter.format(totalProfit) : hiddenValue,
       Icon: TrendingUp,
       accent: "var(--dash-success)",
       soft: "var(--dash-success-soft)",
@@ -264,15 +281,20 @@ async function ItemsPageImpl(props: {
             </div>
           </div>
           <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+            {canPlanReplenishment && <Button asChild variant="outline" size="sm" className="dashboard-button-secondary">
+              <Link href="/dashboard/inventory/replenishment">{branchReplenishmentCopy(locale).title}</Link>
+            </Button>}
             <Button variant="outline" size="sm" className="dashboard-button-secondary hidden h-10 rounded-lg sm:inline-flex">
               <FileText className="h-4 w-4" />
               {inventoryItemsText("Export", locale)}</Button>
-            <Button asChild size="sm" className="dashboard-button-create h-10 w-full rounded-lg px-4 sm:w-auto">
-              <Link href="/dashboard/inventory/items/create">
-                <Plus className="h-4 w-4" />
-                <span>{inventoryItemsText("Add Item", locale)}</span>
-              </Link>
-            </Button>
+            {canCreate && (
+              <Button asChild size="sm" className="dashboard-button-create h-10 w-full rounded-lg px-4 sm:w-auto">
+                <Link href="/dashboard/inventory/items/create">
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>{inventoryItemsText("Add Item", locale)}</span>
+                </Link>
+              </Button>
+            )}
           </div>
         </div>
 
@@ -314,6 +336,8 @@ async function ItemsPageImpl(props: {
                 initialSearch={q}
                 editingId=""
                 organizationId={userOrg}
+                serverPage={sitePolicy ? { page, pageSize, totalItems } : undefined}
+                stockVisible={stockVisible}
                 initialItemData={initialItemData as never}
                 initialCategoryData={initialCategoryData as never}
                 initialBrandData={initialBrandData as never}
@@ -342,6 +366,15 @@ export default async function InventoryRoutePage(props: any = {}) {
   return withInventorySurfaceAccess({
     params: (props as { params?: Promise<{ locale: string }> }).params ?? Promise.resolve({ locale: "en" }),
     surface,
-    onAllowed: async () => ItemsPageImpl(props),
+    onAllowed: async (context) => {
+      const canCreate = hasRbacPermission(context.permissions, "inventory.items.create") &&
+        moduleVisibleInNavigation(await getModuleNavigationSnapshot(context.orgId), {
+          href: "/dashboard/inventory/items/create", accessIntent: "write",
+        })
+      const canReadStock = hasRbacPermission(context.permissions, "inventory.levels.read")
+      const canPlanReplenishment = canReadStock && branchReplenishmentReviewEnabled() &&
+        hasRbacPermission(context.permissions, "inventory.replenishment.manage")
+      return ItemsPageImpl(props, canCreate, canReadStock, canPlanReplenishment)
+    },
   })
 }

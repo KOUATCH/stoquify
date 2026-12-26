@@ -6,6 +6,11 @@ import {
 import { z } from "zod"
 
 import { db } from "@/prisma/db"
+import { classifySiteShortage } from "./site-shortage"
+import { siteShortagePolicyEnabled } from "./site-shortage-feature"
+import { readableStockLocation, type StockSiteAccess } from "./site-shortage-scope"
+import { shortageRowsSql } from "./site-shortage-query"
+import { siteCarryingValue } from "./site-carrying-value"
 import {
   configuredHistoryCursorCodec,
   hashNormalizedHistoryFilters,
@@ -340,18 +345,26 @@ export function toStockAdjustmentRecord(adjustment: any): StockAdjustmentWithRel
   }
 }
 
+type ManagedTransferSite = { managerId: string; isActive: true; deletedAt: null }
+
+function transferListScope(organizationId: string, managedSite?: ManagedTransferSite): Prisma.StockTransferWhereInput {
+  return {
+    organizationId,
+    deletedAt: null,
+    ...(managedSite ? { AND: [{ OR: [{ fromLocation: managedSite }, { toLocation: managedSite }] }] } : {}),
+  }
+}
+
 export async function listStockTransfers(input: {
   organizationId: string
+  managedSite?: ManagedTransferSite
   filters?: TransferFilters
 }) {
   const page = Math.max(1, input.filters?.page || 1)
   const limit = Math.min(100, Math.max(1, input.filters?.limit || 20))
   const skip = (page - 1) * limit
 
-  const where: Prisma.StockTransferWhereInput = {
-    organizationId: input.organizationId,
-    deletedAt: null,
-  }
+  const where = transferListScope(input.organizationId, input.managedSite)
 
   const search = input.filters?.search?.trim()
   if (search) {
@@ -391,9 +404,9 @@ export async function listStockTransfers(input: {
   }
 }
 
-export async function listStockTransferRecords(organizationId: string): Promise<StockTransferWithRelations[]> {
+export async function listStockTransferRecords(organizationId: string, managedSite?: ManagedTransferSite): Promise<StockTransferWithRelations[]> {
   const transfers = await db.stockTransfer.findMany({
-    where: { organizationId, deletedAt: null },
+    where: transferListScope(organizationId, managedSite),
     include: transferReadInclude,
     orderBy: { createdAt: "desc" },
   })
@@ -477,10 +490,12 @@ export async function listInventoryTransactionMovements(input: {
 
 export async function listInventoryTransactionRecords(input: {
   organizationId: string
+  site?: StockSiteAccess
   filters?: TransactionFilters
   limit?: number
 }): Promise<InventoryTransactionWithRelations[]> {
   const where = inventoryTransactionWhere(input.organizationId, input.filters)
+  if (input.site) where.location = readableStockLocation(input.organizationId, input.site)
   const transactions = await db.inventoryTransaction.findMany({
     where,
     include: {
@@ -573,11 +588,50 @@ export async function getStockMovementSummary(input: {
 
 export async function listInventoryLevels(input: {
   organizationId: string
+  site?: StockSiteAccess
   filters?: InventoryFilters
 }): Promise<InventoryLevelWithRelations[]> {
-  const { organizationId, filters } = input
-  const levels = await db.inventoryLevel.findMany({
+  const { organizationId, filters, site } = input
+  const policyEnabled = siteShortagePolicyEnabled()
+  const planning = policyEnabled && (filters?.lowStock || filters?.outOfStock)
+  const take = Math.min(500, Math.max(1, Math.trunc(filters?.pageSize || 100)))
+  const skip = (Math.max(1, Math.trunc(filters?.page || 1)) - 1) * take
+
+  if (planning) {
+    return db.$transaction(async tx => {
+      const selected = await tx.$queryRaw<{ id: string }[]>`
+        WITH levels AS (${shortageRowsSql(organizationId, site)})
+        SELECT id FROM levels
+        WHERE status IN (${Prisma.join([...(filters?.lowStock ? ["LOW"] : []), ...(filters?.outOfStock ? ["STOCKOUT"] : [])])})
+          ${filters?.locationId ? Prisma.sql`AND "locationId" = ${filters.locationId}` : Prisma.empty}
+          ${filters?.categoryId ? Prisma.sql`AND "categoryId" = ${filters.categoryId}` : Prisma.empty}
+          ${filters?.brandId ? Prisma.sql`AND "brandId" = ${filters.brandId}` : Prisma.empty}
+          ${filters?.transferEligible ? Prisma.sql`AND "quantityAvailable" > 0` : Prisma.empty}
+          ${filters?.search ? Prisma.sql`AND (
+            strpos(lower("nameEn"), lower(${filters.search}::text)) > 0 OR
+            strpos(lower("nameFr"), lower(${filters.search}::text)) > 0 OR
+            strpos(lower(sku), lower(${filters.search}::text)) > 0)` : Prisma.empty}
+        ORDER BY "updatedAt" DESC, id DESC OFFSET ${skip} LIMIT ${take}
+      `
+      if (!selected.length) return []
+      return inventoryLevelDetails(tx, organizationId, filters, site, true, {
+        ids: selected.map(level => level.id),
+      })
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+  }
+  return inventoryLevelDetails(db, organizationId, filters, site, policyEnabled,
+    filters?.page || filters?.pageSize ? { skip, take } : {})
+}
+
+async function inventoryLevelDetails(
+  client: Pick<Prisma.TransactionClient, "inventoryLevel">,
+  organizationId: string, filters: InventoryFilters | undefined, site: StockSiteAccess | undefined,
+  policyEnabled: boolean, selection: { ids?: string[]; skip?: number; take?: number },
+): Promise<InventoryLevelWithRelations[]> {
+  const levels = await client.inventoryLevel.findMany({
     where: {
+      location: readableStockLocation(organizationId, site),
+      ...(selection.ids ? { id: { in: selection.ids } } : {}),
       ...(filters?.locationId ? { locationId: filters.locationId } : {}),
       ...(filters?.transferEligible ? { quantityAvailable: { gt: 0 } } : {}),
       item: {
@@ -600,6 +654,7 @@ export async function listInventoryLevels(input: {
     include: {
       item: {
         select: {
+          trackInventory: true, isActive: true, isDiscontinued: true, reorderLevel: true,
           id: true,
           nameEn: true,
           nameFr: true,
@@ -620,7 +675,9 @@ export async function listInventoryLevels(input: {
         },
       },
     },
-    orderBy: { updatedAt: "desc" },
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+    skip: selection.skip,
+    take: selection.take,
   })
 
   let mapped = levels.map((level) => ({
@@ -628,6 +685,9 @@ export async function listInventoryLevels(input: {
     itemId: level.itemId,
     locationId: level.locationId,
     reorderPoint: toNumber(level.reorderPoint),
+    ...(policyEnabled && level.item.trackInventory && level.item.isActive && !level.item.isDiscontinued ? {
+      shortage: classifySiteShortage(Number(level.quantityAvailable), Number(level.item.reorderLevel), Number(level.reorderPoint), level.reorderPointMode),
+    } : {}),
     location: {
       id: level.location.id,
       name: level.location.name,
@@ -638,7 +698,7 @@ export async function listInventoryLevels(input: {
     quantityInTransit: toNumber(level.quantityInTransit),
     quantityOnOrder: toNumber(level.quantityOnOrder),
     averageCost: toNumber(level.averageCost),
-    totalValue: toNumber(level.totalValue),
+    totalValue: siteCarryingValue(level),
     lastCountDate: level.lastCountDate,
     lastTransactionAt: level.lastTransactionAt,
     createdAt: level.createdAt,
@@ -656,31 +716,37 @@ export async function listInventoryLevels(input: {
     },
   }))
 
-  if (filters?.lowStock) {
+  if (!policyEnabled && filters?.lowStock) {
     mapped = mapped.filter((level) => level.quantityAvailable <= 10)
   }
-  if (filters?.outOfStock) {
+  if (!policyEnabled && filters?.outOfStock) {
     mapped = mapped.filter((level) => level.quantityAvailable <= 0)
   }
 
   return mapped
 }
 
-export async function getInventoryStats(organizationId: string): Promise<InventoryReadStats> {
-  const [levels, totalTransactions, recentTransactions] = await Promise.all([
-    listInventoryLevels({ organizationId }),
-    db.inventoryTransaction.count({ where: { organizationId } }),
-    listInventoryTransactionRecords({ organizationId, limit: 10 }),
+export async function getInventoryStats(organizationId: string, site?: StockSiteAccess): Promise<InventoryReadStats> {
+  const location = readableStockLocation(organizationId, site)
+  const [stock, totalTransactions, recentTransactions] = await Promise.all([
+    siteShortagePolicyEnabled()
+      ? db.$queryRaw<Array<Pick<InventoryReadStats, "totalItems" | "totalValue" | "lowStockItems" | "outOfStockItems">>>`
+          WITH levels AS (${shortageRowsSql(organizationId, site)})
+          SELECT COUNT(*)::int AS "totalItems", COALESCE(SUM("totalValue" + "quarantinedValue"), 0)::float8 AS "totalValue",
+                 COUNT(*) FILTER (WHERE status = 'LOW')::int AS "lowStockItems",
+                 COUNT(*) FILTER (WHERE status = 'STOCKOUT')::int AS "outOfStockItems"
+          FROM levels
+        `.then(rows => rows[0])
+      : listInventoryLevels({ organizationId, site }).then(levels => ({
+          totalItems: levels.length,
+          totalValue: levels.reduce((sum, level) => sum + level.totalValue, 0),
+          lowStockItems: levels.filter(level => level.quantityAvailable <= level.reorderPoint && level.quantityAvailable > 0).length,
+          outOfStockItems: levels.filter(level => level.quantityAvailable <= 0).length,
+        })),
+    db.inventoryTransaction.count({ where: { organizationId, location } }),
+    listInventoryTransactionRecords({ organizationId, limit: 10, site }),
   ])
-
-  return {
-    totalItems: levels.length,
-    totalValue: levels.reduce((sum, level) => sum + level.totalValue, 0),
-    lowStockItems: levels.filter((level) => level.quantityAvailable <= level.reorderPoint && level.quantityAvailable > 0).length,
-    outOfStockItems: levels.filter((level) => level.quantityAvailable <= 0).length,
-    totalTransactions,
-    recentTransactions,
-  }
+  return { ...stock, totalTransactions, recentTransactions }
 }
 
 export async function listStockAdjustments(organizationId: string): Promise<StockAdjustmentWithRelations[]> {

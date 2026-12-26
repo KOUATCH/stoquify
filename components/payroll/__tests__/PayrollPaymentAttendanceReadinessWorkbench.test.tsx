@@ -180,4 +180,28 @@ describe("PayrollPaymentAttendanceReadinessWorkbench", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Access denied")).toBeInTheDocument();
   });
+
+  it("localizes the French queue, search and proof without rewriting source references", () => {
+    render(<PayrollPaymentAttendanceReadinessWorkbench data={readinessData()} locale="fr" />);
+
+    expect(screen.getByRole("heading", { name: "Préparation des paiements et des présences" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Filtres et tri — préparation des paiements et des présences" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Dossiers à vérifier par salarié" })).toHaveAttribute("tabindex", "0");
+    expect(screen.getAllByText(/Virement bancaire \/ \*\*\*1234/).length).toBeGreaterThan(0);
+    expect(screen.getByText("1 juin 2026 – 30 juin 2026")).toBeInTheDocument();
+
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "Écart avec la source" } });
+    expect(screen.getByText("EMP-001")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "aucune correspondance" } });
+    expect(screen.getByText("Aucun dossier de préparation ne correspond à ces filtres.")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Consulter les preuves" }));
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("Relevé des présences")).toBeInTheDocument();
+    expect(screen.getAllByText("Écart dans les présences sources").length).toBeGreaterThan(1);
+    expect(screen.getByText(/sha256:contract/)).toBeInTheDocument();
+    expect(screen.queryByText("1234567890121234")).not.toBeInTheDocument();
+  });
 });

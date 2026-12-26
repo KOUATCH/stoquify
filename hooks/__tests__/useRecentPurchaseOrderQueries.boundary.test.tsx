@@ -108,8 +108,10 @@ describe("purchase-order hook action boundaries", () => {
     ;(createPurchaseOrder as jest.Mock).mockResolvedValue({ success: false, data: null, code: "FORBIDDEN", reason: "MODULE_NEW_WORK_STOPPED", error: "English fallback" })
     const { result } = renderHook(() => useCreatePurchaseOrder(), { wrapper: createWrapper() })
     let response: unknown
-    await act(async () => { response = await result.current.mutateAsync({ organizationId: "org-1", supplierId: "supplier-1", locationId: "location-1", date: "2026-09-05", expectedDeliveryDate: "2026-09-06", paymentTerms: "Net 30", orderLines: [{ itemId: "item-1", quantity: 1, unitPrice: 10 }] }) })
+    const requestId = "b9c051cb-d0b2-4eff-b0e8-ced5caa3aaa4"
+    await act(async () => { response = await result.current.mutateAsync({ requestId, organizationId: "org-1", supplierId: "supplier-1", locationId: "location-1", date: "2026-09-05", expectedDeliveryDate: "2026-09-06", paymentTerms: "Net 30", orderLines: [{ itemId: "item-1", quantity: 1, unitPrice: 10 }] }) })
     expect(response).toMatchObject({ success: false, reason: "MODULE_NEW_WORK_STOPPED", error: fr.moduleComposition.stop.deniedMessage })
+    expect(createPurchaseOrder).toHaveBeenCalledWith(expect.objectContaining({ requestId }))
   })
 
   beforeEach(() => {

@@ -100,14 +100,102 @@ function maskReference(value: string | null) {
   return `${value.slice(0, 2)}****${value.slice(-2)}`
 }
 
-export class MobileMoneyHmacAdapter implements PaymentProviderAdapter {
+function statementReturnReference(row: Record<string, unknown>, direction: ParsedStatementLine["direction"], transactionId: string | null) {
+  function optionalText(key: string) {
+    const value = row[key]
+    if (value == null || value === "") return null
+    if (typeof value !== "string" || !value.trim() || value.trim().length > 191)
+      throw new PaymentIngestionError("INVALID_PAYLOAD", "Invalid bank return reference or reason.")
+    return value.trim()
+  }
+  const originalProviderTransactionId = optionalText("originalProviderTransactionId")
+  const originalProviderReference = optionalText("originalProviderReference")
+  const reason = optionalText("bankReturnReason")
+  if (!originalProviderTransactionId && !originalProviderReference && !reason) return null
+  if (direction !== "CREDIT" || !transactionId || transactionId === originalProviderTransactionId || (!originalProviderTransactionId && !originalProviderReference))
+    throw new PaymentIngestionError("INVALID_PAYLOAD", "A bank return needs a distinct credit identifier and an explicit reference to the original payment.")
+  return {originalProviderTransactionId, originalProviderReference, reason}
+}
+
+export class StandardStatementAdapter {
+  constructor(readonly providerCode: string, private readonly sourceType: "BANK_STATEMENT" | "MOBILE_MONEY_STATEMENT") {}
+
+  parseStatement(input: StatementParseInput): ParsedStatement {
+    const { rows, declaredCoverage } = statementDocument(input.rawContent)
+    if (declaredCoverage && declaredCoverage.providerCode !== this.providerCode)
+      throw new PaymentIngestionError("INVALID_PAYLOAD", "Statement provider identity does not match its adapter.")
+    const lines = rows.map((row, index): ParsedStatementLine => {
+      const amount = statementMoney(row.amount)!
+      const occurredAt = statementDate(statementField(row, "occurredAt", "date", "timestamp"))!
+      const direction = parseLineDirection(row.direction)
+      const currencyCode = stringValue(statementField(row, "currencyCode", "currency"))
+      const providerTransactionId = stringValue(statementField(row, "providerTransactionId", "transactionId"))
+      const providerReference = stringValue(statementField(row, "providerReference", "reference"))
+      const lineNumber = row.lineNumber === undefined ? index + 1
+        : typeof row.lineNumber === "number" || (typeof row.lineNumber === "string" && /^[1-9]\d*$/.test(row.lineNumber.trim()))
+          ? Number(row.lineNumber) : NaN
+      if (direction === "UNKNOWN" || !currencyCode || !/^[A-Z]{3}$/.test(currencyCode)
+        || (!providerTransactionId && !providerReference) || !Number.isSafeInteger(lineNumber) || lineNumber < 1 || lineNumber > 2147483647)
+        throw new PaymentIngestionError("INVALID_PAYLOAD", "Statement line requires an identity, direction, uppercase currency and positive line number.")
+      const counterparty = stringValue(row.counterparty ?? row.customerMsisdn)
+      const bankReturn = this.sourceType === "BANK_STATEMENT" ? statementReturnReference(row, direction, providerTransactionId) : null
+
+      return {
+        lineNumber,
+        providerTransactionId,
+        providerReference,
+        direction,
+        amount,
+        feeAmount: statementMoney(statementField(row, "feeAmount", "fee"), true),
+        currencyCode,
+        occurredAt,
+        postedAt: statementDate(row.postedAt, true),
+        description: stringValue(row.description),
+        counterpartyMasked: maskReference(counterparty),
+        counterpartyHash: counterparty ? sha256(counterparty) : null,
+        ...(bankReturn ? {rawLineHash:sha256(stableStringify(row))} : {}),
+        metadata: { formatVersion: STATEMENT_FORMAT_VERSION, fingerprintVersion: 1, ...(bankReturn ? {bankReturn} : {}) },
+      }
+    })
+
+    const observedPeriodStart = lines.reduce<Date | null>((min, line) => (!min || line.occurredAt < min ? line.occurredAt : min), null)
+    const observedPeriodEnd = lines.reduce<Date | null>((max, line) => (!max || line.occurredAt > max ? line.occurredAt : max), null)
+    if (declaredCoverage && lines.some(line => line.currencyCode !== declaredCoverage.currencyCode ||
+      line.occurredAt < declaredCoverage.periodStart || line.occurredAt > declaredCoverage.periodEnd))
+      throw new PaymentIngestionError("INVALID_PAYLOAD", "Statement lines must match the declared currency and coverage bounds.")
+
+    return {
+      sourceType: this.sourceType,
+      periodStart: declaredCoverage?.periodStart ?? observedPeriodStart,
+      periodEnd: declaredCoverage?.periodEnd ?? observedPeriodEnd,
+      observedPeriodStart, observedPeriodEnd,
+      ...(declaredCoverage ? { declaredCoverage } : {}),
+      lines,
+    }
+  }
+
+  fingerprintStatementLine(line: ParsedStatementLine) {
+    return sha256(
+      [
+        line.providerTransactionId ?? "",
+        line.providerReference ?? "",
+        line.direction ?? "UNKNOWN",
+        String(line.amount),
+        line.currencyCode ?? "XAF",
+        line.occurredAt.toISOString(),
+      ].join("|"),
+    )
+  }
+}
+
+export class MobileMoneyHmacAdapter extends StandardStatementAdapter implements PaymentProviderAdapter {
   readonly railType = "MOBILE_MONEY" as const
 
   constructor(
-    readonly providerCode: string,
+    providerCode: string,
     readonly maxPayloadBytes = 256 * 1024,
     readonly timestampToleranceSeconds = 300,
-  ) {}
+  ) { super(providerCode, "MOBILE_MONEY_STATEMENT") }
 
   canonicalPayload(rawBody: string) {
     try {
@@ -158,70 +246,5 @@ export class MobileMoneyHmacAdapter implements PaymentProviderAdapter {
         : null,
       rawPayload: payload as Prisma.InputJsonObject,
     }
-  }
-
-  parseStatement(input: StatementParseInput): ParsedStatement {
-    const { rows, declaredCoverage } = statementDocument(input.rawContent)
-    if (declaredCoverage && declaredCoverage.providerCode !== this.providerCode)
-      throw new PaymentIngestionError("INVALID_PAYLOAD", "Statement provider identity does not match its adapter.")
-    const lines = rows.map((row, index): ParsedStatementLine => {
-      const amount = statementMoney(row.amount)!
-      const occurredAt = statementDate(statementField(row, "occurredAt", "date", "timestamp"))!
-      const direction = parseLineDirection(row.direction)
-      const currencyCode = stringValue(statementField(row, "currencyCode", "currency"))
-      const providerTransactionId = stringValue(statementField(row, "providerTransactionId", "transactionId"))
-      const providerReference = stringValue(statementField(row, "providerReference", "reference"))
-      const lineNumber = row.lineNumber === undefined ? index + 1
-        : typeof row.lineNumber === "number" || (typeof row.lineNumber === "string" && /^[1-9]\d*$/.test(row.lineNumber.trim()))
-          ? Number(row.lineNumber) : NaN
-      if (direction === "UNKNOWN" || !currencyCode || !/^[A-Z]{3}$/.test(currencyCode)
-        || (!providerTransactionId && !providerReference) || !Number.isSafeInteger(lineNumber) || lineNumber < 1 || lineNumber > 2147483647)
-        throw new PaymentIngestionError("INVALID_PAYLOAD", "Statement line requires an identity, direction, uppercase currency and positive line number.")
-      const counterparty = stringValue(row.counterparty ?? row.customerMsisdn)
-
-      return {
-        lineNumber,
-        providerTransactionId,
-        providerReference,
-        direction,
-        amount,
-        feeAmount: statementMoney(statementField(row, "feeAmount", "fee"), true),
-        currencyCode,
-        occurredAt,
-        postedAt: statementDate(row.postedAt, true),
-        description: stringValue(row.description),
-        counterpartyMasked: maskReference(counterparty),
-        counterpartyHash: counterparty ? sha256(counterparty) : null,
-        metadata: { formatVersion: STATEMENT_FORMAT_VERSION, fingerprintVersion: 1 },
-      }
-    })
-
-    const observedPeriodStart = lines.reduce<Date | null>((min, line) => (!min || line.occurredAt < min ? line.occurredAt : min), null)
-    const observedPeriodEnd = lines.reduce<Date | null>((max, line) => (!max || line.occurredAt > max ? line.occurredAt : max), null)
-    if (declaredCoverage && lines.some(line => line.currencyCode !== declaredCoverage.currencyCode ||
-      line.occurredAt < declaredCoverage.periodStart || line.occurredAt > declaredCoverage.periodEnd))
-      throw new PaymentIngestionError("INVALID_PAYLOAD", "Statement lines must match the declared currency and coverage bounds.")
-
-    return {
-      sourceType: "MOBILE_MONEY_STATEMENT",
-      periodStart: declaredCoverage?.periodStart ?? observedPeriodStart,
-      periodEnd: declaredCoverage?.periodEnd ?? observedPeriodEnd,
-      observedPeriodStart, observedPeriodEnd,
-      ...(declaredCoverage ? { declaredCoverage } : {}),
-      lines,
-    }
-  }
-
-  fingerprintStatementLine(line: ParsedStatementLine) {
-    return sha256(
-      [
-        line.providerTransactionId ?? "",
-        line.providerReference ?? "",
-        line.direction ?? "UNKNOWN",
-        String(line.amount),
-        line.currencyCode ?? "XAF",
-        line.occurredAt.toISOString(),
-      ].join("|"),
-    )
   }
 }

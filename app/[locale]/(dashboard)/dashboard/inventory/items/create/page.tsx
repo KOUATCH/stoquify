@@ -10,6 +10,7 @@ import { checkPermission, getAuthenticatedUser } from "@/config/useAuth"
 import { pickLocale } from "@/i18n/routing"
 import { generateSimpleSKU } from "@/lib/generateSKU"
 import { createOrganizationMoneyFormatter } from "@/lib/i18n/organization-money"
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
 import { ArrowLeft, Package } from "lucide-react"
 import { localizedRedirect } from "@/i18n/server-routing"
 import { revalidatePath } from "next/cache"
@@ -134,16 +135,18 @@ async function handleCreateItem(formData: FormData) {
   }
 
   const locale = pickLocale(await getLocale())
-  const destination = `/${locale}/dashboard/inventory/items`
-  revalidatePath(destination)
+  const inventoryPath = `/${locale}/dashboard/inventory/items`
+  revalidatePath(inventoryPath)
 
   return {
     success: true,
-    redirect: destination,
+    redirect: hasRbacPermission(user.permissions, "inventory.items.read")
+      ? inventoryPath
+      : `/${locale}/dashboard`,
   }
 }
 
-async function CreateItemPageImpl() {
+async function CreateItemPageImpl(canReadTaxRates: boolean) {
   await checkPermission("inventory.items.create")
   const locale = pickLocale(await getLocale())
 
@@ -200,7 +203,7 @@ async function CreateItemPageImpl() {
     getOrgCategories(organizationId),
     getOrgBrands(organizationId),
     getOrgUnits(organizationId),
-    getOrgTaxRates(organizationId),
+    canReadTaxRates ? getOrgTaxRates(organizationId) : null,
     getOrgLocations(organizationId),
   ])
   const organizationCurrency = organizationSettings?.currency
@@ -222,7 +225,7 @@ async function CreateItemPageImpl() {
     !categoriesResult?.success ? "Categories could not be loaded." : null,
     !brandsResult?.success ? "Brands could not be loaded." : null,
     !unitsResult?.success ? "Units could not be loaded." : null,
-    !taxRatesResult?.success ? "Tax rates could not be loaded." : null,
+    canReadTaxRates && !taxRatesResult?.success ? "Tax rates could not be loaded." : null,
     !locationsResult?.success ? "Locations could not be loaded, so opening stock is unavailable." : null,
   ].filter((message): message is string => Boolean(message))
 
@@ -269,6 +272,6 @@ export default async function InventoryRoutePage(props: any = {}) {
   return withInventorySurfaceAccess({
     params: (props as { params?: Promise<{ locale: string }> }).params ?? Promise.resolve({ locale: "en" }),
     surface,
-    onAllowed: async () => CreateItemPageImpl(),
+    onAllowed: async (context) => CreateItemPageImpl(hasRbacPermission(context.permissions, "taxes.read")),
   })
 }

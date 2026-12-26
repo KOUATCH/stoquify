@@ -104,6 +104,16 @@ describe("AR open-items controlled export", () => {
     })
   })
 
+  it("distinguishes cash from credits and keeps historical zero-credit CSVs byte-compatible", () => {
+    const scope = { watermarkId: "wm", generatedAt: "2026-07-14", filtersHash: "h", asOf: "2026-07-14",
+      recordedThrough: "2026-07-14", summariesByCurrency: [currencySummary] }
+    const original = buildAROpenItemsExportCsv({ ...scope, items: [item] })
+    expect(original).not.toContain('"cash_paid_amount"')
+    const revised = buildAROpenItemsExportCsv({ ...scope, items: [{ ...item, paidAmount: "10.00", creditedAmount: "30.00" }] })
+    expect(revised).toContain('"state_hash","cash_paid_amount","credited_amount"')
+    expect(revised).toContain('"state-hash","10.00","30.00"')
+  })
+
   it("escapes spreadsheet formulas and includes bitemporal and currency evidence", () => {
     const content = buildAROpenItemsExportCsv({
       watermarkId: "wm_ar_export",

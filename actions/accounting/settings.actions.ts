@@ -13,6 +13,11 @@ import {
   updateAccountingSettings,
 } from "@/services/accounting/accounting-settings.service"
 import {
+  installAccountingSetupPostingRuleDefaults,
+  listAccountingSetupPostingRuleDefaults,
+} from "@/services/accounting/default-posting-rules.service"
+import { installOperationalPostingRule, listOperationalPostingSetup } from "@/services/accounting/operational-posting-setup.service"
+import {
   getAccountingControlCenterData,
   type AccountingBlockerCategory,
   type AccountingControlCenterBlocker,
@@ -53,6 +58,12 @@ const fiscalYearCreateSchema = z.object({
 })
 
 const closePeriodSchema = closePeriodInputSchema
+const postingRuleDefaultsSchema = z.object({ reviewedCodes: z.array(z.string().min(1)).min(1) }).strict()
+const operationalPostingRuleSchema = z.object({
+  kind: z.enum(["drawer-close", "expense-approval"]),
+  firstAccountId: z.string().trim().min(1),
+  secondAccountId: z.string().trim().min(1),
+}).strict()
 
 function revalidateAccountingPaths() {
   revalidatePath("/dashboard/accounting", "page")
@@ -66,14 +77,16 @@ function revalidateAccountingPaths() {
 const getSetupData = protect<unknown, unknown>(
   { permission: "accounting.setup.manage", auditResource: "AccountingSetup" },
   async (_input, ctx) => {
-    const [settings, fiscalYears, periods, journals] = await Promise.all([
+    const [settings, fiscalYears, periods, journals, postingRuleDefaults, operationalPostingSetup] = await Promise.all([
       ensureAccountingSettings(ctx.orgId, ctx.userId),
       listFiscalYears(ctx.orgId),
       listAccountingPeriods(ctx.orgId),
       listJournals(ctx.orgId, true),
+      listAccountingSetupPostingRuleDefaults(ctx.orgId),
+      listOperationalPostingSetup(ctx.orgId),
     ])
 
-    return { settings, fiscalYears, periods, journals }
+    return { settings, fiscalYears, periods, journals, postingRuleDefaults, operationalPostingSetup }
   },
 )
 
@@ -118,6 +131,33 @@ const ensureJournals = protect<unknown, unknown>(
 
 export async function ensureDefaultJournalsAction(input: unknown = {}) {
   return ensureJournals(input)
+}
+
+const installPostingRuleDefaults = protect<unknown, string[]>(
+  { permission: "accounting.setup.manage", auditResource: "AccountingSetup", freshAuth: { maxAgeSeconds: 300 } },
+  async (input, ctx) => {
+    const { reviewedCodes } = postingRuleDefaultsSchema.parse(input)
+    const installed = await installAccountingSetupPostingRuleDefaults(ctx.orgId, ctx.userId, reviewedCodes)
+    revalidateAccountingPaths()
+    return installed
+  },
+)
+
+export async function installAccountingSetupPostingRuleDefaultsAction(input: unknown) {
+  return installPostingRuleDefaults(input)
+}
+
+const configureOperationalPosting = protect<unknown, { code: string }>(
+  { permission: "accounting.setup.manage", auditResource: "AccountingSetup", freshAuth: { maxAgeSeconds: 300 } },
+  async (input, ctx) => {
+    const rule = await installOperationalPostingRule(ctx.orgId, ctx.userId, operationalPostingRuleSchema.parse(input))
+    revalidateAccountingPaths()
+    return rule
+  },
+)
+
+export async function configureOperationalPostingAction(input: unknown) {
+  return configureOperationalPosting(input)
 }
 
 const createFiscalYear = protect<unknown, unknown>(

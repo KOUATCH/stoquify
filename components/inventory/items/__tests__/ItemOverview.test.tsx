@@ -1,7 +1,12 @@
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { setSiteReorderPoint } from "@/actions/inventory/siteReorderPointActions"
 import { ItemOverview } from "../ItemOverview"
 import type { ItemOverview as ItemOverviewData } from "@/services/item/item-overview.service"
 
+jest.mock("@/actions/inventory/siteShortageReviewActions", () => ({ getSiteShortageReview: jest.fn() }))
+jest.mock("@/actions/inventory/siteProjectedSupplyActions", () => ({ getSiteProjectedSupply: jest.fn() }))
+jest.mock("@/actions/inventory/siteReorderPointActions", () => ({ setSiteReorderPoint: jest.fn() }))
 jest.mock("lucide-react", () => ({
   ArrowLeft: () => null, ArrowLeftRight: () => null, ArrowRight: () => null,
   Clock3: () => null, Info: () => null, LockKeyhole: () => null,
@@ -45,4 +50,30 @@ it("offers location pagination and suppresses editing archived records", () => {
   expect(screen.getByRole("link", { name: "First locations" })).toHaveAttribute("href", "/dashboard/inventory/items/item-a")
   expect(screen.queryByRole("link", { name: "Edit item" })).not.toBeInTheDocument()
   expect(screen.getByRole("link", { name: "Suppliers" })).toHaveAttribute("href", "/dashboard/inventory/items/item-a/suppliers")
+})
+
+it("shows an explicit site zero and retries an uncertain French planner update with the reviewed revision", async () => {
+  const level = { ...item.stock.locations[0], levelId: "level", policyRevision: 7, available: "2", shortage: {
+    threshold: 0, source: "SITE_OVERRIDE" as const, status: "NORMAL" as const,
+  } }
+  const update = jest.mocked(setSiteReorderPoint)
+  update.mockRejectedValueOnce(new Error("Response lost")).mockResolvedValueOnce({success: true, data: {
+    itemId: item.id, levelId: "level", revision: 8, mode: "OVERRIDE", reorderPoint: "1.5", replayed: true,
+  }})
+  render(<ItemOverview {...props} locale="fr" organizationId="org" item={{ ...item, stock: { ...item.stock,
+    canManageReorderPoint: true, locations: [level] } }} />)
+  expect(screen.getByText(/Seuil de réapprovisionnement · 0 · Seuil du site/)).toBeVisible()
+  const user = userEvent
+  await user.click(screen.getByRole("button", { name: "Modifier le seuil" }))
+  const input = screen.getByLabelText("Seuil du site")
+  await user.clear(input)
+  expect(screen.getByRole("button", {name: "Enregistrer le seuil"})).toBeDisabled()
+  await user.type(input, "1,5")
+  const save = screen.getByRole("button", {name: "Enregistrer le seuil"})
+  await user.click(save)
+  expect(within(await screen.findByRole("alert")).getByText(/Réponse indisponible/)).toBeVisible()
+  await user.click(save)
+  expect(await screen.findByText("Seuil enregistré.")).toBeVisible()
+  expect(update.mock.calls[0][0]).toEqual({organizationId:"org", levelId:"level", expectedRevision:7, requestId:expect.any(String), mode:"OVERRIDE", reorderPoint:"1.5"})
+  expect(update.mock.calls[1]).toEqual(update.mock.calls[0])
 })

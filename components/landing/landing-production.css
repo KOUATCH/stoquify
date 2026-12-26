@@ -39,8 +39,9 @@
 }
 @media (max-width: 400px) { .cinematic-home .enquiry-fields { grid-template-columns: 1fr; } }
 .cinematic-home .landing-production :is(.section, .sme-story .section) { padding-block: 40px; }
-.cinematic-home .landing-production .hero-aio { height: 165vh; }
-.cinematic-home.motion-off .landing-production .hero-aio { height: 100vh; min-height: 620px; }
+.cinematic-home .landing-production .hero-aio { height: calc(max(620px, 100vh) + 65vh); min-height: 0; }
+.cinematic-home.motion-off .landing-production .hero-aio,
+.cinematic-home .landing-production .hero-aio:where(.media-fallback) { height: max(620px, 100vh); }
 .cinematic-home .landing-production :is(.showcase-heading, .section-heading) { margin-bottom: 24px; }
 .cinematic-home .landing-production .section-lead { margin-top: 12px; }
 .cinematic-home .landing-production .convergence { padding-block: 40px; }

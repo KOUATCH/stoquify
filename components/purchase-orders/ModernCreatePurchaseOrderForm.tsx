@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { formatPurchaseOrderMoney, previewPurchaseOrderLine, previewPurchaseOrderTotals } from "./purchase-order-money"
+import { purchaseOrderCreateRequestKey } from "./purchase-order-create-request-storage"
 import { generatePONumber } from "@/lib/generatePONumber"
 import { cn } from "@/lib/utils"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -46,7 +47,9 @@ import {
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { getModuleOperationErrorReason, type ModuleOperationErrorReason } from "@/lib/modules/module-operation-error"
-import { useCallback, useRef, useState } from "react"
+import { recoverPurchaseOrderCreation } from "@/actions/purchaseOrderWorkflow/purchaseOrderSystemAction"
+import { localizePath } from "@/i18n/routing"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useForm } from "react-hook-form"
 import { z } from "zod"
 
@@ -95,13 +98,18 @@ interface OrderLine {
 
 interface ModernCreatePurchaseOrderFormProps {
   onSubmit?: (data: PurchaseOrderFormData) => Promise<void>
-  action?: (formData: FormData) => Promise<void | { success: false; error: string; code?: string; reason?: ModuleOperationErrorReason }>
+  action?: (formData: FormData) => Promise<
+    | { success: true; orderId: string; orderNumber: string }
+    | { success: false; error?: string | null; code?: string; reason?: ModuleOperationErrorReason }
+  >
   isLoading?: boolean
   onCancel?: () => void
   suppliers?: Array<{ id: string; name: string; email?: string; phone?: string }>
   locations?: Array<{ id: string; name: string; address?: string; type?: string }>
   items?: Array<{ id: string; name: string; sku: string; description?: string; costPrice?: number; thumbnail?: string }>
   organizationId: string
+  actorId?: string
+  canReadOrders?: boolean
   currency: string
   locale: "en" | "fr"
 }
@@ -124,12 +132,15 @@ export function ModernCreatePurchaseOrderForm({
   locations = [],
   items = [],
   organizationId,
+  actorId,
+  canReadOrders,
   currency,
   locale,
 }: ModernCreatePurchaseOrderFormProps) {
   const router = useRouter()
   const formatCurrency = (amount: number) => formatPurchaseOrderMoney(amount, locale, currency)
   const t = useTranslations("moduleComposition.stop")
+  const recoveryText = useTranslations("purchaseOrderCreationRecovery")
   const [currentStep, setCurrentStep] = useState<FormStep>('basic')
   const [completedSteps, setCompletedSteps] = useState<Set<FormStep>>(new Set())
   const [orderLines, setOrderLines] = useState<OrderLine[]>([])
@@ -138,6 +149,50 @@ export function ModernCreatePurchaseOrderForm({
   const [isSaving, setIsSaving] = useState(false)
   const [showConfirmDialog, setShowConfirmDialog] = useState(false)
   const { success, error, warning, info, operationStart, operationComplete } = useNotifications()
+  const storageKey = actorId ? purchaseOrderCreateRequestKey(organizationId, actorId, "form") : null
+  const submissionInFlight = useRef(false)
+  const [recovery, setRecovery] = useState<"unknown" | "uncommitted" | "storage" | null>(null)
+  const [created, setCreated] = useState<{ orderId: string; orderNumber: string } | null>(null)
+
+  useEffect(() => {
+    if (!storageKey) return
+    try {
+      setRecovery(sessionStorage.getItem(storageKey) ? "unknown" : null)
+    } catch {
+      setRecovery("storage")
+    }
+  }, [storageKey])
+
+  function confirmCreation(receipt: { orderId: string; orderNumber: string }, archived = false) {
+    setCreated(receipt)
+    setRecovery(null)
+    if (storageKey) {
+      try { sessionStorage.removeItem(storageKey) } catch { /* The retained key can still recover this order. */ }
+    }
+    if (canReadOrders && !archived) router.push(localizePath(`/dashboard/purchase-orders/${receipt.orderId}`, locale))
+  }
+
+  async function recoverCreation() {
+    if (!storageKey || submissionInFlight.current) return
+    submissionInFlight.current = true
+    setIsSaving(true)
+    try {
+      const requestId = sessionStorage.getItem(storageKey)
+      if (!requestId) { setRecovery(null); return }
+      const result = await recoverPurchaseOrderCreation({ organizationId, requestId })
+      if (!result.success) {
+        error(recoveryText("unknownTitle"), result.error)
+        return
+      }
+      if (result.receipt) confirmCreation(result.receipt, result.archived)
+      else setRecovery("uncommitted")
+    } catch {
+      error(recoveryText("unknownTitle"), recoveryText("unknown"))
+    } finally {
+      submissionInFlight.current = false
+      setIsSaving(false)
+    }
+  }
 
   const form = useForm<PurchaseOrderFormData>({
     resolver: zodResolver(purchaseOrderSchema),
@@ -317,8 +372,8 @@ export function ModernCreatePurchaseOrderForm({
   }
 
   // Actual form submission after confirmation
-  const creationRequest = useRef<string | null>(null)
   const handleConfirmedSubmit = async () => {
+    if (submissionInFlight.current || recovery === "unknown" || created) return
     const data = form.getValues()
 
     if (orderLines.length === 0) {
@@ -326,15 +381,18 @@ export function ModernCreatePurchaseOrderForm({
       return
     }
 
+    submissionInFlight.current = true
     setIsSaving(true)
     setShowConfirmDialog(false)
     const operationId = operationStart("Creating Purchase Order")
 
     try {
       if (action) {
+        if (!storageKey) throw new Error(recoveryText("storage"))
+        const requestId = sessionStorage.getItem(storageKey) ?? crypto.randomUUID()
+        sessionStorage.setItem(storageKey, requestId)
         const formData = new FormData()
-        creationRequest.current ??= crypto.randomUUID()
-        formData.set("requestId", creationRequest.current)
+        formData.set("requestId", requestId)
         Object.entries(data).forEach(([key, value]) => {
           if (value instanceof Date) {
             formData.append(key, value.toISOString())
@@ -356,38 +414,29 @@ export function ModernCreatePurchaseOrderForm({
         formData.append('orderLines', JSON.stringify(orderLinesData))
 
         const result = await action(formData)
-        if (result?.success === false) {
-          setIsSaving(false)
-          error(getModuleOperationErrorReason(result) ? t("deniedTitle") : "Creation Failed", getModuleOperationErrorReason(result) ? t("deniedMessage") : result.error)
+        if (!result.success) {
+          const stopped = getModuleOperationErrorReason(result)
+          if (!stopped && result.code !== "VALIDATION_ERROR" && result.code !== "BUSINESS_RULE_VIOLATION") setRecovery("unknown")
+          error(stopped ? t("deniedTitle") : "Creation Failed", stopped ? t("deniedMessage") : result.error || recoveryText("unknown"))
           return
         }
 
-        // If we reach here, the action completed successfully without redirect
-        success("Purchase Order Created", "Purchase order has been created successfully!")
-        operationComplete(operationId, "Purchase Order Created Successfully")
+        confirmCreation(result)
+        operationComplete(operationId, recoveryText("confirmed", { number: result.orderNumber }))
       } else if (onSubmit) {
         await onSubmit(data)
         success("Purchase Order Created", "Purchase order has been created successfully!")
       }
     } catch (err) {
-      // Check if this is a NEXT_REDIRECT (which indicates successful submission + redirect)
-      if (err && typeof err === 'object' && 'digest' in err &&
-        typeof err.digest === 'string' && err.digest.includes('NEXT_REDIRECT')) {
-        // This is actually success! The server action completed and redirected
-        success("Purchase Order Created", "Purchase order has been created successfully!")
-        operationComplete(operationId, "Purchase Order Created Successfully")
-        return
-      }
-
-      // For actual errors, handle them appropriately
-      setIsSaving(false)
-      error(operationId, err instanceof Error ? err.message : "Creation failed")
-
-      if (err instanceof Error) {
-        error("Creation Failed", err.message)
+      if (action) {
+        setRecovery("unknown")
+        error(recoveryText("unknownTitle"), recoveryText("unknown"))
       } else {
-        error("Creation Failed", "An unexpected error occurred while creating the purchase order")
+        error("Creation Failed", err instanceof Error ? err.message : "An unexpected error occurred while creating the purchase order")
       }
+    } finally {
+      submissionInFlight.current = false
+      setIsSaving(false)
     }
   }
 
@@ -455,6 +504,18 @@ export function ModernCreatePurchaseOrderForm({
         </div>
 
         <div className="mx-auto max-w-7xl py-4 sm:py-6">
+          {created || recovery ? (
+            <div className="dashboard-glass-panel mb-6 space-y-3 rounded-lg p-4">
+              <p role="status">
+                {created ? recoveryText("confirmed", { number: created.orderNumber }) : recoveryText(recovery!)}
+              </p>
+              {recovery === "unknown" ? (
+                <Button type="button" variant="outline" disabled={isSaving} onClick={() => void recoverCreation()}>
+                  {recoveryText("check")}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           {/* Progress and Steps */}
           <div className="mb-8">
             <div className="mb-6">
@@ -1086,7 +1147,7 @@ export function ModernCreatePurchaseOrderForm({
                         ) : (
                           <Button
                             type="button"
-                            disabled={isSaving || !isFormReadyToSubmit()}
+                  disabled={isSaving || recovery === "unknown" || recovery === "storage" || Boolean(created) || !isFormReadyToSubmit()}
                             className="dashboard-button-primary flex-1 rounded-lg disabled:opacity-50"
                             onClick={handleCreateClick}
                           >

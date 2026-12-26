@@ -1,7 +1,7 @@
 "use server"
 
 import { inventoryAction, type ServerActionResult } from "@/lib/error-handling"
-import { requirePermission } from "@/lib/security/rbac"
+import { hasRbacPermission, requirePermission } from "@/lib/security/rbac"
 import { BusinessRuleError, ForbiddenError } from "@/services/_shared/action-errors"
 import { postInventoryReservation } from "@/services/inventory/inventory-stock-event.service"
 import {
@@ -13,6 +13,7 @@ import {
 import { createStockTransfer } from "@/services/inventory/inventory-transfer.service"
 import { executeTransferCommand } from "./transferLifecycleActions"
 import { loadTransferDetail } from "@/services/inventory/inventory-transfer-lifecycle.service"
+import { transferSiteWhere } from "@/services/inventory/transfer-site-authority"
 import { observeModuleAccess } from "@/services/modules/module-entitlement.service"
 import type { CreateTransferPayload, TransactionType, TransferStatus } from "@/types/inventoryMovementTypes"
 import { revalidateAfterCommit } from "@/services/_shared/cache-revalidation"
@@ -100,6 +101,9 @@ export const approveTransfer = inventoryAction(
     })
 
     if (input.organizationId !== ctx.orgId) throw new ForbiddenError("Organization mismatch")
+    if (!hasRbacPermission(ctx.permissions, "inventory.transfer.approve")) {
+      throw new ForbiddenError("Transfer approval permission is required.")
+    }
     const transfer = await loadTransferDetail(ctx.orgId, transferId)
     return executeTransferCommand({
       transferId, organizationId: ctx.orgId, operation: "APPROVE",
@@ -139,8 +143,10 @@ export const getTransfers = inventoryAction(
       resource: "StockTransferHistory",
       surface: "actions/inventory/inventoryMovementActions.ts:getTransfers",
     })
+    const site = transferSiteWhere(ctx)
     const data = await listStockTransfers({
       organizationId: ctx.orgId,
+      ...(site ? { managedSite: site } : {}),
       filters,
     })
 

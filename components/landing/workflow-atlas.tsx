@@ -64,7 +64,7 @@ function classNames(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ")
 }
 
-export function WorkflowAtlas() {
+export function WorkflowAtlas({ showBakery = false }: { showBakery?: boolean }) {
   const t = useTranslations("landing.workflowAtlas")
   const locale = useLocale() === "fr" ? "fr" : "en"
   const copy = productCommunicationCopy[locale]
@@ -215,7 +215,7 @@ export function WorkflowAtlas() {
               <p className="workflow-guide-note">{copy.guideNote}</p>
               <a href="#workflow-specialists" className="workflow-specialists-link">{text("Accounting firms & supporting workflows", "Cabinets et parcours complémentaires")}<ArrowRight size={16} aria-hidden="true" /></a>
             </div>
-            <WorkflowStory />
+            <WorkflowStory showBakery={showBakery} />
           </div>
 
           <div

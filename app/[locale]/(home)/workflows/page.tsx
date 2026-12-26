@@ -11,6 +11,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
   })
 }
 
-export default function WorkflowsPage() {
-  return <WorkflowAtlas />
+export default async function WorkflowsPage({ searchParams }: { searchParams: Promise<{ example?: string | string[] }> }) {
+  const { example } = await searchParams
+  return <WorkflowAtlas showBakery={example === "bakery"} />
 }

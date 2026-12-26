@@ -30,6 +30,8 @@ jobs:
           cache: npm
       - name: Validate Workflow Contract Before Installing Dependencies
         run: node scripts/verify-agent-workflow-contract.js
+      - name: Test Stoquify Ship
+        run: node --test scripts/stoquify-ship/*.test.cjs
       - name: Install Dependencies
         run: npm ci
       - name: Test Workflow Contract

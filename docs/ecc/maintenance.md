@@ -56,7 +56,11 @@ Each session also uses an ignored sibling `*.tsconfig.json` extending the source
 config, so Next's generated type paths do not accumulate in `tsconfig.json`.
 
 Each full restart starts cold, so it cannot reuse interrupted output. Webpack
-uses an in-memory cache during development; production caching is unchanged.
+uses an in-memory cache during development. On Windows, production builds write
+a Webpack disk cache only for the standard `.next` output. Custom `NEXT_DIST_DIR`
+builds can take longer and still produce the usual runnable artifacts in their
+output directories. Older `cache/webpack` directories can be removed once the
+corresponding builds and servers have stopped.
 Next's normal Fast Refresh, automatic config restart and signal handlers remain
 in place. Direct `next dev` commands bypass session isolation: use the npm entry
 points for interactive development and new verification scripts.

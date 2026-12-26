@@ -9,6 +9,10 @@ import { DASHBOARD_REQUEST_PATH_HEADER } from "@/lib/security/dashboard-session-
 jest.mock("next/headers", () => ({ headers: jest.fn() }))
 import { getModuleNavigationSnapshot } from "@/services/modules/module-navigation.service"
 jest.mock("@/services/modules/module-navigation.service", () => ({ getModuleNavigationSnapshot: jest.fn() }))
+import { getCommandCenterNavigation } from "@/services/operating-access/operating-access-scope.service"
+jest.mock("@/services/operating-access/operating-access-scope.service", () => ({ getCommandCenterNavigation: jest.fn() }))
+import Sidebar from "@/components/dashboard/Sidebar"
+import Navbar from "@/components/dashboard/Navbar"
 
 jest.mock("@/i18n/routing", () => ({
   localizePath: (href: string, locale: string) => `/${locale}${href}`,
@@ -99,6 +103,7 @@ describe("dashboard layout RBAC shell", () => {
     jest.clearAllMocks()
     ;(headers as jest.Mock).mockResolvedValue(new Headers())
     ;(getModuleNavigationSnapshot as jest.Mock).mockResolvedValue({ visibleModules: ["dashboard"], routes: [] })
+    ;(getCommandCenterNavigation as jest.Mock).mockResolvedValue({ managerActionCenter: false, ownerWarRoom: false })
   })
 
   it("redirects unauthenticated requests to the localized login page", async () => {
@@ -134,7 +139,12 @@ describe("dashboard layout RBAC shell", () => {
 
   it("renders the shell from RBAC context instead of raw BetterAuth claims", async () => {
     mockGetSession.mockResolvedValue(session())
-    mockRequireRbacContext.mockResolvedValue(rbacContext())
+    const context = rbacContext()
+    const commandCenterNavigation = { managerActionCenter: true, ownerWarRoom: false }
+    const moduleNavigation = { visibleModules: ["dashboard", "purchasing"], writableModules: [], newWorkModules: [], routes: [] }
+    mockRequireRbacContext.mockResolvedValue(context)
+    ;(getCommandCenterNavigation as jest.Mock).mockResolvedValue(commandCenterNavigation)
+    ;(getModuleNavigationSnapshot as jest.Mock).mockResolvedValue(moduleNavigation)
 
     render(await DashboardLayout({ children: <div>protected child</div>, params: Promise.resolve({ locale: "en" }) }))
 
@@ -143,6 +153,14 @@ describe("dashboard layout RBAC shell", () => {
     expect(screen.getByText("protected child")).toBeInTheDocument()
     expect(screen.queryByText("raw-org")).not.toBeInTheDocument()
     expect(getModuleNavigationSnapshot).toHaveBeenCalledWith("org-1")
+    expect(getCommandCenterNavigation).toHaveBeenCalledWith(context)
+    for (const shellComponent of [Sidebar, Navbar]) {
+      expect(jest.mocked(shellComponent).mock.calls[0][0].session.user).toMatchObject({
+        permissions: ["dashboard.read"],
+        commandCenterNavigation,
+        moduleNavigation,
+      })
+    }
   })
   it("does not fabricate a navigation snapshot when the service read fails", async () => {
     mockGetSession.mockResolvedValue(session())

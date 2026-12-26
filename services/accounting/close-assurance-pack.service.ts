@@ -24,7 +24,7 @@ import {
 } from "@/services/inventory/inventory-valuation.service";
 import type { ExportClosePackInput, GetRetainedClosePackExportInput, ListClosePackExportsInput } from "./close-assurance.schemas";
 import { assertCloseAssessmentCurrent, deriveCloseAssessmentSelection, lockCloseAssessmentOrderInTx, readCloseAssessmentOrderInTx } from "./close-assessment-order.service";
-import { lockCloseSourceRevisionInTx, closeSourceRevisionMatches, type CloseSourceRevision } from "./close-source-revision.service";
+import { lockCloseSourceRevisionInTx, closeSourceRevisionMatches, onlyLaterReturnsSinceSignedCloseInTx, type CloseSourceRevision } from "./close-source-revision.service";
 import { lockCloseWriteAuthorityInTx, lockClosePackRetrievalAuthorityInTx } from "./close-evidence-acceptance-authority.service";
 
 export type ClosePackExportMode = "DRAFT_NOT_CERTIFIED" | "CERTIFIED";
@@ -2274,6 +2274,10 @@ export async function exportClosePack(
 
     if (mode === "CERTIFIED") {
       if (!sourceRevision || !closeSourceRevisionMatches(run.metadata, sourceRevision)) {
+        if (sourceRevision && await onlyLaterReturnsSinceSignedCloseInTx(tx, run, sourceRevision)) {
+          await authority.revalidate();
+          return { blockedReason: "This period is signed and closed. Retrieve the retained certified export. Later customer returns were posted in an open period." };
+        }
         await recordCloseCertificationInvalidationInTx(tx, organizationId, {
           closeRunId: run.id, sourceModel: "CloseSourceRevision", sourceEventName: "close.source_revision.changed",
           staleReason: "The close source revision is missing or changed. Run a new assessment before certification.",

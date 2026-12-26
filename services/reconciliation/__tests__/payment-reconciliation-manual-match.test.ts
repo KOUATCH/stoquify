@@ -2,10 +2,17 @@ import { Prisma } from "@prisma/client"
 import { db } from "@/prisma/db"
 import { proposeManualMatch, approveManualMatch } from "../payment-reconciliation-run.service"
 import { publishPaymentReconciliationNotification } from "../payment-reconciliation-notifications"
+import { readPaymentReconciliationMatchInTx } from "@/services/purchasing/payment-reconciliation-evidence"
+
+jest.mock("server-only", () => ({}))
+jest.mock("@/services/purchasing/ap-control.service", () => ({}))
+jest.mock("@/services/purchasing/payment-release-evidence", () => ({}))
+jest.mock("@/services/purchasing/supplier-bank-debit-calendar", () => ({}))
+jest.mock("@/services/events/business-event.service", () => ({ hashBusinessPayload: (value: unknown) => JSON.stringify(value) }))
 
 jest.mock("@/prisma/db", () => ({ db: {
   $transaction: jest.fn(), $queryRaw: jest.fn(),
-  providerAccount: { findFirst: jest.fn() }, paymentTransaction: { findFirst: jest.fn() },
+  paymentException: { findMany: jest.fn() }, providerAccount: { findFirst: jest.fn() }, paymentTransaction: { findFirst: jest.fn() },
   providerEvent: { findFirst: jest.fn() }, statementLine: { findFirst: jest.fn() },
   matchRecord: { findFirst: jest.fn(), findMany: jest.fn(), create: jest.fn() }, auditLog: { create: jest.fn() },
   organization: { findFirst: jest.fn() }, tenantModuleConfiguration: { findUnique: jest.fn() },
@@ -15,6 +22,8 @@ jest.mock("../payment-reconciliation-notifications", () => ({ publishPaymentReco
 const mocked = db as unknown as Record<string, Record<string, jest.Mock>> & { $transaction: jest.Mock; $queryRaw: jest.Mock }
 const decimal = (value: string | number) => new Prisma.Decimal(value)
 const now = new Date("2026-09-05T20:00:00Z")
+const origin = { id: "ex1", sourceId: "run1", reconciliationRunId: "run1", updatedAt: now,
+  reconciliationRun: { id: "run1", providerAccountId: "pa1", periodStart: new Date("2026-09-05"), periodEnd: new Date("2026-09-06"), updatedAt: now } }
 const control = (permission: string) => ({ actorPermissions: [permission], lastAuthAt: now, now })
 const input = (extra = {}) => ({ organizationId: "org-1", providerAccountId: "pa1", paymentTransactionId: "p1", providerEventId: "e1", proposedById: "maker", amountMatched: "60.00", currencyCode: "XAF", idempotencyKey: "manual-request-00000001", control: control("payments.reconciliation.match"), ...extra })
 type Row = Record<string, any>
@@ -35,16 +44,17 @@ function approval(row: Row, extra = {}) { return { organizationId: "org-1", prop
 
 beforeEach(() => {
   jest.resetAllMocks(); rows = []
-  provider = { id: "pa1", organizationId: "org-1", currencyCode: "XAF", status: "ACTIVE", archivedAt: null }
-  payment = { id: "p1", organizationId: "org-1", providerAccountId: "pa1", amount: decimal(100), currencyCode: "XAF", direction: "INBOUND", state: "CONFIRMED", providerTransactionId: "txn1", providerReference: "ref1" }
-  event = { id: "e1", organizationId: "org-1", providerAccountId: "pa1", amount: decimal(100), currencyCode: "XAF", direction: "INBOUND", status: "VERIFIED", signatureValid: true, rawPayloadHash: "raw-hash", archivedAt: null }
-  line = { id: "l1", organizationId: "org-1", providerAccountId: "pa1", amount: decimal(100), currencyCode: "XAF", direction: "CREDIT", status: "UNMATCHED", rawLineHash: "line-hash", archivedAt: null }
+  provider = { id: "pa1", providerCode: "mtn-momo", organizationId: "org-1", currencyCode: "XAF", status: "ACTIVE", archivedAt: null }
+  payment = { id: "p1", occurredAt: now, organizationId: "org-1", providerAccountId: "pa1", amount: decimal(100), currencyCode: "XAF", direction: "INBOUND", state: "CONFIRMED", providerTransactionId: "txn1", providerReference: "ref1" }
+  event = { id: "e1", occurredAt: now, receivedAt: now, eventType: "PAYMENT_SUCCEEDED", organizationId: "org-1", providerAccountId: "pa1", amount: decimal(100), currencyCode: "XAF", direction: "INBOUND", status: "VERIFIED", signatureValid: true, rawPayloadHash: "raw-hash", archivedAt: null }
+  line = { id: "l1", occurredAt: now, organizationId: "org-1", providerAccountId: "pa1", amount: decimal(100), currencyCode: "XAF", direction: "CREDIT", status: "UNMATCHED", rawLineHash: "line-hash", archivedAt: null }
   mocked.$transaction.mockImplementation(async work => work(mocked))
   mocked.$queryRaw.mockImplementation(async query => query.sql.includes('"organizations"') ? [{ id: "org-1", requestedModules: [] }] : [{ id: "pa1" }])
   mocked.organization.findFirst.mockResolvedValue({ id: "org-1", requestedModules: [] })
   mocked.tenantModuleConfiguration.findUnique.mockResolvedValue(null)
   mocked.tenantModuleGrant.findMany.mockResolvedValue([])
   mocked.tenantModuleConfigurationCommand.count.mockResolvedValue(0)
+  mocked.paymentException.findMany.mockResolvedValue([origin])
   mocked.providerAccount.findFirst.mockImplementation(async () => provider)
   mocked.paymentTransaction.findFirst.mockImplementation(async () => payment)
   mocked.providerEvent.findFirst.mockImplementation(async () => event)
@@ -55,10 +65,10 @@ beforeEach(() => {
 })
 
 describe("manual reconciliation allocation controls", () => {
-  it("refuses a payment changed during the provider wait before reading or allocating obsolete evidence", async () => {
+  it.each(["payment_transactions", "reconciliation_runs"])("refuses %s changed while waiting for the provider lock", async table => {
     const original = mocked.$queryRaw.getMockImplementation()!
     mocked.$queryRaw.mockImplementation(async query => {
-      if (query.sql.includes("payment_transactions")) throw { code: "P2010", meta: { code: "40001" } }
+      if (query.sql.includes(table)) throw { code: "P2010", meta: { code: "40001" } }
       return original(query)
     })
     await expect(proposed()).rejects.toMatchObject({ code: "CONCURRENCY_CONFLICT" })
@@ -127,7 +137,7 @@ describe("manual reconciliation allocation controls", () => {
   it.each(["REJECTED", "TAMPERED", "ARCHIVED", "RECEIVED"])("rejects provider state %s", async status => {
     event.status = status; await expect(proposed()).rejects.toThrow(); expect(rows).toHaveLength(0)
   })
-  it.each([{ signatureValid: false }, { direction: "OUTBOUND" }, { direction: null }, { archivedAt: now }])("rejects nonauthoritative event %j", async invalid => {
+  it.each([{ eventType: "PAYMENT_FAILED" }, { signatureValid: false }, { direction: "OUTBOUND" }, { direction: null }, { archivedAt: now }])("rejects nonauthoritative event %j", async invalid => {
     Object.assign(event, invalid); await expect(proposed()).rejects.toThrow(); expect(rows).toHaveLength(0)
   })
   it.each(["UNKNOWN", "REVERSAL", "FEE", "DEBIT"])("rejects unsupported statement direction %s for inbound payment", async direction => {
@@ -135,6 +145,79 @@ describe("manual reconciliation allocation controls", () => {
   })
   it.each(["0", "-1", "NaN", "Infinity", "0.001"])("rejects invalid or over-precision amount %s", async amountMatched => {
     await expect(proposed({ amountMatched })).rejects.toThrow(); expect(rows).toHaveLength(0)
+  })
+  it("derives the run and exception from the exact tenant-scoped pair, ignoring caller supplied IDs", async () => {
+    const row = await proposed({ exceptionId: "other", reconciliationRunId: "foreign" })
+    expect(mocked.paymentException.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 2, where: expect.objectContaining({
+      organizationId: "org-1", providerAccountId: "pa1", paymentTransactionId: "p1", providerEventId: "e1", statementLineId: null,
+      reconciliationRun: { is: expect.objectContaining({ organizationId: "org-1", providerAccountId: "pa1", signedAt: null, voidedAt: null }) },
+    }) }))
+    await approveManualMatch(approval(row))
+    for (const record of rows) expect(record).toMatchObject({ reconciliationRunId: "run1", metadata: { exceptionId: "ex1", evidenceRevision: row.metadata.evidenceRevision } })
+  })
+  it.each([[], [origin, origin], [{ ...origin, sourceId: "another" }], [{ ...origin, reconciliationRun: null }]].map(origins => ({ origins })))("holds missing, conflicting or unlinked origins %#", async ({ origins }) => {
+    mocked.paymentException.findMany.mockResolvedValue(origins)
+    await expect(proposed()).rejects.toThrow(/open exception/i)
+    expect(rows).toHaveLength(0)
+  })
+  it("does not approve a revised exception, a changed run, or an out-of-period source", async () => {
+    const row = await proposed()
+    mocked.paymentException.findMany.mockResolvedValueOnce([{ ...origin, updatedAt: new Date(+now + 1) }])
+      .mockResolvedValueOnce([{ ...origin, reconciliationRun: { ...origin.reconciliationRun, updatedAt: new Date(+now + 1) } }])
+    await expect(approveManualMatch(approval(row))).rejects.toThrow(/changed/i)
+    await expect(approveManualMatch(approval(row))).rejects.toThrow(/changed/i)
+    payment.occurredAt = origin.reconciliationRun.periodEnd
+    await expect(approveManualMatch(approval(row))).rejects.toThrow(/open exception/i)
+    expect(rows).toHaveLength(1)
+  })
+  it("rejects conflicting transaction IDs on either source at proposal or approval", async () => {
+    event.providerTransactionId = " txn1 "
+    const current = await proposed()
+    event.providerTransactionId = "txn2"
+    await expect(approveManualMatch(approval(current))).rejects.toThrow(/conflicting provider transaction/i)
+    line.providerTransactionId = "txn3"
+    await expect(proposed({ providerEventId: undefined, statementLineId: line.id, idempotencyKey: "manual-request-00000002" })).rejects.toThrow(/conflicting provider transaction/i)
+    expect(rows).toHaveLength(1)
+  })
+  it("does not renew a proposal under a different run or exception", async () => {
+    const original = await proposed()
+    const renew = () => proposed({ supersedesProposalId: original.id, idempotencyKey: "manual-request-00000002" })
+    mocked.paymentException.findMany.mockResolvedValueOnce([{ ...origin, id: "other" }])
+      .mockResolvedValueOnce([{ ...origin, sourceId: "run2", reconciliationRunId: "run2", reconciliationRun: { ...origin.reconciliationRun, id: "run2" } }])
+    await expect(renew()).rejects.toThrow(/retain the original/i)
+    await expect(renew()).rejects.toThrow(/retain the original/i)
+    expect(rows).toHaveLength(1)
+  })
+  it("requires append-only renewal of an undecided legacy proposal and holds unlinked allocations", async () => {
+    const legacy = await proposed()
+    legacy.reconciliationRunId = null
+    delete legacy.metadata.exceptionId
+    await expect(approveManualMatch(approval(legacy))).rejects.toThrow(/unlinked/i)
+    const fresh = await proposed({ supersedesProposalId: legacy.id, idempotencyKey: "manual-request-00000002" })
+    expect(legacy.reconciliationRunId).toBeNull()
+    expect(fresh.reconciliationRunId).toBe("run1")
+    rows.push({ ...legacy, id: "legacy-approved", status: "APPROVED" })
+    await expect(approveManualMatch(approval(fresh))).rejects.toThrow(/unlinked/i)
+    expect(rows.filter(r => r.status === "APPROVED")).toHaveLength(1)
+  })
+  it("resolves a full statement approval in the supplier proof reader after independent closure", async () => {
+    payment.direction = "OUTBOUND"
+    line.direction = "DEBIT"
+    const row = await proposed({ providerEventId: undefined, statementLineId: line.id, amountMatched: "100.00" })
+    const result = await approveManualMatch(approval(row))
+    const tx = { matchRecord: mocked.matchRecord, reconciliationRun: { findFirst: jest.fn().mockResolvedValue({ ...origin.reconciliationRun, status: "READY_FOR_SIGNOFF" }) },
+      paymentException: { count: jest.fn().mockResolvedValue(0) }, suspenseItem: { count: jest.fn().mockResolvedValue(0) } }
+    const source = { payment: { organizationId: "org-1", amount: decimal(100), currency: "XAF" }, transaction: payment }
+    await expect(readPaymentReconciliationMatchInTx(tx as never, source as never, line.id)).resolves.toMatchObject({ matchId: result.matchId, runId: "run1" })
+  })
+  it("recovers a racing reviewer's serialization retry without a second decision", async () => {
+    const row = await proposed(), winner = await approveManualMatch(approval(row))
+    mocked.$transaction.mockRejectedValueOnce({ code: "P2034" })
+    const rival = approval(row, { approvedById: "checker-2" })
+    await expect(approveManualMatch(rival)).rejects.toMatchObject({ code: "CONCURRENCY_CONFLICT" })
+    await expect(approveManualMatch(rival)).resolves.toMatchObject({ alreadyApplied: true, matchId: winner.matchId })
+    expect(rows).toHaveLength(2)
+    expect(rows[1].matchedById).toBe("checker")
   })
   it("returns the same committed proposal after an exact retry", async () => {
     const first = await proposeManualMatch(input()); const second = await proposeManualMatch(input())
@@ -177,7 +260,7 @@ describe("manual reconciliation allocation controls", () => {
     const replacementInput = input({ idempotencyKey: "replacement-request-0001", supersedesProposalId: old.id })
     const replacement = await proposeManualMatch(replacementInput)
     expect(old.status).toBe("PROPOSED")
-    expect(rows.find(row => row.correctionOfId === old.id)).toMatchObject({ status: "VOIDED", metadata: { replacementProposalId: replacement.matchId } })
+    expect(rows.find(row => row.correctionOfId === old.id)).toMatchObject({ status: "VOIDED", reconciliationRunId: "run1", metadata: { exceptionId: "ex1", replacementProposalId: replacement.matchId } })
     expect(await proposeManualMatch(replacementInput)).toMatchObject({ matchId: replacement.matchId, alreadyApplied: true })
     await expect(approveManualMatch(approval(old))).rejects.toThrow(/decision/i)
     await expect(approveManualMatch(approval(rows.find(row => row.id === replacement.matchId)!))).resolves.toMatchObject({ status: "APPROVED" })

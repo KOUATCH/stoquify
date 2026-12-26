@@ -14,16 +14,18 @@ import type { PayrollPayslipSelfServiceReadModel } from "@/actions/payroll/payro
 import PayrollProofDrawerButton, {
   type PayrollProofDrawerSubject,
 } from "./PayrollProofDrawerButton";
+import { payrollStatusText, payrollUiText } from "./payroll-ui-copy";
 
 type Props = {
   data: PayrollPayslipSelfServiceReadModel | null;
   error?: string | null;
   locale: Locale;
+  canViewPayrollOverview?: boolean;
 };
 
-function dateLabel(value: string | null | undefined) {
-  if (!value) return "Pending";
-  return new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(
+function dateLabel(value: string | null | undefined, locale: Locale) {
+  if (!value) return payrollUiText("Pending", locale);
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(
     new Date(value),
   );
 }
@@ -56,9 +58,18 @@ function statusTone(value: string) {
 }
 
 type PayslipRecord = PayrollPayslipSelfServiceReadModel["payslips"][number];
+const payslipScopeLabels = new Set([
+  "Cameroon CNPS parameters with EXPERT_REVIEWED or REGULATOR_CONFIRMED provenance",
+  "IRPP automation is not claimed by this payslip surface.",
+  "Authority declaration submission adapters are not claimed by this payslip surface.",
+]);
 
-function joinValues(values: string[]) {
-  return values.length ? values.join(", ") : "Pending";
+function scopeLabel(value: string, locale: Locale) {
+  return payslipScopeLabels.has(value) ? payrollUiText(value, locale) : value;
+}
+
+function joinValues(values: string[], locale: Locale) {
+  return values.length ? values.join(", ") : payrollUiText("Pending", locale);
 }
 
 function sourceLinkLabel(link: PayslipRecord["proof"]["sourceLinks"][number]) {
@@ -69,17 +80,20 @@ function sourceLinkLabel(link: PayslipRecord["proof"]["sourceLinks"][number]) {
 function payslipProofSubject(
   payslip: PayslipRecord,
   redactionPolicy: string,
+  locale: Locale,
 ): PayrollProofDrawerSubject {
   const blockers: PayrollProofDrawerSubject["blockers"] = [];
+  const t = (value: string) => payrollUiText(value, locale);
 
   if (payslip.tieOut.paymentStatus !== "SETTLED_OR_RELEASED") {
     blockers.push({
       id: "PAYSLIP_PAYMENT_EVIDENCE_PENDING",
       severity: "medium",
-      title: "Payment evidence is not fully settled",
-      detail: `Current payment status is ${payslip.tieOut.paymentStatus}.`,
-      nextAction:
-        "Payroll/payment operators must complete settlement proof; employee self-service remains read-only.",
+      title: t("Payment evidence is not fully settled"),
+      detail: locale === "fr"
+        ? `Statut actuel du paiement : ${payrollStatusText(payslip.tieOut.paymentStatus, locale)}.`
+        : `Current payment status is ${payslip.tieOut.paymentStatus}.`,
+      nextAction: t("Payroll/payment operators must complete settlement proof; employee self-service remains read-only."),
     });
   }
 
@@ -90,11 +104,9 @@ function payslipProofSubject(
     blockers.push({
       id: "PAYSLIP_LEDGER_TIE_OUT_PENDING",
       severity: "high",
-      title: "Ledger tie-out is incomplete",
-      detail:
-        "This payslip is missing a posted ledger batch or posted business event reference.",
-      nextAction:
-        "Payroll/accounting operators must complete posting proof before close certification.",
+      title: t("Ledger tie-out is incomplete"),
+      detail: t("This payslip is missing a posted ledger batch or posted business event reference."),
+      nextAction: t("Payroll/accounting operators must complete posting proof before close certification."),
     });
   }
 
@@ -102,13 +114,14 @@ function payslipProofSubject(
     id: `payroll-payslip:${payslip.id}`,
     label: payslip.payslipNumber,
     status: payslip.status,
+    stateDescription: t("Sensitive payroll proof is limited to service-redacted hashes, statuses, and aggregates."),
     source: "services/payroll/payslip-self-service.service.ts",
     rows: [
       { label: "Period", value: payslip.period.name },
-      { label: "Period start", value: dateLabel(payslip.period.periodStart) },
-      { label: "Period end", value: dateLabel(payslip.period.periodEnd) },
-      { label: "Pay date", value: dateLabel(payslip.period.payDate) },
-      { label: "Issued at", value: dateLabel(payslip.issuedAt) },
+      { label: "Period start", value: dateLabel(payslip.period.periodStart, locale) },
+      { label: "Period end", value: dateLabel(payslip.period.periodEnd, locale) },
+      { label: "Pay date", value: dateLabel(payslip.period.payDate, locale) },
+      { label: "Issued at", value: dateLabel(payslip.issuedAt, locale) },
       {
         label: "Gross",
         value: money(payslip.amounts.grossAmount, payslip.amounts.currency),
@@ -135,7 +148,7 @@ function payslipProofSubject(
         ),
       },
       { label: "Currency", value: payslip.amounts.currency },
-      { label: "Immutable status", value: payslip.proof.immutableStatus },
+      { label: "Immutable status", value: payrollStatusText(payslip.proof.immutableStatus, locale) },
       { label: "Document hash", value: payslip.proof.documentHash },
       { label: "Archive URI", value: payslip.proof.archiveUri },
       { label: "Archive manifest", value: payslip.proof.archiveManifestHash },
@@ -151,17 +164,17 @@ function payslipProofSubject(
       },
       {
         label: "Country capability",
-        value: payslip.countryPack.capabilityStatus,
+        value: payrollStatusText(payslip.countryPack.capabilityStatus, locale),
       },
       {
         label: "Unsupported claims",
-        value: joinValues(payslip.countryPack.unsupportedClaims),
+        value: joinValues(payslip.countryPack.unsupportedClaims.map((claim) => scopeLabel(claim, locale)), locale),
       },
       {
         label: "Payroll run",
         value: `${payslip.tieOut.runNumber} / ${payslip.tieOut.payrollRunId}`,
       },
-      { label: "Run status", value: payslip.tieOut.runStatus },
+      { label: "Run status", value: payrollStatusText(payslip.tieOut.runStatus, locale) },
       { label: "Run line", value: payslip.tieOut.runLineId },
       {
         label: "Run line document hash",
@@ -173,18 +186,18 @@ function payslipProofSubject(
         label: "Posted business event",
         value: payslip.tieOut.postedBusinessEventId,
       },
-      { label: "Payment status", value: payslip.tieOut.paymentStatus },
+      { label: "Payment status", value: payrollStatusText(payslip.tieOut.paymentStatus, locale) },
       {
         label: "Payment evidence",
-        value: joinValues(payslip.tieOut.paymentEvidenceHashes),
+        value: joinValues(payslip.tieOut.paymentEvidenceHashes, locale),
       },
       {
         label: "Declaration evidence",
-        value: joinValues(payslip.tieOut.declarationEvidenceHashes),
+        value: joinValues(payslip.tieOut.declarationEvidenceHashes, locale),
       },
       { label: "Line count", value: payslip.lines.length },
       ...payslip.proof.sourceLinks.map((link, index) => ({
-        label: `Source link ${index + 1}`,
+        label: `${t("Source link")} ${index + 1}`,
         value: sourceLinkLabel(link),
       })),
     ],
@@ -192,26 +205,24 @@ function payslipProofSubject(
     redactions: [
       {
         field: "payroll.otherEmployeePayslips",
-        reason:
-          "The drawer is scoped to the authenticated employee; other employee payslips are never loaded into this read model.",
+        reason: t("The drawer is scoped to the authenticated employee; other employee payslips are never loaded into this read model."),
         policy: redactionPolicy,
       },
       {
         field: "payroll.personLevelAmounts",
-        reason:
-          "Payslip self-service exposes only service-scoped employee values and uses the payroll amount redaction policy when access is restricted.",
+        reason: t("Payslip self-service exposes only service-scoped employee values and uses the payroll amount redaction policy when access is restricted."),
         policy: redactionPolicy,
       },
     ],
   };
 }
 
-function Badge({ value }: { value: string }) {
+function Badge({ value, locale }: { value: string; locale: Locale }) {
   return (
     <span
       className={`inline-flex min-h-7 max-w-full items-center rounded-md border px-2.5 py-1 text-xs font-semibold ${statusTone(value)}`}
     >
-      <span className="truncate">{value}</span>
+      <span className="break-words">{payrollStatusText(value, locale)}</span>
     </span>
   );
 }
@@ -244,10 +255,11 @@ function Metric({
   );
 }
 
-function EmptyState({ title, body }: { title: string; body: string }) {
+function EmptyState({ title, body, page = false }: { title: string; body: string; page?: boolean }) {
+  const Heading = page ? "h1" : "h2";
   return (
     <section className="rounded-lg border border-white/10 bg-white/[0.05] p-5 text-slate-200">
-      <h2 className="text-base font-semibold text-white">{title}</h2>
+      <Heading className="text-base font-semibold text-white">{title}</Heading>
       <p className="mt-1 text-sm text-slate-400">{body}</p>
     </section>
   );
@@ -257,14 +269,16 @@ export default function PayrollPayslipSelfService({
   data,
   error,
   locale,
+  canViewPayrollOverview = false,
 }: Props) {
+  const t = (value: string) => payrollUiText(value, locale);
   if (error) {
     return (
       <section className="rounded-lg border border-rose-400/30 bg-rose-950/30 p-5 text-rose-50">
         <div className="flex items-start gap-3">
           <LockKeyhole className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
           <div className="min-w-0">
-            <h1 className="text-base font-semibold">Payslips unavailable</h1>
+            <h1 className="text-base font-semibold">{t("Payslips unavailable")}</h1>
             <p className="mt-1 break-words text-sm text-rose-100">{error}</p>
           </div>
         </div>
@@ -273,7 +287,7 @@ export default function PayrollPayslipSelfService({
   }
 
   if (!data) {
-    return <EmptyState title="Payslips" body="No payslip data is available." />;
+    return <EmptyState title={t("My payslips")} body={t("No payslip data is available.")} page />;
   }
 
   return (
@@ -281,45 +295,51 @@ export default function PayrollPayslipSelfService({
       <section className="flex flex-col gap-3 border-b border-white/10 pb-4 xl:flex-row xl:items-end xl:justify-between">
         <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-normal text-cyan-200">
-            Employee self-service
+            {t("Employee self-service")}
           </p>
           <h1 className="mt-1 text-2xl font-bold text-white sm:text-3xl">
-            My payslips
+            {t("My payslips")}
           </h1>
           <p className="mt-2 max-w-4xl text-sm text-slate-300">
             {data.employee.displayName} / {data.employee.employeeNumber}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Badge value={data.redaction.payrollAmounts.mode} />
-          <Link
-            href={localizePath("/dashboard/payroll", locale)}
-            className="inline-flex min-h-9 items-center justify-center rounded-lg border border-white/12 bg-white/10 px-3 text-sm font-semibold text-white transition hover:bg-white/15"
-          >
-            Payroll
-          </Link>
+          <Badge value={data.redaction.payrollAmounts.mode} locale={locale} />
+          {canViewPayrollOverview ? (
+            <Link
+              href={localizePath("/dashboard/payroll", locale)}
+              className="inline-flex min-h-9 items-center justify-center rounded-lg border border-white/12 bg-white/10 px-3 text-sm font-semibold text-white transition hover:bg-white/15"
+            >
+              {t("Payroll overview")}
+            </Link>
+          ) : null}
         </div>
       </section>
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric
-          label="Payslips"
+          label={t("Payslips")}
           value={data.summary.payslipCount}
           icon={FileText}
         />
         <Metric
-          label="Latest issue"
-          value={dateLabel(data.summary.latestIssuedAt)}
+          label={t("Latest issue")}
+          value={dateLabel(data.summary.latestIssuedAt, locale)}
           icon={CalendarDays}
         />
         <Metric
-          label="Payment evidence"
+          label={t("Payment evidence")}
           value={
-            data.employee.paymentDestinationApproved ? "Approved" : "Pending"
+            payrollStatusText(data.employee.paymentDestinationApproved ? "Approved" : "Pending", locale)
           }
           icon={Banknote}
         />
-        <Metric label="Proof state" value="Immutable" icon={ShieldCheck} />
+        <Metric
+          label={t("Proof state")}
+          value={t(data.summary.emittedPayslipCount > 0 ? "Immutable" : "Unavailable")}
+          icon={ShieldCheck}
+        />
       </section>
 
       {data.payslips.length ? (
@@ -335,16 +355,16 @@ export default function PayrollPayslipSelfService({
                     <h2 className="truncate text-base font-semibold text-white">
                       {payslip.payslipNumber}
                     </h2>
-                    <Badge value={payslip.status} />
-                    <Badge value={payslip.tieOut.paymentStatus} />
+                    <Badge value={payslip.status} locale={locale} />
+                    <Badge value={payslip.tieOut.paymentStatus} locale={locale} />
                   </div>
-                  <p className="mt-1 truncate text-sm text-slate-400">
-                    {payslip.period.name} / {dateLabel(payslip.period.payDate)}
+                  <p className="mt-1 break-words text-sm text-slate-400">
+                    {payslip.period.name} / {dateLabel(payslip.period.payDate, locale)}
                   </p>
                 </div>
                 <div className="min-w-0 text-right">
                   <p className="text-xs font-semibold uppercase tracking-normal text-slate-400">
-                    Net payable
+                    {t("Net payable")}
                   </p>
                   <p className="mt-1 break-words text-xl font-bold text-white">
                     {money(
@@ -358,7 +378,7 @@ export default function PayrollPayslipSelfService({
               <div className="grid gap-4 p-4 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
                 <div className="min-w-0 rounded-lg border border-white/10 bg-white/[0.04]">
                   <div className="border-b border-white/10 px-4 py-3">
-                    <h3 className="text-sm font-semibold text-white">Lines</h3>
+                    <h3 className="text-sm font-semibold text-white">{t("Lines")}</h3>
                   </div>
                   <div className="divide-y divide-white/10">
                     {payslip.lines.map((line) => (
@@ -367,11 +387,11 @@ export default function PayrollPayslipSelfService({
                         className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto]"
                       >
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold text-white">
+                          <p className="break-words text-sm font-semibold text-white">
                             {line.label}
                           </p>
                           <p className="mt-1 truncate text-xs text-slate-500">
-                            {line.code} / {line.category}
+                            {line.code} / {payrollStatusText(line.category, locale)}
                           </p>
                         </div>
                         <p className="text-sm font-semibold text-slate-100">
@@ -386,12 +406,14 @@ export default function PayrollPayslipSelfService({
                   <div className="border-b border-white/10 px-4 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-white">
-                        Proof
+                        {t("Proof")}
                       </h3>
                       <PayrollProofDrawerButton
+                        locale={locale}
                         subject={payslipProofSubject(
                           payslip,
                           data.redaction.payrollAmounts.policy,
+                          locale,
                         )}
                       />
                     </div>
@@ -399,7 +421,7 @@ export default function PayrollPayslipSelfService({
                   <dl className="divide-y divide-white/10">
                     <div className="grid gap-2 px-4 py-3 sm:grid-cols-[170px_minmax(0,1fr)]">
                       <dt className="text-xs font-semibold uppercase tracking-normal text-slate-400">
-                        Document hash
+                        {t("Document hash")}
                       </dt>
                       <dd className="min-w-0 break-all text-sm text-slate-100">
                         {payslip.proof.documentHash}
@@ -407,7 +429,7 @@ export default function PayrollPayslipSelfService({
                     </div>
                     <div className="grid gap-2 px-4 py-3 sm:grid-cols-[170px_minmax(0,1fr)]">
                       <dt className="text-xs font-semibold uppercase tracking-normal text-slate-400">
-                        Archive hash
+                        {t("Archive hash")}
                       </dt>
                       <dd className="min-w-0 break-all text-sm text-slate-100">
                         {payslip.proof.archiveManifestHash}
@@ -415,20 +437,20 @@ export default function PayrollPayslipSelfService({
                     </div>
                     <div className="grid gap-2 px-4 py-3 sm:grid-cols-[170px_minmax(0,1fr)]">
                       <dt className="text-xs font-semibold uppercase tracking-normal text-slate-400">
-                        Ledger batch
+                        {t("Ledger batch")}
                       </dt>
                       <dd className="min-w-0 break-all text-sm text-slate-100">
-                        {payslip.tieOut.ledgerPostingBatchId ?? "Pending"}
+                        {payslip.tieOut.ledgerPostingBatchId ?? t("Pending")}
                       </dd>
                     </div>
                     <div className="grid gap-2 px-4 py-3 sm:grid-cols-[170px_minmax(0,1fr)]">
                       <dt className="text-xs font-semibold uppercase tracking-normal text-slate-400">
-                        Country scope
+                        {t("Country scope")}
                       </dt>
                       <dd className="min-w-0 text-sm text-slate-100">
                         <div className="flex flex-wrap gap-2">
-                          <Badge value={payslip.countryPack.countryCode} />
-                          <Badge value={payslip.countryPack.capabilityStatus} />
+                          <Badge value={payslip.countryPack.countryCode} locale={locale} />
+                          <Badge value={payslip.countryPack.capabilityStatus} locale={locale} />
                         </div>
                       </dd>
                     </div>
@@ -444,7 +466,7 @@ export default function PayrollPayslipSelfService({
                   />
                   {payslip.countryPack.supportedScope.map((item) => (
                     <span key={item} className="max-w-full break-words">
-                      {item}
+                      {scopeLabel(item, locale)}
                     </span>
                   ))}
                 </div>
@@ -454,8 +476,8 @@ export default function PayrollPayslipSelfService({
         </section>
       ) : (
         <EmptyState
-          title="Payslips"
-          body="No emitted payslips were found for this employee profile."
+          title={t("Payslips")}
+          body={t("No emitted payslips were found for this employee profile.")}
         />
       )}
     </main>

@@ -81,6 +81,7 @@ function receivableDocument(input: {
 
 function mockClient(documents: unknown[] = [], entries: unknown[] = []) {
   return {
+    $queryRaw: jest.fn().mockResolvedValueOnce([{ installed: true }]).mockResolvedValue([]),
     customerReceivableDocument: {
       findMany: jest.fn().mockResolvedValue(documents),
     },
@@ -91,6 +92,29 @@ function mockClient(documents: unknown[] = [], entries: unknown[] = []) {
 }
 
 describe("getCustomerAROpenItems", () => {
+  it("distinguishes a previously received customer credit from new cash", async () => {
+    const document = receivableDocument({ id: "document-1", documentNumber: "INV-1", orderNumber: "SO-1",
+      invoiceDate: "2026-06-01", dueDate: "2026-06-30", total: "10", paid: "10", unpaid: "0", status: CustomerReceivableDocumentStatus.PAID })
+    const client = mockClient([document], [ledgerEntry({ id: "entry-credit", credit: decimal("10") })])
+    client.$queryRaw.mockResolvedValue([{ documentId: "document-1", ledgerId: "entry-credit", operation: "APPLY", amount: decimal("10") }])
+    const result = await getCustomerAROpenItems({ organizationId: "org-1", client: client as never })
+    expect(result.items[0]).toMatchObject({ paidAmount: "0.00", appliedCustomerCreditAmount: "10.00", openAmount: "0.00",
+      allocations: [expect.objectContaining({ ledgerEntryId: "entry-credit", receiptCreditOperation: "APPLY" })] })
+  })
+
+  it("shows merchandise credits independently of cash and ties both to the original invoice", async () => {
+    const document = receivableDocument({
+      id: "document-1", documentNumber: "INV-1", orderNumber: "O-1", invoiceDate: "2026-06-10",
+      dueDate: "2026-08-01", total: "120.00", paid: "10.00", unpaid: "30.51",
+      lifecycleStates: [{ version: 3, status: CustomerReceivableDocumentStatus.PARTIALLY_PAID, paidAmount: decimal("10.00"),
+        unpaidAmount: decimal("30.51"), stateHash: "credit-state", metadata: { deliveryCreditV1: { creditedAmount: "79.49" } } }],
+    })
+    const result = await getCustomerAROpenItems({ organizationId: "org-1", client: mockClient([document]) as never })
+    expect(result.items[0]).toMatchObject({ paidAmount: "10.00", creditedAmount: "79.49", allocatedAmount: "89.49",
+      openAmount: "30.51", openingAmount: "120.00", status: "partial" })
+    expect(result.summariesByCurrency[0]).toMatchObject({ totalAllocated: "89.49", totalOpen: "30.51" })
+  })
+
   it("derives statement-ready partial, settled, and overdue items from posted lifecycle state", async () => {
     const client = mockClient(
       [

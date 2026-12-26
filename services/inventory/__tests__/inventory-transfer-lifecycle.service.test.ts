@@ -6,6 +6,7 @@ import { recordBusinessEventInTx, markBusinessEventAppliedInTx, hashBusinessPayl
 import { transitionStockTransfer, transferWorkflowAvailability } from "../inventory-transfer-lifecycle.service"
 import type { TransferCommand } from "@/types/transferLifecycle"
 
+jest.mock("../transfer-site-authority", () => ({ assertTransferSiteAuthorityInTx: jest.fn() }))
 jest.mock("@/prisma/db", () => ({ db: { $transaction: jest.fn() } }))
 jest.mock("@/services/accounting/periods.service", () => ({ getOpenPeriodForDate: jest.fn() }))
 jest.mock("@/services/events/business-event.service", () => ({
@@ -61,7 +62,10 @@ beforeEach(() => {
   jest.clearAllMocks(); commandNumber = 0; state = fixture()
   ;(getOpenPeriodForDate as jest.Mock).mockResolvedValue({ id: "period" })
   tx = {
-    $queryRaw: jest.fn(async (sql: { values: unknown[] }) => sql.values.includes("org") && sql.values.includes("transfer") ? [{ id: "transfer" }] : []),
+    $queryRaw: jest.fn(async (query: { sql: string; values: unknown[] }) => {
+      if (query.sql.includes('FROM "items"')) return state.transfer.lines.map(line => line.item)
+      return query.values.includes("org") && query.values.includes("transfer") ? [{ id: "transfer" }] : []
+    }),
     stockTransfer: {
       findFirst: jest.fn(async ({ where }: any) => where.organizationId === state.transfer.organizationId && where.id === state.transfer.id ? clone(state.transfer) : null),
       update: jest.fn(async ({ data }: any) => { apply(state.transfer, data); state.transfer.updatedAt = new Date(state.transfer.updatedAt.getTime() + 1); return clone(state.transfer) }),
@@ -198,6 +202,14 @@ it("rolls back dispatch when stock is insufficient or a stock version changed", 
   expect(state.levels[0].quantityOnHand.toNumber()).toBe(10)
 })
 
+it("refuses stale availability that would dispatch protected units", async () => {
+  state.transfer.status = "APPROVED"; state.transfer.approvedById = "checker"
+  state.levels[0].quantityReserved = decimal(6)
+  await expect(transitionStockTransfer(command("DISPATCH"))).rejects.toThrow("Reconcile the protected stock")
+  expect(state.events).toHaveLength(0)
+  expect(tx.inventoryLevel.updateMany).not.toHaveBeenCalled()
+})
+
 it("rolls back source and event when the destination write fails", async () => {
   state.transfer.status = "APPROVED"; state.transfer.approvedById = "checker"
   tx.inventoryLevel.updateMany.mockImplementationOnce(async ({ data }: any) => { apply(state.levels[0], data); return { count: 1 } })
@@ -231,6 +243,7 @@ it("requires evidence for legacy in-transit records", async () => {
 it("preserves the complete dispatched carrying value across fractional partial receipts", async () => {
   state.transfer.status = "APPROVED"; state.transfer.approvedById = "checker"
   state.transfer.lines[0].requestedQuantity = decimal(10)
+  state.levels[0].quantityReserved = decimal(0)
   state.levels[0].quantityAvailable = decimal(10)
   state.levels[0].totalValue = decimal("1000.03")
   await transitionStockTransfer(command("DISPATCH"))

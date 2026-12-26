@@ -1,9 +1,13 @@
 import { Prisma, SupplierInvoiceStatus, SupplierPaymentStatus } from "@prisma/client"
 import { BusinessRuleError } from "@/services/_shared/action-errors"
+import { assertInvoiceOnlyCreditEvidence } from "./invoice-only-credit-evidence"
+import { readSupplierInvoiceReversalEvidence } from "./supplier-invoice-reversal-evidence"
 
-type Invoice = Prisma.SupplierInvoiceGetPayload<{ include: { paymentAllocations: { include: { supplierPayment: true } }; supplierCreditNotes: true } }>
+type Invoice = Prisma.SupplierInvoiceGetPayload<{ include: { paymentAllocations: { include: { supplierPayment: true } }; supplierCreditNotes: true } }> & {
+  invoiceOnlyCredits?: Prisma.SupplierInvoiceCreditGetPayload<{ include: { lines: true } }>[]
+}
 type Payment = Prisma.SupplierPaymentGetPayload<Record<string, never>>
-type LedgerClient = Pick<Prisma.TransactionClient, "supplierLedgerEntry" | "supplierPayment">
+type LedgerClient = Pick<Prisma.TransactionClient, "supplierLedgerEntry" | "supplierPayment" | "businessEvent" | "ledgerPostingBatch" | "journalEntry" | "accountingSourceLink">
 export type APMovement = { state: "not_recognized" | "recorded" | "unverified"; amount: string | null }
 export type APCurrencyTotals = { currency: string; invoiceTotal: string; paidTotal: string | null; creditTotal: string | null; openPayable: string | null; releasedPaymentTotal: string | null; unverifiedCount: number }
 const posted = new Set<SupplierInvoiceStatus>(["POSTED", "PAYMENT_PENDING", "PAID"])
@@ -13,6 +17,7 @@ const zero = () => new Prisma.Decimal(0)
 /** Current operational supplier-ledger evidence; not a general-ledger or historical balance certificate. */
 export async function resolveAPHistoryFinancials(client: LedgerClient, organizationId: string, invoices: Invoice[], payments: Payment[], recordedThrough: Date, defaultCurrency: string, evidenceLimit?: number) {
   const invoiceBalances = new Map<string, { paid: string; credits: string; outstanding: string } | null>()
+  const reversedInvoiceDates = new Map<string, string>()
   const paymentSources = new Map(payments.map(row => [row.id, row]))
   for (const invoice of invoices) for (const allocation of invoice.paymentAllocations) paymentSources.set(allocation.supplierPayment.id, allocation.supplierPayment)
   const notes = invoices.flatMap(row => row.supplierCreditNotes)
@@ -59,9 +64,22 @@ export async function resolveAPHistoryFinancials(client: LedgerClient, organizat
   for (const invoice of invoices) {
     invoiceBalances.set(invoice.id, null)
     const totals = group(invoice.currency); totals.document = totals.document.plus(invoice.total)
+    if (invoice.status === "CANCELLED" && invoice.reversalBusinessEventId) {
+      const reversal = await readSupplierInvoiceReversalEvidence(client, invoice)
+      if (!reversal || new Date(reversal.occurredAt) > recordedThrough || invoice.paymentAllocations.length ||
+        invoice.supplierCreditNotes.length || (invoice.invoiceOnlyCredits?.length ?? 0) > 0) {
+        totals.invoiceUnknown++
+        movements.set(`invoice:${invoice.id}`, { state: "unverified", amount: null })
+      } else {
+        reversedInvoiceDates.set(invoice.id, reversal.postingDate)
+        invoiceBalances.set(invoice.id, { paid: "0.00", credits: "0.00", outstanding: "0.00" })
+        movements.set(`invoice:${invoice.id}`, { state: "recorded", amount: "0.00" })
+      }
+      continue
+    }
     const recognized = posted.has(invoice.status)
     const evidence = valid("SUPPLIER_INVOICE", invoice, invoice.total, invoice.invoiceDate, "PURCHASE", true)
-    const cleanDraft = !recognized && !entries("SUPPLIER_INVOICE", invoice.id).length && !invoice.postedBusinessEventId && !invoice.ledgerPostingBatchId && invoice.amountPaid.eq(0) && !invoice.supplierCreditNotes.length && !invoice.paymentAllocations.length
+    const cleanDraft = !recognized && !entries("SUPPLIER_INVOICE", invoice.id).length && !invoice.postedBusinessEventId && !invoice.ledgerPostingBatchId && invoice.amountPaid.eq(0) && !invoice.supplierCreditNotes.length && !invoice.paymentAllocations.length && !invoice.invoiceOnlyCredits?.length
     movements.set(`invoice:${invoice.id}`, recognized && evidence ? {state: "recorded", amount: invoice.total.toFixed(2)} : cleanDraft ? {state: "not_recognized", amount: "0.00"} : {state: "unverified", amount: null})
     if (cleanDraft) continue
     if (!recognized || !evidence) {totals.invoiceUnknown++; continue}
@@ -79,6 +97,18 @@ export async function resolveAPHistoryFinancials(client: LedgerClient, organizat
       if (reversal && !invoice.supplierCreditNotes.some(original => original.id === note.reversalOfSupplierCreditNoteId && original.direction === "CORRECTION" && original.total.eq(note.total))) {verified = false; continue}
       credits = reversal ? credits.minus(note.total) : credits.plus(note.total)
     }
+    for (const credit of invoice.invoiceOnlyCredits ?? []) {
+      if (credit.organizationId !== organizationId || credit.supplierInvoiceId !== invoice.id ||
+        credit.supplierId !== invoice.supplierId || credit.currency !== invoice.currency || credit.createdAt > recordedThrough ||
+        credit.creditDate > recordedThrough) { verified = false; continue }
+      try {
+        await assertInvoiceOnlyCreditEvidence(client, credit)
+        credits = credits.plus(credit.total)
+      } catch (error) {
+        if (!(error instanceof BusinessRuleError)) throw error
+        verified = false
+      }
+    }
     if (!paid.eq(invoice.amountPaid)) verified = false
     if (!verified) {totals.invoiceUnknown++; continue}
     invoiceBalances.set(invoice.id, { paid: paid.toFixed(2), credits: credits.toFixed(2), outstanding: invoice.total.minus(paid).minus(credits).toFixed(2) })
@@ -92,5 +122,5 @@ export async function resolveAPHistoryFinancials(client: LedgerClient, organizat
   }
   if (!groups.size) group(defaultCurrency)
   const currencyTotals: APCurrencyTotals[] = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, g]) => ({currency, invoiceTotal: g.document.toFixed(2), paidTotal: g.invoiceUnknown ? null : g.paid.toFixed(2), creditTotal: g.invoiceUnknown ? null : g.credits.toFixed(2), openPayable: g.invoiceUnknown ? null : g.remainder.toFixed(2), releasedPaymentTotal: g.paymentUnknown ? null : g.payments.toFixed(2), unverifiedCount: g.invoiceUnknown + g.paymentUnknown}))
-  return {movements, currencyTotals, invoiceBalances, unverifiedCount: currencyTotals.reduce((sum, row) => sum + row.unverifiedCount, 0)}
+  return {movements, currencyTotals, invoiceBalances, reversedInvoiceDates, unverifiedCount: currencyTotals.reduce((sum, row) => sum + row.unverifiedCount, 0)}
 }

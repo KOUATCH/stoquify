@@ -6,6 +6,7 @@ jest.mock("next/cache", () => ({
 
 jest.mock("@/lib/security/auth-session", () => ({
   requireFreshAuth: jest.fn(),
+  requireSession: jest.fn(async () => ({ claims: { userId: "actor-1", tenantId: "org-trusted", sessionId: "session-1", sessionToken: "token-1" } })),
   FreshAuthRequiredError: class FreshAuthRequiredError extends Error {},
 }))
 
@@ -72,13 +73,13 @@ function context(permission: string) {
 }
 
 function result(version: number) {
-  return { order: { id: "order-1", locationId: "loc-1", version }, replayed: false }
+  return { order: { id: "order-1", orderNumber: "DO-1", locationId: "loc-1", status: "DRAFT", version }, replayed: false }
 }
 
 describe("delivery order-to-cash actions", () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    mockRequireFreshAuth.mockResolvedValue({ claims: { lastAuthAt: Date.now() } })
+    mockRequireFreshAuth.mockResolvedValue({ claims: { userId: "actor-1", tenantId: "org-trusted", lastAuthAt: Date.now() } })
     mockObserveModuleAccess.mockResolvedValue({ allowed: true, wouldBlock: false })
     mockCreate.mockResolvedValue(result(0))
     mockConfirm.mockResolvedValue(result(1))
@@ -154,6 +155,18 @@ describe("delivery order-to-cash actions", () => {
       organizationId: "org-trusted",
       actorId: "actor-1",
     }))
+  })
+
+  it("returns the held amount to the warehouse and scopes the customer's balance to current financial readers", async () => {
+    mockRequirePermission.mockResolvedValue(context("inventory.levels.adjust"))
+    const creditHold = { reason: "CREDIT_LIMIT", amount: "72.00", currency: "XAF", creditLimit: "100.00", currentBalance: "10.00", otherExposure: "30.00" }
+    const input = { commandId: "issue-held", salesOrderId: "order-1", expectedVersion: 1 }
+    mockIssue.mockResolvedValue({ ...result(1), creditHold, mayViewCreditDetails: false })
+    const warehouse = await postDeliveryGoodsIssueAction(input)
+    expect(warehouse.data?.creditHold).toEqual({ reason: "CREDIT_LIMIT", amount: "72.00", currency: "XAF" })
+    mockIssue.mockResolvedValue({ ...result(1), creditHold, mayViewCreditDetails: true })
+    const financialReader = await postDeliveryGoodsIssueAction(input)
+    expect(financialReader.data?.creditHold).toEqual(creditHold)
   })
 
   it("fails closed when the sales module is not entitled", async () => {

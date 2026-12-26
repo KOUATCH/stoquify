@@ -7,14 +7,14 @@ type List = Extract<Awaited<ReturnType<typeof listPurchaseAuthoringAction>>, { o
 type Save = { id: string; expectedRevision: number; title: string; content: PurchaseAuthoringContent }
 type Reply<T> = { ok: true; data: T } | { ok: false; code: string }
 class ActionRejected extends Error {}
-// The enclosing form is keyed by server actor + organization. Nothing is stored
-// in local/session storage; only acknowledged server saves survive navigation.
-export function usePurchaseAuthoring(getContent: () => PurchaseAuthoringContent, restore: (content: PurchaseAuthoringContent) => void) {
+// Store only the prepared draft identity before asking the server to create.
+export function usePurchaseAuthoring(getContent: () => PurchaseAuthoringContent, restore: (content: PurchaseAuthoringContent) => void, storageKey?: string) {
   const [current, setCurrent] = useState<PurchaseAuthoringView | null>(null)
   const [list, setList] = useState<List | null>(null)
   const [busy, setBusy] = useState(false), [uncertain, setUncertain] = useState(false), [code, setCode] = useState<string | null>(null)
   const [title, setTitle] = useState("")
   const alive = useRef(true), working = useRef(false), pendingSave = useRef<Save | null>(null)
+  const pendingCreate = useRef<string | null>(null)
   const callbacks = useRef({ getContent, restore }); callbacks.current = { getContent, restore }
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const run = useCallback(async (work: () => Promise<void>) => {
@@ -23,21 +23,40 @@ export function usePurchaseAuthoring(getContent: () => PurchaseAuthoringContent,
     try { await work() } catch (error) { if (alive.current && !(error instanceof ActionRejected)) setCode("UNAVAILABLE") }
     finally { working.current = false; if (alive.current) setBusy(false) }
   }, [])
-  const accept = <T,>(reply: Reply<T>): T => {
+  const accept = useCallback(<T,>(reply: Reply<T>): T => {
     if (!reply.ok) { if (alive.current) setCode(reply.code); throw new ActionRejected() }
     return reply.data
-  }
-  const adopt = (value: PurchaseAuthoringView, restoreContent = false) => {
+  }, [])
+  const adopt = useCallback((value: PurchaseAuthoringView, restoreContent = false) => {
     if (!alive.current) return
     setCurrent(value); setTitle(value.title); setUncertain(false); pendingSave.current = null
+    if (pendingCreate.current === value.id && (value.receipt || value.status === "DISCARDED")) {
+      pendingCreate.current = null
+      if (storageKey) {
+        try { sessionStorage.removeItem(storageKey) } catch { /* The pending key can still resolve on reload. */ }
+      }
+    }
     if (restoreContent) callbacks.current.restore(value.content)
-  }
+  }, [storageKey])
   const refresh = useCallback((beforeId?: string) => run(async () => {
     const reply = await listPurchaseAuthoringAction(beforeId ? { beforeId } : {})
     if (!alive.current) return
     if (reply.ok) setList(reply.data); else { setCode(reply.code); setList(null) }
   }), [run])
-  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    const restorePending = async () => {
+      try {
+        pendingCreate.current = storageKey ? sessionStorage.getItem(storageKey) : null
+      } catch {
+        // Creation separately verifies that it can retain the request.
+      }
+      if (pendingCreate.current) setUncertain(true)
+      await refresh()
+      const id = pendingCreate.current
+      if (id && alive.current) await run(async () => adopt(accept(await getPurchaseAuthoringAction({ id })), true))
+    }
+    void restorePending()
+  }, [accept, adopt, refresh, run, storageKey])
   const save = async () => {
     if (!list?.writesEnabled || (current && current.status !== "ACTIVE")) throw new Error("UNAVAILABLE")
     const input = pendingSave.current ?? { id: current?.id ?? crypto.randomUUID(), expectedRevision: current?.revision ?? 0, title, content: callbacks.current.getContent() }
@@ -53,7 +72,7 @@ export function usePurchaseAuthoring(getContent: () => PurchaseAuthoringContent,
     const value = accept(await getPurchaseAuthoringAction({ id })); adopt(value, true)
   })
   const check = () => run(async () => {
-    const id = pendingSave.current?.id ?? current?.id
+    const id = pendingCreate.current ?? pendingSave.current?.id ?? current?.id
     if (!id) return
     const reply = await getPurchaseAuthoringAction({ id })
     if (!reply.ok && reply.code === "NOT_FOUND" && pendingSave.current) { if (alive.current) setCode("SAVE_NOT_FOUND"); return }
@@ -73,6 +92,10 @@ export function usePurchaseAuthoring(getContent: () => PurchaseAuthoringContent,
       value = accept(await getPurchaseAuthoringAction({ id: value.id })); adopt(value, true)
     }
     if (!alive.current || value.status !== "PREPARED") return
+    if (storageKey) {
+      try { sessionStorage.setItem(storageKey, value.id) } catch { /* The prepared draft can still be reopened from saved work. */ }
+    }
+    pendingCreate.current = value.id
     setUncertain(true)
     const result = accept(await createPurchaseOrderFromAuthoringAction({ id: value.id, expectedRevision: value.revision }))
     adopt(result)
@@ -86,5 +109,5 @@ export function usePurchaseAuthoring(getContent: () => PurchaseAuthoringContent,
   })
   return { current, list, busy, uncertain, code, title, setTitle, refresh, save: saveNow, resume, check, create, discard,
     canSave: !!list?.writesEnabled && (!current || current.status === "ACTIVE") && !busy,
-    locked: busy || uncertain || (!!current && current.status !== "ACTIVE"), requestReference: pendingSave.current?.id ?? current?.id }
+    locked: busy || uncertain || (!!current && current.status !== "ACTIVE"), requestReference: pendingCreate.current ?? pendingSave.current?.id ?? current?.id }
 }

@@ -1,3 +1,4 @@
+import { siteSupplyProjectionEnabled } from "@/services/inventory/site-shortage-feature"
 import { ItemOverview } from "@/components/inventory/items/ItemOverview"
 import { DashboardRouteState } from "@/components/dashboard/DashboardRouteState"
 import { canUsePermission } from "@/lib/security/rbac"
@@ -29,7 +30,7 @@ export default async function ItemOverviewPage({ params, searchParams }: { param
         message={locale === "fr" ? "Cet article n’est pas disponible dans votre organisation." : "This item is not available in your organization."}
         primaryLabel={locale === "fr" ? "Retour aux articles" : "Back to items"}
         primaryHref={localizePath("/dashboard/inventory/items", locale)} />
-      return <ItemOverview item={item} locale={locale}
+      return <ItemOverview item={item} locale={locale} organizationId={context.orgId} showProjectedSupply={siteSupplyProjectionEnabled()}
         canEdit={canUsePermission(context, "inventory.items.update")}
         canViewSuppliers={canUsePermission(context, "purchases.suppliers.read")}
         canViewMovements={canUsePermission(context, "inventory.levels.read")} />

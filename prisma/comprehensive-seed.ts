@@ -41,7 +41,8 @@ import {
   TransferStatus,
   UnitType,
 } from "@prisma/client";
-import { PERMISSIONS } from "../lib/permissions";
+import { purchasePermissions } from "../config/permissions";
+import { PERMISSIONS, ROLE_TEMPLATES } from "../lib/permissions";
 import { DEFAULT_POSTING_RULES } from "../services/accounting/default-posting-rules";
 import { CAMEROON_PAYMENT_PROVIDER_CODES } from "../services/regulatory/country-packs/cameroon.constants";
 import { resolveCameroonStandardVatRateBps } from "../services/regulatory/country-packs/resolve";
@@ -72,7 +73,9 @@ const resolveDemoPassword = () => {
 const REGISTER_WORKFLOW_MODULES = [
   "POS",
   "Sales",
+  "Commercial Agents",
   "Inventory",
+  "Purchasing",
   "Accounting",
   "Finance",
   "Payment reconciliation",
@@ -503,7 +506,7 @@ const ROLE_DEFINITIONS = [
     nameEn: "Super Admin",
     nameFr: "Super administrateur",
     description: "Full system access with all permissions.",
-    permissions: ["*", ...ALL_PERMISSIONS],
+    permissions: [...ROLE_TEMPLATES.SUPER_ADMIN.permissions],
     email: "super.admin@stockflow.test",
     firstName: "Amina",
     lastName: "Ngono",
@@ -513,7 +516,7 @@ const ROLE_DEFINITIONS = [
     nameEn: "Admin",
     nameFr: "Administrateur",
     description: "Organization administrator with complete business access.",
-    permissions: ALL_PERMISSIONS,
+    permissions: uniquePermissions([...ALL_PERMISSIONS, ...purchasePermissions]),
     email: "admin@stockflow.test",
     firstName: "Marc",
     lastName: "Dubois",

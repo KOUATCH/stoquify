@@ -4,8 +4,10 @@ import { useQuery } from "@tanstack/react-query"
 
 import {
   getComplianceCenterKernelSnapshotAction,
+  getComplianceSubmissionQueueAction,
   type ComplianceCenterKernelSnapshot,
 } from "@/actions/compliance/compliance-center.actions"
+import type { ComplianceSubmissionQueueInput } from "@/services/compliance/submission-queue.contract"
 
 export type ComplianceCenterQueryInput = {
   countryCode?: string
@@ -49,11 +51,13 @@ export function useComplianceCenter(options: {
   input?: ComplianceCenterQueryInput
   initialData?: ComplianceCenterKernelSnapshot | null
   enabled?: boolean
+  organizationId?: string
+  actorId?: string
 } = {}) {
   const input = options.input ?? {}
 
   return useQuery({
-    queryKey: complianceCenterKeys.dashboard(input),
+    queryKey: [...complianceCenterKeys.dashboard(input), options.actorId, options.organizationId],
     queryFn: async () =>
       unwrapComplianceCenterActionResult(
         await getComplianceCenterKernelSnapshotAction({
@@ -65,6 +69,19 @@ export function useComplianceCenter(options: {
     enabled: options.enabled ?? true,
     staleTime: 30_000,
     refetchInterval: 45_000,
+  })
+}
+
+export function useComplianceSubmissionQueue(
+  input: ComplianceSubmissionQueueInput,
+  scope: { actorId?: string; organizationId?: string; enabled: boolean },
+) {
+  return useQuery({
+    queryKey: [...complianceCenterKeys.all, "submission-queue", scope.actorId, scope.organizationId, input],
+    queryFn: async () => unwrapComplianceCenterActionResult(await getComplianceSubmissionQueueAction(input)),
+    enabled: scope.enabled,
+    retry: false,
+    staleTime: 30_000,
   })
 }
 

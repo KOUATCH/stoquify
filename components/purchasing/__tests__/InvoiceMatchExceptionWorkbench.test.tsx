@@ -6,7 +6,7 @@ import en from "@/messages/en.json"
 import fr from "@/messages/fr.json"
 let mockLocale: "en"|"fr" = "en"
 const mockT=(key:string)=>key.split('.').reduce((value:any,part)=>value[part],(mockLocale==='en'?en:fr).invoiceMatchException)
-jest.mock("next-intl",()=>({useLocale:()=>mockLocale,useTranslations:()=>mockT}))
+jest.mock("next-intl",()=>({useLocale:()=>mockLocale,useTranslations:(scope:string)=>scope === "invoiceMatchComparison" ? (key: string) => key.split(".").reduce<unknown>((value, part) => (value as Record<string, unknown>)[part], (mockLocale === "fr" ? fr : en).invoiceMatchComparison) : mockT}))
 jest.mock("lucide-react",()=>({X:()=>null,AlertTriangle:()=>null,CheckCircle2:()=>null,History:()=>null}))
 jest.mock("@/actions/purchasing/invoice-match-exception.actions",()=>({loadInvoiceMatchException:jest.fn(),loadInvoiceMatchExceptionHistory:jest.fn(),reviewInvoiceMatchException:jest.fn(),submitInvoiceMatchException:jest.fn()}))
 jest.mock("@/actions/security/step-up-auth.actions",()=>({stepUpWithPasswordAction:jest.fn()}))
@@ -48,3 +48,13 @@ test('blocked evidence cannot be confirmed',async()=>{(reviewInvoiceMatchExcepti
 test('query failure does not masquerade as empty data',async()=>{(loadInvoiceMatchException as jest.Mock).mockResolvedValue({success:false,code:'DATABASE_UNAVAILABLE'});show();expect(await screen.findByRole('alert')).toHaveTextContent(mockT('loadFailed'));expect(screen.queryByText(mockT('empty'))).toBeNull()})
 test('password assurance is required and never persisted',async()=>{(reviewInvoiceMatchException as jest.Mock).mockResolvedValue({success:true,data:{...preview,requiresFreshAuth:true}});(stepUpWithPasswordAction as jest.Mock).mockResolvedValue({success:true});show();await review();expect(within(screen.getByRole('dialog')).getByRole('button',{name:mockT('confirm')})).toBeDisabled();fireEvent.change(screen.getByLabelText(mockT('password')),{target:{value:'private-password'}});fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:mockT('confirm')}));expect(await screen.findByText(mockT('outcomes.OPEN'))).toBeVisible();expect(JSON.stringify(sessionStorage)).not.toContain('private-password')})
 test('rejection needs an explanation before review',async()=>{show('review');await form('review');fireEvent.change(screen.getByLabelText(mockT('decision')),{target:{value:'REJECT'}});fireEvent.click(screen.getByRole('button',{name:mockT('review')}));expect(await screen.findByRole('alert')).toHaveTextContent(mockT('invalid'));expect(reviewInvoiceMatchException).not.toHaveBeenCalled()})
+
+test('a focused invoice filters the authorized queue without choosing a new decision', async () => {
+  render(<InvoiceMatchExceptionWorkbench organizationId="org" actorId="actor" kind="review" initialInvoiceId="invoice" />)
+  expect(await screen.findByRole('radio')).not.toBeChecked()
+  expect(loadInvoiceMatchException).toHaveBeenCalledWith(expect.objectContaining({ kind: 'review', invoiceId: 'invoice' }))
+  expect(screen.getByRole('link', { name: mockT('allInvoices') })).toHaveAttribute('href', '/en/dashboard/purchases/payables/exceptions/review')
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(reviewInvoiceMatchException).not.toHaveBeenCalled()
+  expect(loadInvoiceMatchExceptionHistory).not.toHaveBeenCalled()
+})

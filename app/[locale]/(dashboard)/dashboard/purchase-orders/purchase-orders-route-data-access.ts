@@ -53,6 +53,20 @@ export const purchaseOrdersRouteCatalog: PurchaseOrdersRouteSurface[] = [
     },
   },
   {
+    key: "purchase-orders-exceptions",
+    route: "/dashboard/purchase-orders/exceptions",
+    resource: "PurchasingExceptions",
+    title: "Purchasing exceptions",
+    permissions: ["purchases.orders.read", "purchasing.ap.invoice.view", "purchasing.ap.invoice.prepare"],
+    permissionMode: "any",
+    module: {
+      moduleSlug: "purchasing",
+      surface: "/dashboard/purchase-orders/exceptions",
+      accessIntent: "read",
+      mode: "enforce",
+    },
+  },
+  {
     key: "purchase-orders-detail",
     route: "/dashboard/purchase-orders/[id]",
     resource: "PurchaseOrder",

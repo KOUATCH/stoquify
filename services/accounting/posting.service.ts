@@ -305,6 +305,12 @@ export async function postJournalEntry(
     if (entry.sourceType !== AccountingSourceType.MANUAL) {
       throw new BusinessRuleError("Source-owned journals must be posted through their source workflow")
     }
+    for (const line of entry.lines) {
+      const receipt = line.metadata as Prisma.JsonObject | null
+      if (receipt?.agentReceiptKey && (actorId === receipt.cashierId || actorId === entry.createdById)) {
+        throw new ForbiddenError("An independent reviewer must post this commercial agent receipt.")
+      }
+    }
 
     // Revalidate persisted drafts, including drafts created before the FX fix.
     // An invalid historical draft needs an explicit correction; posting must
@@ -487,7 +493,8 @@ export async function reverseJournalEntry(
       include: {
         journal: true,
         period: true,
-        lines: { include: { account: true }, orderBy: { lineNumber: "asc" } },
+        lines: { include: { account: true, commercialAgentDepositProof: { select: { id: true } },
+          commercialAgentRepaymentProof: { select: { id: true } } }, orderBy: { lineNumber: "asc" } },
         reversedByEntries: { select: { id: true } },
         postingBatch: true,
       },
@@ -538,6 +545,12 @@ export async function reverseJournalEntry(
         },
       })
       return { sourceOwnedBlocked: original.sourceType }
+    }
+    if (original.lines.some((line) => line.commercialAgentDepositProof)) {
+      throw new BusinessRuleError("This receipt is evidence for a reconciled commercial agent deposit. Any correction must preserve both the receipt and the deposit allocation.")
+    }
+    if (original.lines.some((line) => line.commercialAgentRepaymentProof)) {
+      throw new BusinessRuleError("This receipt is retained evidence of an agent shortage repayment. Review the charge and repayment together before any correction.")
     }
     const resolution = await tx.paymentReconciliationInboxItem.findFirst({ where: { organizationId, source: "SUSPENSE_POST",
       idempotencyKey: `suspense-resolution-clearing:${original.id}` }, select: { id: true } })

@@ -34,7 +34,11 @@ export function CloseEvidenceInvestigationPanel({ periodId, locale, writable = f
   const [saved, setSaved] = useState("")
   const generation = useRef(0), heading = useRef<HTMLHeadingElement>(null), error = useRef<HTMLParagraphElement>(null)
   const referenceKey = draftIdentity ? `close-recovery-reference:v1:${[draftIdentity.organizationId, draftIdentity.actorId, periodId].map(encodeURIComponent).join(":")}` : ""
-  useEffect(() => { generation.current++; setResult(null); setFailed(false); setBusy(false); setSaved(""); return () => { generation.current++ } }, [periodId, locale])
+  useEffect(() => {
+    const invalidate = () => { generation.current++ }
+    invalidate(); setResult(null); setFailed(false); setBusy(false); setSaved("")
+    return invalidate
+  }, [periodId, locale])
   useEffect(() => {
     if (!referenceKey) return
     try {

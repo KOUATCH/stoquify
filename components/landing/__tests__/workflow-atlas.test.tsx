@@ -120,6 +120,24 @@ describe("WorkflowAtlas role-conditioned outcomes", () => {
 
 
 describe("Workflow visual stories", () => {
+  it("opens the Bakery example with both the workstation and product photos", () => {
+    const { container, getByRole } = render(<WorkflowStory showBakery />)
+    expect(getByRole("button", { name: "Bakery" })).toHaveAttribute("aria-pressed", "true")
+    expect(getByRole("img", { name: "A bakery counter with a Stoquify workstation" }))
+      .toHaveAttribute("src", "/landing/cinematic/bakery-screen-v2.webp")
+    const photos = Array.from(container.querySelectorAll("#workflow-story-panel .bakery-gallery img"))
+    expect(photos.map(photo => photo.getAttribute("src"))).toEqual([
+      "/landing/cinematic/delicious-bakes-editorial/02-pastries-and-doughnuts.webp",
+      "/landing/cinematic/delicious-bakes-editorial/03-cakes.webp",
+      "/landing/cinematic/delicious-bakes-editorial/04-ice-cream-and-gelato.webp",
+      "/landing/cinematic/delicious-bakes-editorial/05-bread.webp",
+      "/landing/cinematic/delicious-bakes-editorial/06-savory-counter.webp",
+    ])
+
+    fireEvent.click(getByRole("button", { name: "Pharmacy" }))
+    expect(container.querySelector(".bakery-gallery")).not.toBeInTheDocument()
+  })
+
   it("switches business context while keeping the selected controls and destination links aligned", () => {
     const { container, getByRole } = render(<WorkflowStory />)
     expect(getByRole("button", { name: "Retail & locations" })).toHaveAttribute("aria-pressed", "true")

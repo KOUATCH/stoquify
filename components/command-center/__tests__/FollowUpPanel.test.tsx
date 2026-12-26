@@ -10,6 +10,17 @@ import {
 import { FollowUpPanel } from "../FollowUpPanel";
 import * as actions from "@/actions/command-center/follow-up.actions";
 import type { FollowUpData } from "@/services/command-center/contracts";
+
+jest.mock("next-intl/routing", () => ({ defineRouting: (value: unknown) => value }));
+jest.mock("@/actions/command-center/follow-up.actions", () => ({
+  getCommandCenterFollowUps: jest.fn(),
+  changeCommandCenterFollowUp: jest.fn(),
+  reviewCommandCenterFollowUps: jest.fn(),
+  getCommandCenterCandidates: jest.fn().mockResolvedValue({ success: true, data: [] }),
+  saveCommandCenterPreference: jest.fn(),
+  acknowledgeCommandCenterNotice: jest.fn(),
+}));
+
 const load = actions.getCommandCenterFollowUps as jest.Mock,
   change = actions.changeCommandCenterFollowUp as jest.Mock,
   review = actions.reviewCommandCenterFollowUps as jest.Mock;
@@ -57,6 +68,7 @@ function data(): FollowUpData {
 }
 beforeEach(() => {
   jest.clearAllMocks();
+  window.history.replaceState({}, "", "/");
   load.mockResolvedValue({ success: true, data: data() });
   Object.defineProperty(crypto, "randomUUID", {
     configurable: true,
@@ -72,7 +84,7 @@ it.each(["digest", "manager", "owner"] as const)(
       expect(load).toHaveBeenCalledWith(expect.objectContaining({ center })),
     );
     if (center === "digest")
-      fireEvent.click(screen.getByRole("checkbox", { name: "Assigned to me" }));
+      fireEvent.change(await screen.findByLabelText("Work view"), { target: { value: "all" } });
     expect(await screen.findByText("Stock availability")).toBeInTheDocument();
   },
 );
@@ -237,8 +249,33 @@ it("requires the full visible scope before recording review", async () => {
     name: "Record review of these follow-ups",
   });
   expect(review).toBeDisabled();
-  fireEvent.click(screen.getByRole("checkbox", { name: "Assigned to me" }));
+  fireEvent.change(screen.getByLabelText("Work view"), { target: { value: "all" } });
   expect(review).not.toBeDisabled();
+});
+
+it("restores the waiting view, retains location on a view change, and keeps review scoped to all items", async () => {
+  window.history.replaceState({}, "", "/en/dashboard/daily-digest?followUpLocation=branch&followUpView=waiting");
+  const projection = data();
+  projection.items[0].ownerId = projection.actorId;
+  projection.items.push({
+    ...projection.items[0],
+    id: "waiting",
+    source: "suspense",
+    coordination: "WAITING",
+    ownerId: "other",
+  });
+  load.mockResolvedValue({ success: true, data: projection });
+
+  render(<FollowUpPanel {...props} center="digest" />);
+  expect(await screen.findByText("Payment suspense")).toBeInTheDocument();
+  expect(screen.queryByText("Stock availability")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Record review of these follow-ups" })).toBeDisabled();
+
+  fireEvent.change(screen.getByLabelText("Work view"), { target: { value: "mine" } });
+  expect(screen.getByText("Stock availability")).toBeInTheDocument();
+  expect(screen.queryByText("Payment suspense")).not.toBeInTheDocument();
+  expect(new URLSearchParams(window.location.search).get("followUpLocation")).toBe("branch");
+  expect(review).not.toHaveBeenCalled();
 });
 it("reloads authorized location selection without retaining old rows", async () => {
   load.mockResolvedValue({

@@ -76,7 +76,7 @@ function csvRow(values: readonly unknown[]) {
   return values.map(safeCsvValue).join(",")
 }
 
-function itemRow(item: AROpenItem) {
+function itemRow(item: AROpenItem, includeCredit: boolean, includeReceiptCredit: boolean) {
   return csvRow([
     item.documentNumber,
     item.documentVersion,
@@ -95,6 +95,8 @@ function itemRow(item: AROpenItem) {
     item.evidenceGrade,
     item.documentHash,
     item.stateHash,
+    ...(includeCredit ? [item.paidAmount, item.creditedAmount ?? "0.00"] : []),
+    ...(includeReceiptCredit ? [item.appliedCustomerCreditAmount ?? "0.00"] : []),
   ])
 }
 
@@ -109,6 +111,8 @@ export function buildAROpenItemsExportCsv(input: {
   summariesByCurrency: AROpenItemCurrencySummary[]
   items: AROpenItem[]
 }) {
+  const includeReceiptCredit = input.items.some(item => item.appliedCustomerCreditAmount !== undefined)
+  const includeCredit = includeReceiptCredit || input.items.some(item => item.creditedAmount !== undefined)
   const manifest = [
     csvRow(["manifest", "stoquify_customer_ar_open_items"]),
     csvRow(["organization_id", input.organizationId ?? ""]),
@@ -138,8 +142,8 @@ export function buildAROpenItemsExportCsv(input: {
   return [
     ...manifest,
     "",
-    csvRow(CSV_HEADERS),
-    ...input.items.map(itemRow),
+    csvRow([...CSV_HEADERS, ...(includeCredit ? ["cash_paid_amount", "credited_amount"] : []), ...(includeReceiptCredit ? ["applied_customer_credit_amount"] : [])]),
+    ...input.items.map(item => itemRow(item, includeCredit, includeReceiptCredit)),
   ].join("\r\n")
 }
 

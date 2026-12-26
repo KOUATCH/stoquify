@@ -13,7 +13,9 @@ import CreateItemPage from "../page"
 
 jest.mock("@/app/[locale]/(dashboard)/dashboard/inventory/inventory-route-access", () => ({
   routeByKey: jest.fn(() => ({ key: "inventory-test" })),
-  withInventorySurfaceAccess: jest.fn(({ onAllowed }) => onAllowed({ orgId: "org-1" }, "en")),
+  withInventorySurfaceAccess: jest.fn(({ onAllowed }) => onAllowed({
+    orgId: "org-1", permissions: ["inventory.items.create"],
+  }, "en")),
 }))
 
 jest.mock("@/actions/item/items", () => ({ createItemAction: jest.fn() }))
@@ -80,7 +82,7 @@ describe("inventory item create page", () => {
     mockGetOrganizationSettingsForOrg.mockResolvedValue({ currency: "XOF" })
   })
 
-  it("observes inventory access before loading reference data", async () => {
+  it("opens the create-only wizard, observing inventory access before authorized reference reads", async () => {
     render(await CreateItemPage())
 
     expect(mockObserveModuleAccess).toHaveBeenCalledWith({
@@ -96,6 +98,7 @@ describe("inventory item create page", () => {
     expect(mockObserveModuleAccess.mock.invocationCallOrder[0]).toBeLessThan(
       mockGetOrgCategories.mock.invocationCallOrder[0],
     )
+    expect(mockGetOrgTaxRates).not.toHaveBeenCalled()
     const wizard = screen.getByTestId("create-item-wizard")
     expect(wizard).toHaveAttribute("data-currency", "XOF")
     expect(wizard).toHaveAttribute("data-locale", "fr")

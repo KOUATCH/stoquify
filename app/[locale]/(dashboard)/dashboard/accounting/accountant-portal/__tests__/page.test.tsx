@@ -81,7 +81,7 @@ describe("AccountantPortalPage", () => {
 
     expect(mockCheckPermission).toHaveBeenCalledWith("accounting.audit.read")
     expect(mockGetAccountantPortalAction).toHaveBeenCalledWith({ limit: 12, clientOrganizationId: undefined })
-    expect(screen.getByRole("heading", { name: "Accountant Portal" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Portail comptable" })).toBeInTheDocument()
     expect(screen.getByText("Ledger evidence ready")).toBeInTheDocument()
     expect(screen.getByText("Locale: fr")).toBeInTheDocument()
   })

@@ -129,6 +129,31 @@ model Verification {
 }
 
 model User {
+  tradeQuoteLosses TradeQuoteLoss[]
+  tradeQuoteAuthorities TradeQuoteAuthority[]
+  tradeQuotePublications TradeQuotePublication[]
+  tradeQuoteConversions TradeQuoteConversion[]
+  agentChangeRequests CommercialAgentChange[] @relation("AgentChangeRequester")
+  shortageRequests CommercialAgentShortage[] @relation("ShortageRequester")
+  shortageReviews CommercialAgentShortage[] @relation("ShortageReviewer")
+  agentChangeReviews CommercialAgentChange[] @relation("AgentChangeReviewer")
+  agentAssignmentsMade CommercialAgentAssignment[] @relation("AgentAssigner")
+  agentAssignmentsSupervised CommercialAgentAssignment[] @relation("AgentSupervisor")
+  agentCasesOpened CommercialAgentCase[] @relation("AgentCaseOpener")
+  agentCasesResolved CommercialAgentCase[] @relation("AgentCaseResolver")
+  agentRecalls CommercialAgentRecall[]
+  approvedAgentCarryovers        CommercialAgentCarryover[]
+  changedAgentActivities         CommercialAgentActivity[]
+  resolvedAgentExceptions        CommercialAgentSettlement[] @relation("AgentExceptionResolver")
+  createdCommercialAgents        CommercialAgent[]                  @relation("CommercialAgentCreator")
+  commercialAgentDispatches      CommercialAgentDispatch[]          @relation("CommercialAgentDispatcher")
+  submittedCommercialSettlements CommercialAgentSettlement[]        @relation("CommercialAgentSettlementSubmitter")
+  reviewedCommercialSettlements  CommercialAgentSettlement[]        @relation("CommercialAgentSettlementReviewer")
+  preparedReceiptCredits         CustomerReceiptCredit[]
+  appliedReceiptCredits          CustomerReceiptCreditApplication[]
+  receiptCreditEvents            CustomerReceiptCreditEvent[]
+  preparedSupplierReturnReviews  SupplierPaymentReturnReview[]      @relation("FinanceReturnActor")
+  shortageDecisions              SiteShortageDecision[]             @relation("ShortageDecisionActor")
   firmAdvisoryRevisions FirmAdvisoryRevision[]
   practiceActorRevisions FirmPracticeRevision[] @relation("PracticeActor")
   practiceSubjectRevisions FirmPracticeRevision[] @relation("PracticeSubject")
@@ -223,9 +248,15 @@ model User {
 
   // Audit
   auditLogs                    AuditLog[]
+  siteReorderPointChanges       SiteReorderPointChange[]
+  reportedTransferShortages     StockTransferShortage[]      @relation("ReportedTransferShortages")
+  confirmedTransferShortages    StockTransferShortage[]      @relation("ConfirmedTransferShortages")
+  transferShortageEvents        StockTransferShortageEvent[]
   passwordHistory              PasswordHistory[]
   createdCashShortagePolicies  CashShortagePolicy[] @relation("CashShortagePolicyCreatedBy")
   approvedCashShortagePolicies CashShortagePolicy[] @relation("CashShortagePolicyApprovedBy")
+  preparedSupplierBankCalendars SupplierBankDebitCalendar[]  @relation("SupplierBankCalendarPreparer")
+  approvedSupplierBankCalendars SupplierBankDebitCalendar[]  @relation("SupplierBankCalendarApprover")
 
   importedStatementFiles       StatementFile[]     @relation("StatementFileImportedBy")
   matchedPaymentRecords        MatchRecord[]       @relation("MatchRecordMatchedBy")
@@ -238,11 +269,9 @@ model User {
   stockCountsApproved          StockCountSession[] @relation("StockCountApprovedBy")
   stockCountsPosted            StockCountSession[] @relation("StockCountPostedBy")
 
-  @@index([organizationId])
-  @@index([organizationId, isActive])
-  @@index([email])
-  @@index([phone])
-  @@unique([organizationId, id])
+  reportedTransferDamages          StockTransferDamage[]      @relation("ReportedTransferDamages")
+  reviewedTransferDamages          StockTransferDamage[]      @relation("ReviewedTransferDamages")
+  transferDamageEvents             StockTransferDamageEvent[]
   firmEngagementsOwned FirmEngagement[] @relation("FirmEngagementOwner")
   firmEngagementsCreated FirmEngagement[] @relation("FirmEngagementCreator")
   firmEngagementAssignments FirmEngagementAssignment[] @relation("FirmEngagementStaff")
@@ -252,10 +281,14 @@ model User {
   firmEngagementLinks FirmEngagementGrantLink[]
   firmEngagementMandates FirmEngagementGrantLink[] @relation("FirmLinkedAccountant")
 
+  @@unique([organizationId, id])
   @@unique([id, organizationId])
+  @@index([organizationId])
+  @@index([organizationId, isActive])
+  @@index([email])
+  @@index([phone])
   @@map("users")
 }
-
 
 // Decision and application are separate. History is retained in AuditLog.
 // The migration also enforces one open request per task and state constraints.
@@ -316,6 +349,8 @@ model Role {
 // ============================================================
 
 model Organization {
+  commercialAgents            CommercialAgent[]
+  customerReceiptCredits      CustomerReceiptCredit[]
   hrisHandoffPackages HrisPayrollHandoffPackage[]
   hrisHandoffReceipts HrisPayrollHandoffReceipt[]
   commandCenterNotices CommandCenterNotice[]
@@ -371,6 +406,7 @@ model Organization {
   customers                         Customer[]
   customerLocations                 CustomerLocation[]
   purchaseOrders                    PurchaseOrder[]
+  purchaseDeliveries                PurchaseDelivery[]
   salesOrders                       SalesOrder[]
   stockAdjustments                  StockAdjustment[]
   stockTransfers                    StockTransfer[]
@@ -508,6 +544,7 @@ model Organization {
   purchaseReturns                         PurchaseReturn[]
   purchaseReturnLines                     PurchaseReturnLine[]
   supplierCreditNotes                     SupplierCreditNote[]
+  supplierInvoiceCredits                  SupplierInvoiceCredit[]
   supplierCreditNoteLines                 SupplierCreditNoteLine[]
   threeWayMatches                         ThreeWayMatch[]
   supplierPayments                        SupplierPayment[]
@@ -572,6 +609,20 @@ enum InviteStatus {
 }
 
 model Location {
+  tradeQuoteAuthorities TradeQuoteAuthority[]
+  tradeQuotePricePolicies TradeQuotePricePolicy[]
+  transformationPolicies TransformationPolicy[]
+  stockClaims InventoryStockClaim[]
+  tradeQuoteVersions TradeQuoteVersion[]
+  agentAssignedSources CommercialAgentAssignment[] @relation("AgentAssignedSource")
+  agentAssignedSites CommercialAgentAssignment[] @relation("AgentAssignedSite")
+  agentCases CommercialAgentCase[]
+  commercialAgentCustody     CommercialAgent[]           @relation("CommercialAgentCustody")
+  commercialAgentQuarantine  CommercialAgent[]           @relation("CommercialAgentQuarantine")
+  commercialAgentDispatches  CommercialAgentDispatch[]   @relation("CommercialAgentDispatchSource")
+  commercialAgentSettlements CommercialAgentSettlement[] @relation("CommercialAgentSettlementSite")
+  customerReceiptCredits     CustomerReceiptCredit[]
+  shortageDecisions          SiteShortageDecision[]      @relation("ShortageDecisionDestination")
   id   String       @id @default(cuid())
   name String // tenant-specific naming (proper noun), no i18n needed
   code String
@@ -600,6 +651,7 @@ model Location {
   transfersFrom              StockTransfer[]             @relation("TransferFrom")
   transfersTo                StockTransfer[]             @relation("TransferTo")
   purchaseOrders             PurchaseOrder[]
+  purchaseDeliveries         PurchaseDelivery[]
   salesOrders                SalesOrder[]
   customerLocations          CustomerLocation[]
   stockAdjustments           StockAdjustment[]
@@ -618,6 +670,8 @@ model Location {
   stockCountLines            StockCountLine[]
   branchDailyCloseRuns       BranchDailyCloseRun[]
   hrisPositions              HrisPosition[]
+
+  transferDamages StockTransferDamage[]
 
   @@unique([organizationId, code])
   @@unique([organizationId, id])
@@ -874,6 +928,9 @@ enum TaxType {
 }
 
 model Item {
+  tradeQuotePricePolicies TradeQuotePricePolicy[]
+  agentCases CommercialAgentCase[]
+  agentRecalls CommercialAgentRecall[]
   id      String  @id @default(cuid())
   slug    String
   sku     String
@@ -945,6 +1002,7 @@ model Item {
   supplierItems ItemSupplier[]
 
   // Order lines
+  commercialAgentDispatchLines CommercialAgentDispatchLine[]
   purchaseOrderLines   PurchaseOrderLine[]
   salesOrderLines      SalesOrderLine[]
   adjustmentLines      StockAdjustmentLine[]
@@ -977,7 +1035,104 @@ model Item {
 // INVENTORY
 // ============================================================
 
+enum SiteReorderPointMode {
+  INHERIT
+  OVERRIDE
+}
+
+model SiteShortageDecision {
+  id                 String   @id
+  organizationId     String
+  itemId             String
+  locationId         String
+  actorId            String
+  requestId          String
+  requestHash        String
+  reviewRevision     String
+  review             Json
+  generation         Int
+  previousDecisionId String?
+  kind               String
+  purchaseOrderId    String?
+  stockTransferId    String?
+  draftRequestId     String?
+  nativeLineId       String?
+  documentNumber     String
+  quantity           Decimal  @db.Decimal(12, 3)
+  createdAt          DateTime @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"))
+
+  level        InventoryLevel            @relation("ShortageDecisionLevel", fields: [itemId, locationId], references: [itemId, locationId], onDelete: Restrict, onUpdate: Restrict, map: "site_shortage_decision_level_fk")
+  destination  Location                  @relation("ShortageDecisionDestination", fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "site_shortage_decision_site_fk")
+  actor        User                      @relation("ShortageDecisionActor", fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "site_shortage_decision_actor_fk")
+  purchase     PurchaseOrder?            @relation("ShortageDecisionPurchase", fields: [organizationId, purchaseOrderId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "site_shortage_decision_po_fk")
+  transfer     StockTransfer?            @relation("ShortageDecisionTransfer", fields: [organizationId, stockTransferId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "site_shortage_decision_transfer_fk")
+  previous     SiteShortageDecision?     @relation("PriorShortageDecision", fields: [previousDecisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "site_shortage_decision_previous_fk")
+  following    SiteShortageDecision[]    @relation("PriorShortageDecision")
+  draftRequest SiteShortageDraftRequest? @relation(fields: [draftRequestId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "site_shortage_decision_group_fk")
+
+  @@unique([organizationId, requestId], map: "site_shortage_decision_request_key")
+  @@unique([organizationId, itemId, locationId, generation], map: "site_shortage_decision_generation_key")
+  @@unique([draftRequestId, itemId], map: "site_shortage_decision_group_item_key")
+  @@unique([draftRequestId, nativeLineId], map: "site_shortage_decision_group_line_key")
+  @@index([purchaseOrderId], map: "site_shortage_decision_po_idx")
+  @@index([stockTransferId], map: "site_shortage_decision_transfer_idx")
+  @@map("site_shortage_decisions")
+}
+
+model SiteShortageDraftRequest {
+  id             String                 @id
+  organizationId String
+  locationId     String
+  actorId        String
+  requestId      String
+  requestHash    String
+  kind           String
+  documentId     String
+  documentNumber String
+  grouped        Boolean
+  lineCount      Int
+  reviewedInput  Json?
+  createdAt      DateTime               @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"))
+  decisions      SiteShortageDecision[]
+
+  @@unique([organizationId, requestId], map: "site_shortage_group_request_key")
+  @@unique([organizationId, kind, documentId], map: "site_shortage_group_document_key")
+  @@map("site_shortage_draft_requests")
+}
+
+model SupplierPaymentReturnReview {
+  id                  String   @id
+  organizationId      String
+  paymentId           String   @unique
+  providerAccountId   String
+  originalDebitLineId String   @unique
+  statementLineId     String   @unique
+  returnTransactionId String
+  originalReceiptId   String
+  actorId             String
+  requestId           String
+  requestHash         String
+  reviewRevision      String
+  recordedAt          DateTime @db.Timestamptz(3)
+  evidence            Json
+  review              Json
+
+  payment       SupplierPayment @relation("FinanceReturnOriginalPayment", fields: [paymentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  debit         StatementLine   @relation("FinanceReturnDebit", fields: [originalDebitLineId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  credit        StatementLine   @relation("FinanceReturnCredit", fields: [statementLineId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  originalProof BusinessEvent   @relation("FinanceReturnOriginalProof", fields: [originalReceiptId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  provider      ProviderAccount @relation("FinanceReturnProvider", fields: [organizationId, providerAccountId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "supplier_return_provider_fk")
+  actor         User            @relation("FinanceReturnActor", fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "supplier_return_actor_fk")
+
+  @@unique([organizationId, requestId], map: "supplier_return_request_key")
+  @@unique([organizationId, providerAccountId, returnTransactionId], map: "supplier_return_bank_key")
+  @@index([organizationId, recordedAt(sort: Desc), id(sort: Desc)], map: "supplier_return_queue_idx")
+  @@map("supplier_payment_return_reviews")
+}
+
 model InventoryLevel {
+  stockClaims InventoryStockClaim[]
+  shortageDecisions SiteShortageDecision[] @relation("ShortageDecisionLevel")
   id         String   @id @default(cuid())
   itemId     String
   item       Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
@@ -991,6 +1146,10 @@ model InventoryLevel {
   quantityInTransit Decimal @default(0) @db.Decimal(12, 3)
   quantityOnOrder   Decimal @default(0) @db.Decimal(12, 3)
   reorderPoint      Decimal @default(0) @db.Decimal(12, 3)
+  // Null retains the original site value with unknown policy intent.
+  reorderPointMode     SiteReorderPointMode?    @default(INHERIT)
+  reorderPointRevision Int                      @default(0)
+  reorderPointChanges  SiteReorderPointChange[]
 
   // Valuation (weighted average cost)
   averageCost Decimal @default(0) @db.Decimal(12, 2)
@@ -1007,10 +1166,34 @@ model InventoryLevel {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  quantityQuarantined Decimal @default(0) @db.Decimal(12, 3)
+  quarantinedValue    Decimal @default(0) @db.Decimal(14, 2)
+
   @@unique([itemId, locationId])
   @@index([itemId])
   @@index([locationId])
   @@map("inventory_levels")
+}
+
+model SiteReorderPointChange {
+  id               String                @id @default(cuid())
+  organizationId   String
+  actorId          String
+  actor            User                  @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  levelId          String
+  level            InventoryLevel        @relation(fields: [levelId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  requestId        String
+  previousRevision Int
+  newRevision      Int
+  previousMode     SiteReorderPointMode?
+  newMode          SiteReorderPointMode
+  previousPoint    Decimal               @db.Decimal(12, 3)
+  newPoint         Decimal               @db.Decimal(12, 3)
+  createdAt        DateTime              @default(now())
+
+  @@unique([organizationId, requestId], map: "site_reorder_change_request_key")
+  @@unique([levelId, newRevision], map: "site_reorder_change_revision_key")
+  @@map("site_reorder_point_changes")
 }
 
 model InventoryTransaction {
@@ -1051,6 +1234,13 @@ model InventoryTransaction {
   reversalOfTransaction   InventoryTransaction? @relation("InventoryTransactionReversal", fields: [reversalOfTransactionId], references: [id], onDelete: Restrict)
   reversedByTransaction   InventoryTransaction? @relation("InventoryTransactionReversal")
 
+  transferDispatchAllocations StockTransferAllocation[]
+  deliveryTrackedPicks        DeliveryTrackedPick[]
+  transferReceiptAllocations  StockTransferAllocationReceipt[]
+
+  releasedTransferDamage StockTransferDamage?
+
+  @@unique([organizationId, itemId, id], map: "inventory_transactions_transfer_scope_key")
   @@index([itemId])
   @@index([locationId])
   @@index([organizationId, createdAt]) // hot: org-scoped time-range
@@ -1107,6 +1297,7 @@ enum TransactionReferenceType {
   PRODUCTION_BATCH
   RETURN
   MANUAL
+  GOODS_RECEIPT_CORRECTION
 }
 
 model SerialNumber {
@@ -1131,6 +1322,12 @@ model SerialNumber {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
+  inTransitTransferLineId String?
+  inTransitAllocation     StockTransferAllocation?  @relation("CurrentSerialTransit", fields: [id, inTransitTransferLineId], references: [serialId, transferLineId], onDelete: Restrict, onUpdate: Restrict, map: "serial_numbers_transit_allocation_fkey")
+  transferAllocations     StockTransferAllocation[] @relation("AllocatedTransferSerial")
+  deliveryTrackedPicks    DeliveryTrackedPick[]
+
+  @@unique([organizationId, itemId, id], map: "serial_numbers_transfer_scope_key")
   @@unique([organizationId, serialNumber]) // unique per org, not globally
   @@index([itemId])
   @@index([organizationId, status])
@@ -1144,6 +1341,8 @@ enum SerialStatus {
   DAMAGED
   RETURNED
   EXPIRED
+  IN_TRANSIT
+  WRITTEN_OFF
 }
 
 // ============================================================
@@ -1183,6 +1382,7 @@ model Supplier {
   purchaseOrders             PurchaseOrder[]
   purchaseReturns            PurchaseReturn[]
   supplierCreditNotes        SupplierCreditNote[]
+  supplierInvoiceCredits     SupplierInvoiceCredit[]
   expenses                   Expense[]
   ledgerEntries              SupplierLedgerEntry[]
   bankAccounts               SupplierBankAccount[]
@@ -1227,6 +1427,8 @@ model ItemSupplier {
 // ============================================================
 
 model Customer {
+  tradeQuoteVersions TradeQuoteVersion[]
+  customerReceiptCredits CustomerReceiptCredit[]
   id           String   @id @default(cuid())
   name         String // person/business name, no i18n
   code         String?
@@ -1401,6 +1603,7 @@ model FinancialOpeningExecution {
   cancelledAt DateTime?
   cancellationReason String?
   operations FinancialOpeningOperation[]
+
   @@unique([organizationId, id])
   @@unique([organizationId, approvalKey])
   @@index([organizationId, cutoverDate, approvedAt])
@@ -1418,6 +1621,7 @@ model FinancialOpeningOperation {
   receipt Json
   receiptHash String
   createdAt DateTime @default(now())
+
   @@unique([executionId, domain, sourceId])
   @@map("financial_opening_operations")
 }
@@ -1581,12 +1785,13 @@ model PurchaseOrderAuthoringDraft {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([organizationId, actorId, createdAt, id], map: "po_authoring_scope_page_idx")
   @@unique([organizationId, resultOrderId], map: "po_authoring_result_key")
+  @@index([organizationId, actorId, createdAt, id], map: "po_authoring_scope_page_idx")
   @@map("purchase_order_authoring_drafts")
 }
 
 model PurchaseOrder {
+  shortageDecisions    SiteShortageDecision[] @relation("ShortageDecisionPurchase")
   id                   String              @id @default(cuid())
   orderNumber          String // per-org unique, not globally
   status               PurchaseOrderStatus @default(DRAFT)
@@ -1623,6 +1828,7 @@ model PurchaseOrder {
   approvedAt   DateTime?
 
   lines                    PurchaseOrderLine[]
+  purchaseDeliveries       PurchaseDelivery[]
   goodsReceipts            GoodsReceipt[]
   payments                 Payment[]
   supplierInvoices         SupplierInvoice[]
@@ -1927,6 +2133,28 @@ model SupplierPoProposalState {
 // GOODS RECEIPT
 // ============================================================
 
+/// One physical delivery whose inspected quantities are recorded on separate receipts.
+model PurchaseDelivery {
+  id                        String   @id @default(cuid())
+  number                    String
+  organizationId            String
+  purchaseOrderId           String
+  locationId                String
+  receivedAt                DateTime @default(now())
+  supplierDeliveryReference String?  @db.VarChar(128)
+  allocationManifest        Json
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Restrict, map: "purchase_deliveries_org_fkey")
+  purchaseOrder PurchaseOrder  @relation(fields: [organizationId, purchaseOrderId], references: [organizationId, id], onDelete: Restrict, map: "purchase_deliveries_order_fkey")
+  location      Location       @relation(fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, map: "purchase_deliveries_location_fkey")
+  goodsReceipts GoodsReceipt[]
+
+  @@unique([organizationId, number], map: "purchase_deliveries_org_number_key")
+  @@unique([id, organizationId, purchaseOrderId, locationId], map: "purchase_deliveries_scope_key")
+  @@index([organizationId, purchaseOrderId, receivedAt], map: "purchase_deliveries_org_order_received_idx")
+  @@map("purchase_deliveries")
+}
+
 model GoodsReceipt {
   id                String             @id @default(cuid())
   receiptNumber     String // per-org unique
@@ -1940,11 +2168,18 @@ model GoodsReceipt {
   purchaseOrderId   String
   purchaseOrder     PurchaseOrder      @relation(fields: [purchaseOrderId], references: [id])
 
+  supplierDeliveryReference           String?   @db.VarChar(128)
+  supplierDeliveryReferenceKey        String?   @db.VarChar(128)
+  supplierDeliveryReferenceReleasedAt DateTime?
+
   locationId String
   location   Location @relation(fields: [locationId], references: [id])
 
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id])
+
+  purchaseDeliveryId String?
+  purchaseDelivery   PurchaseDelivery? @relation(fields: [purchaseDeliveryId, organizationId, purchaseOrderId, locationId], references: [id, organizationId, purchaseOrderId, locationId], onDelete: Restrict, map: "goods_receipts_delivery_scope_fkey")
 
   receivedById String?
   receivedBy   User?   @relation("GoodsReceiptReceivedBy", fields: [receivedById], references: [id])
@@ -1966,6 +2201,7 @@ model GoodsReceipt {
   @@index([purchaseOrderId])
   @@index([organizationId, purchaseOrderId, status])
   @@index([organizationId, status, receiptDate])
+  @@index([organizationId, purchaseDeliveryId], map: "goods_receipts_org_purchase_delivery_idx")
   @@index([locationId])
   @@map("goods_receipts")
 }
@@ -2037,8 +2273,8 @@ enum GoodsReceiptInspectionResolutionDecision {
   REJECT
 }
 
-/// Immutable receiving-time inspection evidence. A failed or incomplete
-/// inspection keeps the receipt held until a separate resolution is recorded.
+/// Immutable evidence of the initial inspection. Held receipts require a
+/// separate resolution. Rejected delivery allocations are recorded directly.
 model GoodsReceiptInspection {
   id             String                        @id @default(cuid())
   organizationId String
@@ -2253,6 +2489,8 @@ model SupplierInvoice {
   evidenceHash          String?
   postedBusinessEventId String?
   ledgerPostingBatchId  String?
+  reversalBusinessEventId String?
+  reversalBusinessEvent   BusinessEvent? @relation("SupplierInvoiceReversal", fields: [organizationId, reversalBusinessEventId], references: [organizationId, id], onDelete: Restrict, map: "supplier_invoice_reversal_event_fkey")
 
   createdById  String?
   approvedById String?
@@ -2267,19 +2505,71 @@ model SupplierInvoice {
   matchExceptions     SupplierInvoiceMatchException[]
   paymentAllocations  SupplierPaymentAllocation[]
   supplierCreditNotes SupplierCreditNote[]
+  invoiceOnlyCredits  SupplierInvoiceCredit[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([organizationId, openingRevisionId, openingSourceId])
-  @@unique([organizationId, supplierId, invoiceNumber])
   @@unique([organizationId, id])
   @@unique([organizationId, idempotencyKey])
-  @@unique([organizationId, duplicateFingerprint])
+  @@unique([organizationId, reversalBusinessEventId], map: "supplier_invoice_reversal_event_key")
   @@index([organizationId, status, invoiceDate])
   @@index([supplierId, status])
   @@index([purchaseOrderId])
   @@map("supplier_invoices")
+}
+
+model SupplierInvoiceCapture {
+  id                String                          @id
+  organizationId    String
+  supplierId        String
+  makerId           String
+  documentSha256    String
+  byteLength        Int
+  objectKey         String                          @unique
+  storageProvider   String
+  documentReference String
+  layout            String
+  templateVersion   Int
+  status            String
+  revision          Int
+  scanProof         Json?
+  proposal          Json?
+  boundInvoiceId    String?
+  createdAt         DateTime                        @default(now())
+  updatedAt         DateTime                        @updatedAt
+  requests          SupplierInvoiceCaptureRequest[]
+  bindings          SupplierInvoiceCaptureBinding[]
+
+  @@unique([organizationId, supplierId, documentSha256], map: "ap_invoice_capture_document_key")
+  @@index([organizationId, boundInvoiceId], map: "ap_invoice_capture_invoice_idx")
+  @@map("supplier_invoice_captures")
+}
+
+model SupplierInvoiceCaptureRequest {
+  organizationId String
+  makerId        String
+  requestKey     String
+  requestHash    String
+  captureId      String
+  capture        SupplierInvoiceCapture @relation(fields: [captureId], references: [id], onDelete: Restrict)
+
+  @@id([organizationId, makerId, requestKey], map: "ap_invoice_capture_request_pkey")
+  @@index([captureId])
+  @@map("supplier_invoice_capture_requests")
+}
+
+model SupplierInvoiceCaptureBinding {
+  preparationEventId String                 @id
+  organizationId     String
+  invoiceId          String
+  captureId          String
+  captureRevision    Int
+  capture            SupplierInvoiceCapture @relation(fields: [captureId], references: [id], onDelete: Restrict)
+
+  @@index([captureId])
+  @@map("supplier_invoice_capture_bindings")
 }
 
 model SupplierInvoiceLine {
@@ -2311,10 +2601,12 @@ model SupplierInvoiceLine {
   metadata    Json?
 
   supplierCreditNoteLines SupplierCreditNoteLine[]
+  invoiceOnlyCreditLines  SupplierInvoiceCreditLine[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@unique([organizationId, id])
   @@index([organizationId, supplierInvoiceId])
   @@index([purchaseOrderLineId])
   @@index([goodsReceiptLineId])
@@ -2406,6 +2698,7 @@ model SupplierInvoiceMatchException {
 }
 
 model SupplierPayment {
+  bankReturnReview SupplierPaymentReturnReview? @relation("FinanceReturnOriginalPayment")
   id String @id @default(cuid())
 
   organizationId String
@@ -2629,6 +2922,57 @@ model SupplierCreditNote {
   @@index([organizationId, goodsReceiptId, creditDate], map: "supplier_credit_notes_receipt_date_idx")
   @@index([organizationId, supplierInvoiceId, creditDate], map: "supplier_credit_notes_invoice_date_idx")
   @@map("supplier_credit_notes")
+}
+
+model SupplierInvoiceCredit {
+  id                String          @id @default(cuid())
+  organizationId    String
+  organization      Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  supplierInvoiceId String
+  supplierInvoice   SupplierInvoice @relation(fields: [organizationId, supplierInvoiceId], references: [organizationId, id], onDelete: Restrict, map: "supplier_invoice_credits_invoice_fkey")
+  supplierId        String
+  supplier          Supplier        @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+
+  requestEventId         String                      @unique
+  idempotencyKey         String                      @db.VarChar(191)
+  creditNumber           String
+  normalizedCreditNumber String
+  documentHash           String                      @db.VarChar(71)
+  reason                 String
+  currency               String
+  subtotal               Decimal                     @db.Decimal(14, 2)
+  taxAmount              Decimal                     @db.Decimal(14, 2)
+  total                  Decimal                     @db.Decimal(14, 2)
+  creditDate             DateTime
+  preparedById           String
+  postedById             String
+  postedBusinessEventId  String                      @unique
+  ledgerPostingBatchId   String
+  journalEntryId         String
+  createdAt              DateTime                    @default(now())
+  lines                  SupplierInvoiceCreditLine[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, idempotencyKey], map: "supplier_invoice_credits_org_key")
+  @@unique([organizationId, supplierId, normalizedCreditNumber], map: "supplier_invoice_credits_number_key")
+  @@unique([organizationId, supplierId, documentHash], map: "supplier_invoice_credits_document_key")
+  @@index([organizationId, supplierInvoiceId, creditDate], map: "supplier_invoice_credits_invoice_date_idx")
+  @@map("supplier_invoice_credits")
+}
+
+model SupplierInvoiceCreditLine {
+  id                      String                @id @default(cuid())
+  organizationId          String
+  supplierInvoiceCreditId String
+  supplierInvoiceCredit   SupplierInvoiceCredit @relation(fields: [organizationId, supplierInvoiceCreditId], references: [organizationId, id], onDelete: Restrict, map: "supplier_invoice_credit_lines_credit_fkey")
+  supplierInvoiceLineId   String
+  supplierInvoiceLine     SupplierInvoiceLine   @relation(fields: [organizationId, supplierInvoiceLineId], references: [organizationId, id], onDelete: Restrict, map: "supplier_invoice_credit_lines_source_fkey")
+  netAmount               Decimal               @db.Decimal(14, 2)
+  taxAmount               Decimal               @db.Decimal(14, 2)
+
+  @@unique([organizationId, supplierInvoiceCreditId, supplierInvoiceLineId], map: "supplier_invoice_credit_lines_source_key")
+  @@index([organizationId, supplierInvoiceLineId], map: "supplier_invoice_credit_lines_line_idx")
+  @@map("supplier_invoice_credit_lines")
 }
 
 model SupplierCreditNoteLine {
@@ -4291,13 +4635,18 @@ model SalesOrder {
   customerSettlementAllocations CustomerSettlementAllocation[]
   deliveryReservations          DeliveryReservation[]
   deliveryGoodsIssues           DeliveryGoodsIssue[]
-  deliveryBillingOutcome        DeliveryBillingOutcome?
+  deliveryBillingOutcomes       DeliveryBillingOutcome[]
+  deliveryInvoiceMode           DeliveryInvoiceOrderMode?
+  deliveryInvoiceOrigins        DeliveryInvoiceOrigin[]
+  deliveryCreditExposure        DeliveryCreditExposure?
+  tradeQuoteConversion          TradeQuoteConversion?
 
   deletedAt DateTime?
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
   @@unique([organizationId, orderNumber])
+  @@unique([organizationId, customerId, id])
   @@index([customerId])
   @@index([organizationId, orderDate]) // hot: daily reports
   @@index([organizationId, locationId, orderDate]) // hot: location-scoped daily
@@ -4407,6 +4756,24 @@ enum DeliveryReservationStatus {
   RELEASED
 }
 
+model DeliveryCreditExposure {
+  salesOrderId        String     @id
+  organizationId      String
+  customerId          String
+  salesOrder          SalesOrder @relation(fields: [organizationId, customerId, salesOrderId], references: [organizationId, customerId, id], onDelete: Restrict)
+  amount              Decimal    @db.Decimal(14, 2)
+  currency            String     @db.VarChar(3)
+  state               String
+  origin              String
+  lastDecisionEventId String?
+  createdAt           DateTime   @default(now())
+  updatedAt           DateTime   @updatedAt
+
+  @@unique([organizationId, customerId, salesOrderId])
+  @@index([organizationId, customerId, state])
+  @@map("delivery_credit_exposures")
+}
+
 model DeliveryReservation {
   id String @id @default(cuid())
 
@@ -4448,12 +4815,41 @@ model DeliveryReservationLine {
 
   quantity         Decimal @db.Decimal(12, 3)
   consumedQuantity Decimal @default(0) @db.Decimal(12, 3)
+  trackedPicks     DeliveryTrackedPick[]
 
   createdAt DateTime @default(now())
 
   @@unique([reservationId, salesOrderLineId])
+  @@unique([organizationId, itemId, locationId, salesOrderLineId, id], map: "delivery_res_line_pick_scope_key")
   @@index([organizationId, itemId, locationId])
   @@map("delivery_reservation_lines")
+}
+
+model DeliveryTrackedPick {
+  id                String                  @id @default(cuid())
+  organizationId    String
+  itemId            String
+  locationId        String
+  salesOrderLineId  String
+  reservationLineId String
+  reservationLine   DeliveryReservationLine @relation(fields: [organizationId, itemId, locationId, salesOrderLineId, reservationLineId], references: [organizationId, itemId, locationId, salesOrderLineId, id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_pick_reservation_fkey")
+  serialId          String?
+  serial            SerialNumber?           @relation(fields: [organizationId, itemId, serialId], references: [organizationId, itemId, id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_pick_serial_fkey")
+  serialNumber      String?
+  batchNumber       String?
+  expiryDate        DateTime?               @db.Date
+  quantity          Decimal                 @db.Decimal(12, 3)
+  state             String                  @default("RESERVED")
+  issueMovementId   String?
+  issueMovement     InventoryTransaction?   @relation(fields: [organizationId, itemId, issueMovementId], references: [organizationId, itemId, id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_pick_movement_fkey")
+  issuedValue       Decimal?                @db.Decimal(14, 2)
+  billingLineId     String?
+  billingLine       DeliveryBillingLine?    @relation(fields: [organizationId, itemId, salesOrderLineId, billingLineId], references: [organizationId, itemId, salesOrderLineId, id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_pick_billing_fkey")
+  createdAt         DateTime                @default(now())
+
+  @@index([reservationLineId])
+  @@index([organizationId, itemId, locationId, state], map: "delivery_pick_site_state_idx")
+  @@map("delivery_tracked_picks")
 }
 
 enum DeliveryGoodsIssueKind {
@@ -4527,7 +4923,8 @@ model DeliveryBillingOutcome {
   id String @id @default(cuid())
 
   organizationId String
-  salesOrderId   String     @unique
+  salesOrderId     String
+  invoiceSourceKey String?    @db.VarChar(191)
   salesOrder     SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
 
   status         DeliveryBillingStatus @default(POSTED)
@@ -4552,10 +4949,357 @@ model DeliveryBillingOutcome {
 
   createdAt DateTime @default(now())
 
+  originatedDocuments CustomerReceivableDocument[] @relation("TradeInvoiceReceivableOrigin")
+  invoiceOrigin       DeliveryInvoiceOrigin?
+
+  @@unique([organizationId, salesOrderId, id], map: "delivery_bills_org_order_id_key")
+  @@unique([organizationId, invoiceSourceKey], map: "delivery_bills_source_key")
   @@unique([organizationId, invoiceNumber])
   @@unique([organizationId, commandEventId])
+  @@index([organizationId, salesOrderId], map: "delivery_bills_org_order_idx")
   @@index([organizationId, status, postedAt])
   @@map("delivery_billing_outcomes")
+}
+
+/// Operational evidence for split shipments. Native SQL enforces cross-document
+/// custody and append-only history, including writes from older application versions.
+model DeliveryShipmentCommand {
+  id             String   @id
+  organizationId String
+  salesOrderId   String
+  actorId        String
+  commandId      String
+  operation      String
+  inputHash      String
+  resultId       String
+  recordedAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([organizationId, commandId])
+  @@map("delivery_shipment_commands")
+}
+
+model DeliveryShipment {
+  id             String @id
+  organizationId String
+  salesOrderId   String
+  locationId     String
+  goodsIssueId   String @unique
+  eventId        String @unique
+
+  @@unique([organizationId, salesOrderId, id])
+  @@index([organizationId, salesOrderId], map: "delivery_shipments_order_idx")
+  @@map("delivery_shipments")
+}
+
+model DeliveryShipmentLine {
+  id                     String  @id
+  shipmentId             String
+  goodsIssueLineId       String
+  salesOrderLineId       String
+  itemId                 String
+  inventoryTransactionId String  @unique
+  trackedPickId          String? @unique
+  replacementForLineId   String?
+  quantity               Decimal @db.Decimal(12, 3)
+  cost                   Decimal @db.Decimal(14, 2)
+
+  @@unique([shipmentId, id])
+  @@index([shipmentId, salesOrderLineId], map: "delivery_shipment_lines_shipment_idx")
+  @@index([replacementForLineId], map: "delivery_shipment_lines_replace_idx")
+  @@map("delivery_shipment_lines")
+}
+
+model DeliveryShipmentProof {
+  id             String @id
+  shipmentId     String @unique
+  eventId        String @unique
+  recipientName  String
+  proofReference String
+
+  @@unique([id, shipmentId])
+  @@map("delivery_shipment_proofs")
+}
+
+model DeliveryOrderChargePlan {
+  id             String   @id
+  organizationId String
+  salesOrderId   String
+  locationId     String
+  preparedById   String
+  commandId      String
+  commandHash    String   @db.VarChar(64)
+  currency       String   @db.VarChar(3)
+  reference      String
+  originalBasis  Json
+  charges        Json
+  freight        Decimal  @db.Decimal(14, 2)
+  freightTax     Decimal  @db.Decimal(14, 2)
+  agreedTotal    Decimal  @db.Decimal(14, 2)
+  preparedAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([organizationId, commandId])
+  @@unique([organizationId, salesOrderId, id])
+  @@map("delivery_order_charge_plans")
+}
+
+model DeliveryChargeActivation {
+  planId         String   @id
+  organizationId String
+  salesOrderId   String
+  actorId        String
+  activatedAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([organizationId, salesOrderId])
+  @@map("delivery_charge_activations")
+}
+
+model DeliveryChargeAllocation {
+  id               String  @id
+  organizationId   String
+  salesOrderId     String
+  salesOrderLineId String
+  planId           String
+  billingLineId    String? @unique
+  cancellationId   String? @unique
+  quantity         Decimal @db.Decimal(12, 3)
+  merchandiseNet   Decimal @db.Decimal(14, 2)
+  merchandiseTax   Decimal @db.Decimal(14, 2)
+  discount         Decimal @db.Decimal(14, 2)
+  freight          Decimal @db.Decimal(14, 2)
+  freightTax       Decimal @db.Decimal(14, 2)
+
+  @@index([organizationId, salesOrderId, salesOrderLineId], map: "delivery_charge_allocation_line_idx")
+  @@map("delivery_charge_allocations")
+}
+
+model DeliveryReturnCloseScope {
+  id             String   @id
+  organizationId String
+  returnId       String
+  kind           String
+  periodId       String
+  effectiveAt    DateTime @db.Timestamp(3)
+  transactionId  String   @default(dbgenerated("pg_current_xact_id()::text"))
+  openingLevel   Json?
+
+  @@unique([organizationId, transactionId])
+  @@unique([returnId, kind])
+  @@map("delivery_return_close_scopes")
+}
+
+model DeliveryReturnCloseChange {
+  id          BigInt  @id @default(autoincrement())
+  scopeId     String
+  sourceTable String
+  sourceId    String?
+  operation   String
+
+  @@index([scopeId, id], map: "delivery_return_close_changes_scope")
+  @@map("delivery_return_close_changes")
+}
+
+model DeliveryReturnCloseRevisionLink {
+  organizationId String
+  revision       BigInt
+  changeId       BigInt @unique
+
+  @@id([organizationId, revision])
+  @@map("delivery_return_close_revision_links")
+}
+
+model DeliveryReturnClosePublication {
+  scopeId String @id
+
+  @@map("delivery_return_close_publications")
+}
+
+model DeliveryCustomerReturn {
+  id                     String   @id
+  organizationId         String
+  salesOrderId           String
+  locationId             String
+  billingOutcomeId       String
+  billingLineId          String
+  shipmentLineId         String
+  receivableDocumentId   String
+  inventoryTransactionId String
+  proofId                String
+  receivedById           String
+  commandId              String
+  commandHash            String   @db.VarChar(64)
+  quantity               Decimal  @db.Decimal(12, 3)
+  stockCost              Decimal  @db.Decimal(14, 2)
+  merchandiseNet         Decimal? @db.Decimal(14, 2)
+  merchandiseTax         Decimal? @db.Decimal(14, 2)
+  retainedFreight        Decimal? @db.Decimal(14, 2)
+  retainedFreightTax     Decimal? @db.Decimal(14, 2)
+  previouslyReturned     Decimal  @db.Decimal(12, 3)
+  inspectionReference    String
+  disposition            String
+  receivedAt             DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([organizationId, commandId])
+  @@unique([organizationId, id])
+  @@index([organizationId, shipmentLineId], map: "delivery_customer_returns_origin_idx")
+  @@map("delivery_customer_returns")
+}
+
+model DeliveryCustomerReturnReceipt {
+  returnId               String  @id
+  organizationId         String
+  stockMovementId        String  @unique
+  issueReversalJournalId String? @unique
+
+  @@map("delivery_customer_return_receipts")
+}
+
+model DeliveryCustomerReturnCredit {
+  id                    String   @id
+  organizationId        String
+  returnId              String   @unique
+  receivableDocumentId  String
+  commandId             String
+  commandHash           String   @db.VarChar(64)
+  quantity              Decimal  @db.Decimal(12, 3)
+  merchandiseNet        Decimal  @db.Decimal(14, 2)
+  merchandiseTax        Decimal  @db.Decimal(14, 2)
+  freight               Decimal  @db.Decimal(14, 2)
+  freightTax            Decimal  @db.Decimal(14, 2)
+  amount                Decimal  @db.Decimal(14, 2)
+  currency              String   @db.VarChar(3)
+  effectiveAt           DateTime @db.Timestamptz(3)
+  approvedAt            DateTime @default(now()) @db.Timestamptz(3)
+  approvedById          String
+  journalEntryId        String   @unique
+  ledgerPostingBatchId  String   @unique
+  customerLedgerEntryId String   @unique
+  businessEventId       String   @unique
+  evidenceHash          String   @db.VarChar(64)
+  reason                String
+
+  @@unique([organizationId, commandId])
+  @@map("delivery_customer_return_credits")
+}
+
+model DeliveryOrderChargeApproval {
+  planId         String   @id
+  organizationId String
+  salesOrderId   String
+  approvedById   String
+  commandId      String
+  approvedAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([organizationId, commandId])
+  @@unique([organizationId, salesOrderId])
+  @@map("delivery_order_charge_approvals")
+}
+
+model DeliveryShipmentPickSplit {
+  originalPickId  String @id
+  selectedPickId  String @unique
+  remainingPickId String @unique
+  eventId         String
+
+  @@map("delivery_shipment_pick_splits")
+}
+
+model DeliveryShipmentInvoiceLine {
+  shipmentLineId   String  @id
+  organizationId   String
+  billingLineId    String
+  acceptedQuantity Decimal @db.Decimal(12, 3)
+  acceptedCost     Decimal @db.Decimal(14, 2)
+
+  @@index([organizationId, billingLineId], map: "delivery_shipment_invoice_native_line_idx")
+  @@map("delivery_shipment_invoice_lines")
+}
+
+model DeliveryShipmentProofLine {
+  shipmentLineId   String  @id
+  proofId          String
+  shipmentId       String
+  acceptedQuantity Decimal @db.Decimal(12, 3)
+  refusedQuantity  Decimal @db.Decimal(12, 3)
+  acceptedCost     Decimal @db.Decimal(14, 2)
+  refusedCost      Decimal @db.Decimal(14, 2)
+  refusalReason    String?
+
+  @@index([proofId], map: "delivery_shipment_proof_lines_proof_idx")
+  @@map("delivery_shipment_proof_lines")
+}
+
+model DeliveryShipmentReturn {
+  id                     String  @id
+  shipmentLineId         String
+  eventId                String  @unique
+  quantity               Decimal @db.Decimal(12, 3)
+  cost                   Decimal @db.Decimal(14, 2)
+  inspectionReference    String
+  inventoryTransactionId String  @unique
+  journalEntryId         String?
+
+  @@index([shipmentLineId], map: "delivery_shipment_returns_line_idx")
+  @@map("delivery_shipment_returns")
+}
+
+model DeliveryShipmentCancellation {
+  id                   String  @id
+  eventId              String
+  salesOrderLineId     String
+  replacementForLineId String?
+  quantity             Decimal @db.Decimal(12, 3)
+  reason               String
+
+  @@index([salesOrderLineId, replacementForLineId], map: "delivery_shipment_cancels_line_idx")
+  @@map("delivery_shipment_cancellations")
+}
+
+model DeliveryShipmentCreditRelease {
+  cancellationId   String  @id
+  organizationId   String
+  salesOrderId     String
+  salesOrderLineId String
+  eventId          String
+  quantity         Decimal @db.Decimal(12, 3)
+  net              Decimal @db.Decimal(14, 2)
+  tax              Decimal @db.Decimal(14, 2)
+  discount         Decimal @db.Decimal(14, 2)
+  gross            Decimal @db.Decimal(14, 2)
+  currency         String  @db.VarChar(3)
+
+  @@index([organizationId, salesOrderId, salesOrderLineId], map: "delivery_credit_releases_order_idx")
+  @@map("delivery_shipment_credit_releases")
+}
+
+model DeliveryInvoiceOrderMode {
+  salesOrderId   String     @id
+  organizationId String
+  wholeOrder     Boolean
+  order          SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_invoice_mode_order_fk")
+
+  @@map("delivery_invoice_order_modes")
+}
+
+model DeliveryInvoiceOrigin {
+  billingOutcomeId      String                     @id
+  organizationId        String
+  salesOrderId          String
+  receivableDocumentId  String                     @unique(map: "delivery_invoice_origin_ar_key")
+  customerLedgerEntryId String                     @unique(map: "delivery_invoice_origin_customer_ledger_key")
+  postingBatchId        String                     @unique(map: "delivery_invoice_origin_batch_key")
+  journalEntryId        String                     @unique(map: "delivery_invoice_origin_journal_key")
+  fiscalDocumentId      String?                    @unique(map: "delivery_invoice_origin_fiscal_key")
+  recordedAt            DateTime                   @default(now()) @db.Timestamptz(3)
+  billing               DeliveryBillingOutcome     @relation(fields: [billingOutcomeId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_invoice_origin_bill_fk")
+  order                 SalesOrder                 @relation(fields: [salesOrderId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_invoice_origin_order_fk")
+  receivable            CustomerReceivableDocument @relation(fields: [receivableDocumentId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_invoice_origin_ar_fk")
+  customerLedger        CustomerLedgerEntry        @relation(fields: [customerLedgerEntryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_invoice_origin_customer_ledger_fk")
+  postingBatch          LedgerPostingBatch         @relation(fields: [postingBatchId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_invoice_origin_batch_fk")
+  journalEntry          JournalEntry               @relation(fields: [journalEntryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_invoice_origin_journal_fk")
+  fiscal                FiscalDocument?            @relation(fields: [fiscalDocumentId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "delivery_invoice_origin_fiscal_fk")
+
+  @@index([organizationId, salesOrderId], map: "delivery_invoice_origin_order_idx")
+  @@map("delivery_invoice_origins")
 }
 
 model DeliveryBillingLine {
@@ -4578,7 +5322,10 @@ model DeliveryBillingLine {
 
   createdAt DateTime @default(now())
 
+  trackedPicks DeliveryTrackedPick[]
+
   @@unique([billingOutcomeId, salesOrderLineId])
+  @@unique([organizationId, itemId, salesOrderLineId, id], map: "delivery_bill_line_pick_scope_key")
   @@index([organizationId, itemId])
   @@map("delivery_billing_lines")
 }
@@ -4702,6 +5449,7 @@ enum PaymentStatus {
 // ============================================================
 
 model StockAdjustment {
+  transferShortage StockTransferShortage?
   id               String           @id @default(cuid())
   adjustmentNumber String // per-org unique
   type             AdjustmentType
@@ -4741,6 +5489,8 @@ model StockAdjustment {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  transferDamage StockTransferDamage?
 
   @@unique([organizationId, adjustmentNumber])
   @@index([organizationId, status, adjustmentDate])
@@ -4893,6 +5643,7 @@ model StockCountLine {
 // ============================================================
 
 model StockTransfer {
+  shortageDecisions SiteShortageDecision[] @relation("ShortageDecisionTransfer")
   id             String         @id @default(cuid())
   transferNumber String // per-org unique
   status         TransferStatus @default(DRAFT)
@@ -4920,10 +5671,12 @@ model StockTransfer {
   approvedAt   DateTime?
 
   lines StockTransferLine[]
+  allocations StockTransferAllocation[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@unique([organizationId, id], map: "stock_transfers_org_id_key")
   @@unique([organizationId, transferNumber])
   @@index([organizationId, status, transferDate])
   @@index([fromLocationId])
@@ -4951,15 +5704,206 @@ model StockTransferLine {
   requestedQuantity Decimal  @db.Decimal(12, 3)
   shippedQuantity   Decimal  @default(0) @db.Decimal(12, 3)
   receivedQuantity  Decimal  @default(0) @db.Decimal(12, 3)
+  disposedQuantity  Decimal  @default(0) @db.Decimal(12, 3)
   unitCost          Decimal? @db.Decimal(12, 2)
   notes             String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  allocations StockTransferAllocation[]
+
+  @@unique([transferId, itemId, id], map: "stock_transfer_lines_scope_key")
   @@index([transferId])
   @@index([itemId])
   @@map("stock_transfer_lines")
+}
+
+model StockTransferAllocation {
+  id                 String    @id @default(cuid())
+  organizationId     String
+  transferId         String
+  transferLineId     String
+  itemId             String
+  dispatchMovementId String
+  serialId           String?
+  batchNumber        String?
+  expiryDate         DateTime?
+  dispatchedQuantity Decimal   @db.Decimal(12, 3)
+  dispatchedValue    Decimal   @db.Decimal(14, 2)
+  receivedQuantity   Decimal   @default(0) @db.Decimal(12, 3)
+  receivedValue      Decimal   @default(0) @db.Decimal(14, 2)
+  disposedQuantity   Decimal   @default(0) @db.Decimal(12, 3)
+  disposedValue      Decimal   @default(0) @db.Decimal(14, 2)
+  currency           String
+  createdAt          DateTime  @default(now())
+
+  transfer         StockTransfer                    @relation(fields: [organizationId, transferId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_allocations_transfer_fkey")
+  transferLine     StockTransferLine                @relation(fields: [transferId, itemId, transferLineId], references: [transferId, itemId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_allocations_line_fkey")
+  dispatchMovement InventoryTransaction             @relation(fields: [organizationId, itemId, dispatchMovementId], references: [organizationId, itemId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_allocations_movement_fkey")
+  serial           SerialNumber?                    @relation("AllocatedTransferSerial", fields: [organizationId, itemId, serialId], references: [organizationId, itemId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_allocations_serial_fkey")
+  currentSerials   SerialNumber[]                   @relation("CurrentSerialTransit")
+  receipts         StockTransferAllocationReceipt[]
+  shortages        StockTransferShortage[]
+
+  damages StockTransferDamage[]
+
+  @@unique([serialId, transferLineId], map: "transfer_allocations_serial_line_key")
+  @@unique([organizationId, itemId, id], map: "transfer_allocations_scope_key")
+  @@index([organizationId, transferId, transferLineId], map: "transfer_allocations_transfer_idx")
+  @@index([dispatchMovementId], map: "transfer_allocations_dispatch_idx")
+  @@map("stock_transfer_allocations")
+}
+
+enum TransferShortageStatus {
+  REPORTED
+  CONFIRMED
+  DISMISSED
+  WRITTEN_OFF
+}
+
+enum TransferShortageOperation {
+  REPORT
+  CONFIRM
+  DISMISS
+  WRITE_OFF
+}
+
+enum TransferDamageStatus {
+  QUARANTINED
+  DISCARD_REQUESTED
+  RELEASED
+  WRITTEN_OFF
+}
+
+enum TransferDamageOperation {
+  INTAKE
+  REQUEST_DISCARD
+  RELEASE
+  WRITE_OFF
+}
+
+model StockTransferDamage {
+  id                    String               @id @default(cuid())
+  organizationId        String
+  itemId                String
+  allocationId          String
+  destinationLocationId String
+  quantity              Decimal              @db.Decimal(12, 3)
+  carryingValue         Decimal              @db.Decimal(14, 2)
+  currency              String               @db.VarChar(3)
+  status                TransferDamageStatus @default(QUARANTINED)
+  reportedById          String
+  reviewedById          String?
+  reviewedAt            DateTime?
+  releaseMovementId     String?              @unique
+  adjustmentId          String?              @unique
+  journalEntryId        String?              @unique
+  periodId              String?
+  createdAt             DateTime             @default(now())
+
+  allocation      StockTransferAllocation    @relation(fields: [organizationId, itemId, allocationId], references: [organizationId, itemId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_damage_allocation_fkey")
+  destination     Location                   @relation(fields: [organizationId, destinationLocationId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_damage_destination_fkey")
+  reportedBy      User                       @relation("ReportedTransferDamages", fields: [organizationId, reportedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_damage_reporter_fkey")
+  reviewedBy      User?                      @relation("ReviewedTransferDamages", fields: [organizationId, reviewedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_damage_reviewer_fkey")
+  releaseMovement InventoryTransaction?      @relation(fields: [releaseMovementId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  adjustment      StockAdjustment?           @relation(fields: [adjustmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  journalEntry    JournalEntry?              @relation(fields: [journalEntryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  period          AccountingPeriod?          @relation(fields: [organizationId, periodId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_damage_period_fkey")
+  events          StockTransferDamageEvent[]
+
+  @@unique([organizationId, id], map: "transfer_damage_org_id_key")
+  @@index([organizationId, allocationId], map: "transfer_damage_allocation_idx")
+  @@index([organizationId, destinationLocationId, status], map: "transfer_damage_site_status_idx")
+  @@map("stock_transfer_damages")
+}
+
+model StockTransferDamageEvent {
+  id                String                  @id @default(cuid())
+  organizationId    String
+  caseId            String
+  operation         TransferDamageOperation
+  reason            String
+  actorId           String
+  requestId         String
+  requestHash       String
+  appliedStatus     TransferDamageStatus
+  transferUpdatedAt DateTime
+  occurredAt        DateTime                @default(now())
+
+  damage StockTransferDamage @relation(fields: [organizationId, caseId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_damage_event_case_fkey")
+  actor  User                @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_damage_event_actor_fkey")
+
+  @@unique([organizationId, requestId], map: "transfer_damage_event_request_key")
+  @@index([caseId, occurredAt], map: "transfer_damage_event_history_idx")
+  @@map("stock_transfer_damage_events")
+}
+
+model StockTransferShortage {
+  id                String                       @id @default(cuid())
+  organizationId    String
+  itemId            String
+  allocationId      String
+  allocation        StockTransferAllocation      @relation(fields: [organizationId, itemId, allocationId], references: [organizationId, itemId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_shortage_allocation_fkey")
+  quantity          Decimal                      @db.Decimal(12, 3)
+  status            TransferShortageStatus       @default(REPORTED)
+  reportedById      String
+  reportedBy        User                         @relation("ReportedTransferShortages", fields: [organizationId, reportedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_shortage_reporter_fkey")
+  confirmedById     String?
+  confirmedBy       User?                        @relation("ConfirmedTransferShortages", fields: [organizationId, confirmedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_shortage_confirmer_fkey")
+  confirmedReceived Decimal?                     @db.Decimal(12, 3)
+  confirmedDisposed Decimal?                     @db.Decimal(12, 3)
+  postedValue       Decimal?                     @db.Decimal(14, 2)
+  adjustmentId      String?                      @unique
+  adjustment        StockAdjustment?             @relation(fields: [adjustmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  journalEntryId    String?                      @unique
+  journalEntry      JournalEntry?                @relation(fields: [journalEntryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  periodId          String?
+  period            AccountingPeriod?            @relation(fields: [organizationId, periodId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_shortage_period_fkey")
+  createdAt         DateTime                     @default(now())
+  events            StockTransferShortageEvent[]
+
+  @@unique([organizationId, id], map: "transfer_shortage_org_id_key")
+  @@index([organizationId, allocationId], map: "transfer_shortage_allocation_idx")
+  @@map("stock_transfer_shortages")
+}
+
+model StockTransferShortageEvent {
+  id                String                    @id @default(cuid())
+  organizationId    String
+  caseId            String
+  shortage          StockTransferShortage     @relation(fields: [organizationId, caseId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_shortage_event_case_fkey")
+  operation         TransferShortageOperation
+  reason            String
+  actorId           String
+  actor             User                      @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_shortage_event_actor_fkey")
+  requestId         String
+  requestHash       String
+  appliedStatus     TransferShortageStatus
+  transferUpdatedAt DateTime
+  occurredAt        DateTime                  @default(now())
+
+  @@unique([organizationId, requestId], map: "transfer_shortage_event_request_key")
+  @@index([caseId, occurredAt], map: "transfer_shortage_event_history_idx")
+  @@map("stock_transfer_shortage_events")
+}
+
+model StockTransferAllocationReceipt {
+  id             String   @id @default(cuid())
+  organizationId String
+  itemId         String
+  allocationId   String
+  movementId     String
+  quantity       Decimal  @db.Decimal(12, 3)
+  value          Decimal  @db.Decimal(14, 2)
+  createdAt      DateTime @default(now())
+
+  allocation StockTransferAllocation @relation(fields: [organizationId, itemId, allocationId], references: [organizationId, itemId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_allocation_receipts_allocation_fkey")
+  movement   InventoryTransaction    @relation(fields: [organizationId, itemId, movementId], references: [organizationId, itemId, id], onDelete: Restrict, onUpdate: Restrict, map: "transfer_allocation_receipts_movement_fkey")
+
+  @@unique([allocationId, movementId], map: "transfer_allocation_receipts_movement_key")
+  @@index([movementId], map: "transfer_allocation_receipts_movement_idx")
+  @@map("stock_transfer_allocation_receipts")
 }
 
 // ============================================================
@@ -5001,6 +5945,7 @@ model POSStation {
 }
 
 model POSSession {
+  agentCases CommercialAgentCase[]
   id            String           @id @default(cuid())
   sessionNumber String // per-org unique
   status        POSSessionStatus @default(ACTIVE)
@@ -5037,6 +5982,7 @@ model POSSession {
   organizationId String
 
   salesOrders            SalesOrder[]
+  commercialAgentSettlements CommercialAgentSettlement[]
   posCommitResults       POSCommitResult[]
   cashDrawerTransactions CashDrawerTransaction[]
   offlineEvents          POSOfflineEvent[]
@@ -5851,7 +6797,32 @@ model PaymentRail {
   @@map("payment_rails")
 }
 
+model SupplierBankDebitCalendar {
+  id                  String          @id
+  organizationId      String
+  providerAccountId   String
+  currency            String
+  policyReference     String
+  timeZone            String
+  effectiveFrom       DateTime        @db.Date
+  effectiveThrough    DateTime        @db.Date
+  calendarThrough     DateTime        @db.Date
+  bankDays            DateTime[]      @db.Date
+  cutoffMinute        Int
+  maximumBusinessDays Int
+  preparedById        String
+  approvedById        String
+  approvedAt          DateTime        @db.Timestamptz(3)
+  provider            ProviderAccount @relation(fields: [organizationId, providerAccountId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "supplier_bank_calendar_provider_fk")
+  preparedBy          User            @relation("SupplierBankCalendarPreparer", fields: [organizationId, preparedById], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "supplier_bank_calendar_preparer_fk")
+  approvedBy          User            @relation("SupplierBankCalendarApprover", fields: [organizationId, approvedById], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "supplier_bank_calendar_approver_fk")
+
+  @@index([organizationId, providerAccountId, currency, effectiveFrom, effectiveThrough], map: "supplier_bank_debit_calendar_lookup")
+  @@map("supplier_bank_debit_calendars")
+}
+
 model ProviderAccount {
+  supplierReturnReviews SupplierPaymentReturnReview[] @relation("FinanceReturnProvider")
   id String @id @default(cuid())
 
   organizationId String
@@ -5889,6 +6860,7 @@ model ProviderAccount {
   feeLedgerAccount   ChartOfAccount? @relation("ProviderFeeLedgerAccount", fields: [feeLedgerAccountId], references: [id])
 
   settlementAccounts  SettlementAccount[]
+  supplierDebitCalendars SupplierBankDebitCalendar[]
   providerEvents      ProviderEvent[]
   statementFiles      StatementFile[]
   statementLines      StatementLine[]
@@ -5947,6 +6919,7 @@ model SettlementAccount {
 }
 
 model ProviderEvent {
+  receiptCredits CustomerReceiptCredit[]
   id String @id @default(cuid())
 
   organizationId String
@@ -6035,18 +7008,19 @@ model StatementFile {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  bankBalanceEvidence BankBalanceEvidence[]
 
   @@unique([organizationId, providerAccountId, fileHash])
+  @@unique([organizationId, id])
   @@index([organizationId, providerAccountId, status, periodStart])
   @@index([importedById])
   @@index([correlationId])
   @@map("statement_files")
-  bankBalanceEvidence BankBalanceEvidence[]
-  @@unique([organizationId, id])
-
 }
 
 model StatementLine {
+  debitReturnReview    SupplierPaymentReturnReview? @relation("FinanceReturnDebit")
+  incomingReturnReview SupplierPaymentReturnReview? @relation("FinanceReturnCredit")
   id String @id @default(cuid())
 
   organizationId String
@@ -6096,6 +7070,8 @@ model StatementLine {
 }
 
 model PaymentTransaction {
+  customerReceiptCredits      CustomerReceiptCredit[]
+  customerReceiptCreditReview CustomerReceiptCreditReview?
   id String @id @default(cuid())
 
   organizationId String
@@ -6489,6 +7465,8 @@ model Expense {
 // ============================================================
 
 model CustomerLedgerEntry {
+  receiptCreditEvent    CustomerReceiptCreditEvent?
+  deliveryInvoiceOrigin DeliveryInvoiceOrigin?
   id         String   @id @default(cuid())
   customerId String
   customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
@@ -6534,6 +7512,8 @@ enum CustomerReceivableDocumentStatus {
 /// are recorded in CustomerReceivableDocumentState rather than overwriting
 /// the posted document.
 model CustomerReceivableDocument {
+  receiptCreditApplications CustomerReceiptCreditApplication[]
+  receiptCreditEvents       CustomerReceiptCreditEvent[]
   id String @id @default(cuid())
 
   organizationId String
@@ -6544,6 +7524,9 @@ model CustomerReceivableDocument {
 
   sourceSalesOrderId String?
   sourceSalesOrder   SalesOrder? @relation(fields: [sourceSalesOrderId], references: [id], onDelete: Restrict)
+  deliveryBillingOutcomeId String?
+  deliveryBillingOutcome   DeliveryBillingOutcome?   @relation("TradeInvoiceReceivableOrigin", fields: [organizationId, sourceSalesOrderId, deliveryBillingOutcomeId], references: [organizationId, salesOrderId, id], onDelete: Restrict, onUpdate: Restrict, map: "receivable_trade_billing_fk")
+  deliveryInvoiceOrigin    DeliveryInvoiceOrigin?
   openingRevisionId String?
   openingSourceId String?
   openingRevision FinancialOpeningRevision? @relation(fields: [organizationId, openingRevisionId], references: [organizationId, id], onDelete: Restrict)
@@ -6592,10 +7575,12 @@ model CustomerReceivableDocument {
 
   @@unique([organizationId, id])
   @@unique([organizationId, documentNumber, version])
-  @@unique([organizationId, sourceSalesOrderId, version])
+  @@unique([organizationId, deliveryBillingOutcomeId, version], map: "receivable_billing_version_key")
   @@unique([organizationId, openingRevisionId, openingSourceId])
+  @@index([organizationId, sourceSalesOrderId, version], map: "receivable_order_versions_idx")
   @@index([organizationId, customerId, invoiceDate])
   @@index([organizationId, customerId, dueDate])
+  @@index([organizationId, dueDate, id], map: "customer_receivable_documents_org_due_id_idx")
   @@index([organizationId, supersedesDocumentId])
   @@map("customer_receivable_documents")
 }
@@ -7149,7 +8134,32 @@ enum CustomerSettlementStatus {
   REVERSED
 }
 
+model CollectionsFollowupRevision {
+  id              String   @id
+  caseId          String
+  organizationId  String
+  customerId      String
+  documentId      String
+  revision        Int
+  actorId         String
+  ownerId         String
+  nextContactDate DateTime @db.Date
+  responseId      String?
+  note            String
+  requestId       String
+  payloadHash     String
+  eventId         String   @unique
+  recordedAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([organizationId, requestId])
+  @@unique([organizationId, documentId, revision])
+  @@unique([caseId, revision])
+  @@index([organizationId, documentId, revision(sort: Desc)], map: "collections_followup_queue_idx")
+  @@map("collections_followup_revisions")
+}
+
 model CustomerSettlement {
+  receiptCreditEvents CustomerReceiptCreditEvent[]
   id String @id @default(cuid())
 
   organizationId String
@@ -7374,6 +8384,7 @@ enum FiscalYearStatus {
 }
 
 model AccountingPeriod {
+  transferShortages       StockTransferShortage[]
   firmAdvisoryRevisions FirmAdvisoryRevision[]
   firmPracticeRevisions FirmPracticeRevision[]
   firmObligationRevisions FirmObligationRevision[]
@@ -7416,14 +8427,15 @@ model AccountingPeriod {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  transferDamages      StockTransferDamage[]
+  bankBalanceEvidence  BankBalanceEvidence[]
+  balanceSheetEvidence BalanceSheetEvidence[]
+
   @@unique([organizationId, fiscalYearId, periodNumber])
   @@unique([organizationId, id])
   @@index([organizationId, status, startDate])
   @@index([fiscalYearId])
   @@map("accounting_periods")
-  bankBalanceEvidence BankBalanceEvidence[]
-  balanceSheetEvidence BalanceSheetEvidence[]
-
 }
 
 // Independently reviewed external evidence; empty queries never create this proof.
@@ -7606,6 +8618,7 @@ model CloseSourceRevision {
   organizationId String @id
   revision       BigInt @default(0)
   updatedAt      DateTime @default(now())
+
   @@map("close_source_revisions")
 }
 
@@ -7618,6 +8631,7 @@ model CloseSourceChange {
   sourceId       String?
   operation      String
   recordedAt     DateTime @default(now())
+
   @@unique([organizationId, revision])
   @@map("close_source_changes")
 }
@@ -8057,6 +9071,7 @@ model FirmAdvisoryRevision {
   idempotencyKey String
   commandHash String
   createdAt DateTime @default(now())
+
   @@unique([engagementId, periodId, version])
   @@unique([engagementId, periodId, idempotencyKey])
   @@index([firmOrganizationId, clientOrganizationId, periodId])
@@ -8089,6 +9104,7 @@ model FirmPracticeRevision {
   subject User? @relation("PracticeSubject", fields: [subjectUserId, firmOrganizationId], references: [id, organizationId], onDelete: Restrict, onUpdate: Restrict, map: "practice_subject_fk")
   recorder User @relation("PracticeRecorder", fields: [recordedById, firmOrganizationId], references: [id, organizationId], onDelete: Restrict, onUpdate: Restrict, map: "practice_recorder_fk")
   reviewer User? @relation("PracticeReviewer", fields: [reviewedById, firmOrganizationId], references: [id, organizationId], onDelete: Restrict, onUpdate: Restrict, map: "practice_reviewer_fk")
+
   @@unique([engagementId, periodId, recordKey, version], map: "practice_record_version_key")
   @@unique([engagementId, periodId, idempotencyKey], map: "practice_idempotency_key")
   @@index([firmOrganizationId, clientOrganizationId, periodId], map: "practice_scope_idx")
@@ -8096,6 +9112,11 @@ model FirmPracticeRevision {
 }
 
 model ChartOfAccount {
+  commercialAgentReceivables CommercialAgentSalePosting[] @relation("CommercialAgentReceivableAccount")
+  commercialAgentDepositClearing CommercialAgentSalePosting[] @relation("CommercialAgentDepositClearingAccount")
+  receiptLiabilities CustomerReceiptCredit[] @relation("ReceiptCreditLiability")
+  receiptBanks       CustomerReceiptCredit[] @relation("ReceiptCreditBank")
+  receiptReceivables CustomerReceiptCredit[] @relation("ReceiptCreditAR")
   id String @id @default(cuid())
 
   organizationId String
@@ -8198,6 +9219,11 @@ enum JournalType {
 }
 
 model JournalEntry {
+  commercialAgentSale CommercialAgentSalePosting?
+  commercialAgentDeposit CommercialAgentDepositAllocation?
+  receiptCreditEvent    CustomerReceiptCreditEvent?
+  transferShortage      StockTransferShortage?
+  deliveryInvoiceOrigin DeliveryInvoiceOrigin?
   id String @id @default(cuid())
 
   organizationId String
@@ -8227,6 +9253,9 @@ model JournalEntry {
   reversalOfEntry   JournalEntry?  @relation("JournalEntryReversal", fields: [reversalOfEntryId], references: [id])
   reversedByEntries JournalEntry[] @relation("JournalEntryReversal")
 
+  // PostgreSQL only. Original POSTED insert transaction, never a writer input.
+  constructionTransaction String? @ignore
+
   postedAt     DateTime?
   postedById   String?
   reversedAt   DateTime?
@@ -8240,6 +9269,8 @@ model JournalEntry {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  transferDamage StockTransferDamage?
 
   @@unique([organizationId, entryNumber])
   @@index([organizationId, status, entryDate])
@@ -8258,6 +9289,8 @@ enum JournalEntryStatus {
 }
 
 model JournalEntryLine {
+  commercialAgentRepaymentProof CommercialAgentShortage?
+  commercialAgentDepositProof CommercialAgentDepositAllocation?
   id String @id @default(cuid())
 
   organizationId String
@@ -8296,6 +9329,9 @@ model JournalEntryLine {
 }
 
 model LedgerPostingBatch {
+  commercialAgentSale CommercialAgentSalePosting?
+  commercialAgentDeposit CommercialAgentDepositAllocation?
+  deliveryInvoiceOrigin DeliveryInvoiceOrigin?
   id String @id @default(cuid())
 
   organizationId String
@@ -8517,6 +9553,12 @@ enum AccountingSourceType {
   CUSTOMER_SETTLEMENT_ALLOCATION
   CUSTOMER_SETTLEMENT_REVERSAL
   ACCOUNTANT_CLIENT_INVITE
+  GOODS_RECEIPT_CORRECTION
+  SUPPLIER_INVOICE_REVERSAL
+  SUPPLIER_INVOICE_CREDIT
+  COMMERCIAL_AGENT_SETTLEMENT
+  COMMERCIAL_AGENT_DEPOSIT
+  COMMERCIAL_AGENT_CONTROL
 }
 
 enum AccountingPostingPurpose {
@@ -8547,6 +9589,9 @@ enum AccountingPostingPurpose {
   OPENING_BALANCE
   ADJUSTMENT
   REVERSAL
+  GOODS_RECEIPT_CORRECTION
+  SUPPLIER_INVOICE_REVERSAL
+  SUPPLIER_INVOICE_CREDIT
 }
 
 // ============================================================
@@ -8554,6 +9599,7 @@ enum AccountingPostingPurpose {
 // ============================================================
 
 model BusinessEvent {
+  originalBankReturnReviews SupplierPaymentReturnReview[] @relation("FinanceReturnOriginalProof")
   id String @id @default(cuid())
 
   organizationId String
@@ -8599,6 +9645,7 @@ model BusinessEvent {
   payrollRunTransition PayrollRunTransition? @relation("PayrollRunTransitionBusinessEvent")
   emittedPayrollPayslips PayrollPayslip[] @relation("PayrollPayslipEmittedBusinessEvent")
   decidedHrisTimeRequests HrisTimeRequest[] @relation("HrisTimeRequestDecisionBusinessEvent")
+  reversedSupplierInvoice SupplierInvoice?       @relation("SupplierInvoiceReversal")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -8807,6 +9854,7 @@ enum BusinessEventAnomalyStatus {
 // ============================================================
 
 model FiscalDocument {
+  deliveryInvoiceOrigin DeliveryInvoiceOrigin?
   id String @id @default(cuid())
 
   organizationId String
@@ -9666,6 +10714,7 @@ model TenantModuleConfiguration {
   grants TenantModuleGrant[]
   commands TenantModuleConfigurationCommand[]
   lifecycleOperations TenantModuleLifecycleOperation[]
+
   @@map("tenant_module_configurations")
 }
 
@@ -9686,6 +10735,7 @@ model TenantModuleGrant {
   metadata Json?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
   @@unique([organizationId, moduleSlug])
   @@index([organizationId, status])
   @@map("tenant_module_grants")
@@ -9718,6 +10768,7 @@ model TenantModuleConfigurationCommand {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   lifecycleOperation TenantModuleLifecycleOperation?
+
   @@unique([organizationId, idempotencyKey], map: "tenant_module_commands_org_idempotency_key")
   @@unique([organizationId, id])
   @@index([organizationId, state, createdAt], map: "tenant_module_commands_org_state_created_idx")
@@ -9764,6 +10815,7 @@ model TenantModuleLifecycleOperation {
   completedAt DateTime?
   steps TenantModuleLifecycleStep[]
   events TenantModuleLifecycleEvent[]
+
   @@unique([organizationId, commandId])
   @@unique([organizationId, id])
   @@unique([organizationId, desiredRevision], map: "tenant_module_lifecycle_operations_organizationId_desiredRevisi")
@@ -9788,6 +10840,7 @@ model TenantModuleLifecycleStep {
   checkedAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
   @@unique([organizationId, operationId, moduleSlug, stepKey], map: "module_lifecycle_step_identity")
   @@map("tenant_module_lifecycle_steps")
 }
@@ -9806,6 +10859,7 @@ model TenantModuleLifecycleEvent {
   evidence Json
   evidenceHash String
   createdAt DateTime @default(now())
+
   @@unique([organizationId, operationId, sequence], map: "module_lifecycle_event_sequence")
   @@unique([organizationId, operationId, eventKey], map: "module_lifecycle_event_key")
   @@map("tenant_module_lifecycle_events")
@@ -10440,7 +11494,6 @@ model AgentPilotCertification {
   @@map("agent_pilot_certifications")
 }
 
-
 // Independently reviewed statement balance transcription and ledger reconciliation.
 model BankBalanceEvidence {
   id String @id @default(cuid())
@@ -10463,6 +11516,7 @@ model BankBalanceEvidence {
   revokedById String?
   revokedAt DateTime?
   revocationReason String?
+
   @@unique([organizationId, idempotencyKey], map: "bank_balance_org_key")
   @@index([organizationId, providerAccountId, periodId, createdAt], map: "bank_balance_scope_idx")
   @@map("bank_balance_evidence")
@@ -10489,6 +11543,7 @@ model BalanceSheetEvidence {
   revokedById String?
   revokedAt DateTime?
   revocationReason String?
+
   @@unique([organizationId, idempotencyKey], map: "balance_sheet_org_key")
   @@index([organizationId, ledgerAccountId, periodId, currency, createdAt], map: "balance_sheet_scope_idx")
   @@map("balance_sheet_evidence")
@@ -10510,6 +11565,7 @@ model PeriodControlEvent {
   sourceRevision String
   approval Json
   createdAt DateTime @default(now())
+
   @@unique([organizationId, idempotencyKey])
   @@unique([organizationId, periodId, version])
   @@map("period_control_events")
@@ -10539,6 +11595,7 @@ model FirmObligationRevision {
   idempotencyKey String
   commandHash String
   createdAt DateTime @default(now())
+
   @@unique([organizationId, instanceId, version])
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, periodId, createdAt])
@@ -10563,6 +11620,7 @@ model HrisSetupReviewerGrant {
   reasonHash String
   createdAt DateTime @default(now())
   revokedAt DateTime?
+
   @@index([organizationId, reviewerUserId, domain, effectiveTo], map: "hris_setup_reviewer_scope_idx")
   @@map("hris_setup_reviewer_grants")
 }
@@ -10600,6 +11658,7 @@ model HrisEmployeeDocument {
  evidenceBoundAt DateTime?
  createdAt DateTime @default(now())
  updatedAt DateTime @default(now())
+
  @@unique([organizationId, employeeId, id], map: "hris_documents_identity_key")
  @@unique([organizationId, uploadedById, idempotencyKey], map: "hris_documents_replay_key")
  @@index([organizationId, employeeId, status, expiresAt], map: "hris_documents_scope_status_idx")
@@ -10631,6 +11690,7 @@ model HrisLifecycleTask {
  outcomeKind String?
  createdAt DateTime @default(now()) @db.Timestamptz
  updatedAt DateTime @default(now()) @db.Timestamptz
+
  @@unique([organizationId, requestId, code], map: "hris_task_identity")
  @@index([organizationId, ownerId, status, dueAt], map: "hris_task_owner_due")
  @@index([organizationId, reviewerId, status, dueAt], map: "hris_task_reviewer_due")
@@ -10658,12 +11718,12 @@ model HrisPersonalCorrectionCase {
  appliedEmployeeVersion String?
  createdAt DateTime @default(now())
  updatedAt DateTime @default(now())
+
  @@unique([organizationId, requestedById, idempotencyKey], map: "hris_personal_case_replay")
  @@index([organizationId, assignedOwnerId, status, createdAt], map: "hris_personal_case_owner")
  @@index([organizationId, employeeId, createdAt], map: "hris_personal_case_employee")
  @@map("hris_personal_correction_cases")
 }
-
 
 // Shared Command Center coordination; business outcomes remain source-owned.
 model CommandCenterOccurrence {
@@ -10686,6 +11746,7 @@ model CommandCenterOccurrence {
   updatedAt DateTime @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)"))
   events CommandCenterEvent[]
   notices CommandCenterNotice[]
+
   @@unique([organizationId, id])
   @@unique([organizationId, logicalKey, episode], map: "cc_occurrence_episode_key")
   @@index([organizationId, scopeKey, windowKey], map: "cc_occurrence_scope_idx")
@@ -10705,6 +11766,7 @@ model CommandCenterEvent {
   resultRevision Int
   changes Json
   createdAt DateTime @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)"))
+
   @@unique([organizationId, actorId, requestId], map: "cc_event_request_key")
   @@index([organizationId, occurrenceId, createdAt], map: "cc_event_history_idx")
   @@map("command_center_events")
@@ -10721,6 +11783,7 @@ model CommandCenterReviewState {
   revision Int @default(1)
   updatedAt DateTime @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)"))
   receipts CommandCenterReviewReceipt[]
+
   @@unique([organizationId, id, actorId])
   @@unique([organizationId, actorId, scopeKey, periodKey], map: "cc_review_scope_key")
   @@map("command_center_review_states")
@@ -10739,6 +11802,7 @@ model CommandCenterReviewReceipt {
   requestId String
   intentHash String
   createdAt DateTime @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)"))
+
   @@unique([organizationId, actorId, requestId], map: "cc_receipt_request_key")
   @@index([organizationId, stateId, revision], map: "cc_receipt_revision_idx")
   @@map("command_center_review_receipts")
@@ -10757,10 +11821,12 @@ model CommandCenterNotice {
  createdAt DateTime @default(dbgenerated("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)"))
  publishedAt DateTime?
  readAt DateTime?
+
  @@unique([organizationId, occurrenceId, recipientId, transitionRevision], map: "cc_notice_transition_key")
  @@index([organizationId, recipientId, state], map: "cc_notice_recipient_idx")
  @@map("command_center_notices")
 }
+
 model CommandCenterPreference {
  id String @id
  organizationId String
@@ -10769,6 +11835,7 @@ model CommandCenterPreference {
  enabled Boolean @default(true)
  quietStart Int?
  quietEnd Int?
+
  @@unique([organizationId, actorId], map: "cc_preference_actor_key")
  @@map("command_center_preferences")
 }
@@ -10796,11 +11863,13 @@ model HrisPayrollHandoffPackage {
  replacement HrisPayrollHandoffPackage? @relation("HandoffReplacement")
  receipt HrisPayrollHandoffReceipt?
  issuedAt DateTime @db.Timestamp(3)
+
  @@unique([organizationId,payrollPeriodId,version],map:"hris_handoff_version")
  @@unique([organizationId,issuedById,idempotencyKey],map:"hris_handoff_replay")
  @@index([organizationId,recipientUserId,issuedAt],map:"hris_handoff_recipient")
  @@map("hris_payroll_handoff_packages")
 }
+
 model HrisPayrollHandoffReceipt {
  id String @id
  organizationId String
@@ -10816,6 +11885,873 @@ model HrisPayrollHandoffReceipt {
  rejectedRows Json
  reference String
  recordedAt DateTime @db.Timestamp(3)
+
  @@unique([organizationId,actorId,idempotencyKey],map:"hris_handoff_receipt_replay")
  @@map("hris_payroll_handoff_receipts")
+}
+
+model CustomerReceiptCredit {
+  id                 String                             @id
+  organizationId     String
+  organization       Organization                       @relation(fields: [organizationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  customerId         String
+  customer           Customer                           @relation(fields: [customerId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  locationId         String
+  location           Location                           @relation(fields: [locationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  receiptId          String
+  review             CustomerReceiptCreditReview?
+  receipt            PaymentTransaction                 @relation(fields: [receiptId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  receiptReference   String
+  currency           String
+  amount             Decimal                            @db.Decimal(14, 2)
+  allocatedAmount    Decimal                            @db.Decimal(14, 2)
+  originalCredit     Decimal                            @db.Decimal(14, 2)
+  liabilityAccountId String
+  liabilityAccount   ChartOfAccount                     @relation("ReceiptCreditLiability", fields: [liabilityAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  bankAccountId      String
+  bankAccount        ChartOfAccount                     @relation("ReceiptCreditBank", fields: [bankAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  arAccountId        String
+  arAccount          ChartOfAccount                     @relation("ReceiptCreditAR", fields: [arAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  providerEventId    String
+  providerEvent      ProviderEvent                      @relation(fields: [providerEventId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  allocations        Json
+  preparedById       String
+  preparedBy         User                               @relation(fields: [preparedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reason             String
+  effectiveAt        DateTime                           @db.Timestamp(3)
+  createdAt          DateTime                           @default(dbgenerated("timezone('UTC'::text, clock_timestamp())")) @db.Timestamp(3)
+  applications       CustomerReceiptCreditApplication[]
+  events             CustomerReceiptCreditEvent[]
+
+  @@unique([organizationId, id])
+  @@index([organizationId, customerId, locationId, createdAt], map: "receipt_credit_customer_site")
+  @@index([receiptId, createdAt, id], map: "receipt_credit_source_history")
+  @@map("customer_receipt_credits")
+}
+
+model CustomerReceiptCreditApplication {
+  id             String                       @id
+  organizationId String
+  creditId       String
+  credit         CustomerReceiptCredit        @relation(fields: [organizationId, creditId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction)
+  documentId     String
+  document       CustomerReceivableDocument   @relation(fields: [documentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  documentNumber String
+  amount         Decimal                      @db.Decimal(14, 2)
+  effectiveAt    DateTime                     @db.Timestamp(3)
+  appliedById    String
+  appliedBy      User                         @relation(fields: [appliedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reason         String
+  events         CustomerReceiptCreditEvent[]
+
+  @@unique([organizationId, creditId, id])
+  @@map("customer_receipt_credit_applications")
+}
+
+model CustomerReceiptCreditEvent {
+  id                    String                            @id
+  organizationId        String
+  creditId              String
+  credit                CustomerReceiptCredit             @relation(fields: [organizationId, creditId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction)
+  operation             String
+  actorId               String
+  actor                 User                              @relation(fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  commandId             String
+  commandHash           String
+  effectiveAt           DateTime                          @db.Timestamp(3)
+  createdAt             DateTime                          @default(dbgenerated("timezone('UTC'::text, clock_timestamp())")) @db.Timestamp(3)
+  amount                Decimal                           @db.Decimal(14, 2)
+  reason                String
+  applicationId         String?
+  application           CustomerReceiptCreditApplication? @relation(fields: [organizationId, creditId, applicationId], references: [organizationId, creditId, id], onDelete: NoAction, onUpdate: NoAction)
+  documentId            String?
+  document              CustomerReceivableDocument?       @relation(fields: [documentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  journalEntryId        String?                           @unique
+  journalEntry          JournalEntry?                     @relation(fields: [journalEntryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  customerLedgerEntryId String?                           @unique
+  customerLedgerEntry   CustomerLedgerEntry?              @relation(fields: [customerLedgerEntryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  settlementId          String?
+  settlement            CustomerSettlement?               @relation(fields: [settlementId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([organizationId, commandId])
+  @@unique([applicationId, operation])
+  @@index([organizationId, creditId, effectiveAt, createdAt], map: "receipt_credit_dated_events")
+  @@map("customer_receipt_credit_events")
+}
+
+model CustomerReceiptCreditReview {
+  receiptId String                 @id
+  creditId  String?                @unique
+  receipt   PaymentTransaction     @relation(fields: [receiptId], references: [id])
+  credit    CustomerReceiptCredit? @relation(fields: [creditId], references: [id])
+
+  @@map("customer_receipt_credit_reviews")
+}
+
+enum CommercialAgentSettlementStatus {
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+model CommercialAgent {
+  assignments CommercialAgentAssignment[]
+  cases CommercialAgentCase[]
+  carryovers           CommercialAgentCarryover[]
+  activity             CommercialAgentActivity[]
+  commissionStatements CommercialAgentCommissionStatement[]
+  id                   String   @id @default(cuid())
+  organizationId       String
+  name                 String
+  code                 String
+  isActive             Boolean  @default(true)
+  custodyLocationId    String   @unique(map: "commercial_agents_custody_key")
+  quarantineLocationId String   @unique(map: "commercial_agents_quarantine_key")
+  createdById          String
+  createdAt            DateTime @default(now())
+
+  organization       Organization                @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agents_organization_fk")
+  custodyLocation    Location                    @relation("CommercialAgentCustody", fields: [organizationId, custodyLocationId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agents_custody_fk")
+  quarantineLocation Location                    @relation("CommercialAgentQuarantine", fields: [organizationId, quarantineLocationId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agents_quarantine_fk")
+  createdBy          User                        @relation("CommercialAgentCreator", fields: [organizationId, createdById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agents_creator_fk")
+  dispatches         CommercialAgentDispatch[]
+  settlements        CommercialAgentSettlement[]
+
+  @@unique([organizationId, code], map: "commercial_agents_organization_code_key")
+  @@unique([organizationId, id], map: "commercial_agents_organization_id_key")
+  @@map("commercial_agents")
+}
+
+model CommercialAgentDispatch {
+  currency String?
+  notes String?
+  acknowledgement String?
+  cases CommercialAgentCase[]
+  id               String   @id @default(cuid())
+  organizationId   String
+  agentId          String
+  sourceLocationId String
+  businessDate     DateTime @db.Date
+  reference        String
+  payloadHash      String
+  actorId          String
+  stockEventId     String?
+  createdAt        DateTime @default(now())
+
+  agent          CommercialAgent               @relation(fields: [organizationId, agentId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_dispatches_agent_fk")
+  sourceLocation Location                      @relation("CommercialAgentDispatchSource", fields: [organizationId, sourceLocationId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_dispatches_source_fk")
+  actor          User                          @relation("CommercialAgentDispatcher", fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_dispatches_actor_fk")
+  lines          CommercialAgentDispatchLine[]
+
+  @@unique([organizationId, reference], map: "commercial_agent_dispatches_reference_key")
+  @@unique([organizationId, id], map: "commercial_agent_dispatches_organization_id_key")
+  @@index([organizationId, agentId, businessDate], map: "commercial_agent_dispatches_agent_day_idx")
+  @@index([organizationId, sourceLocationId, businessDate], map: "commercial_agent_dispatches_site_day_idx")
+  @@map("commercial_agent_dispatches")
+}
+
+model CommercialAgentDispatchLine {
+  stockUnitId       String?
+  baseUnit          String?
+  conversionRate    Decimal? @db.Decimal(18, 6)
+  batchNumber       String?
+  expiryDate        DateTime? @db.Date
+  serialNumber      String?
+  carriedLines      CommercialAgentCarryoverLine[]
+  id                String  @id @default(cuid())
+  organizationId    String
+  dispatchId        String
+  itemId            String
+  itemName          String
+  sku               String
+  unitLabel         String
+  quantity          Decimal @db.Decimal(12, 3)
+  remainingQuantity Decimal @db.Decimal(12, 3)
+  unitPrice         Decimal @db.Decimal(14, 2)
+
+  dispatch        CommercialAgentDispatch         @relation(fields: [organizationId, dispatchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_dispatch_lines_dispatch_fk")
+  item            Item                            @relation(fields: [itemId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_dispatch_lines_item_fk")
+  settlementLines CommercialAgentSettlementLine[]
+
+  @@unique([organizationId, id], map: "commercial_agent_dispatch_lines_organization_id_key")
+  @@index([organizationId, dispatchId], map: "commercial_agent_dispatch_lines_dispatch_idx")
+  @@map("commercial_agent_dispatch_lines")
+}
+
+model CommercialAgentSettlement {
+  reversals CommercialAgentReversal[]
+  shortages CommercialAgentShortage[] @relation("ShortageOriginal")
+  shortageSource CommercialAgentShortage? @relation("ShortageSupplement")
+  changes CommercialAgentChange[]
+  isCancelled Boolean @default(false)
+  evidenceReference String?
+  cases CommercialAgentCase[]
+  replacesId           String?
+  replaces             CommercialAgentSettlement? @relation("ReplacementSettlement", fields: [organizationId, replacesId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_settlements_replaces_fk")
+  replacement          CommercialAgentSettlement? @relation("ReplacementSettlement")
+  returnsInspected     Boolean @default(false)
+  resolvedAt           DateTime?
+  resolvedById         String?
+  resolutionNote       String?
+  resolvedBy           User? @relation("AgentExceptionResolver", fields: [organizationId, resolvedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_settlements_resolver_fk")
+  salePosting CommercialAgentSalePosting?
+  id                   String                          @id @default(cuid())
+  organizationId       String
+  agentId              String
+  locationId           String
+  posSessionId         String
+  businessDate         DateTime                        @db.Date
+  reference            String
+  payloadHash          String
+  cashReceiptReference String?
+  currency             String
+  declaredCash         Decimal                         @db.Decimal(14, 2)
+  countedCash          Decimal                         @db.Decimal(14, 2)
+  salesTotal           Decimal                         @db.Decimal(14, 2)
+  referenceTotal       Decimal                         @db.Decimal(14, 2)
+  exceptionNote        String?
+  status               CommercialAgentSettlementStatus @default(SUBMITTED)
+  submittedById        String
+  reviewedById         String?
+  reviewedAt           DateTime?
+  reviewNote           String?
+  stockEventId         String?
+  createdAt            DateTime                        @default(now())
+
+  agent       CommercialAgent                 @relation(fields: [organizationId, agentId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_settlements_agent_fk")
+  location    Location                        @relation("CommercialAgentSettlementSite", fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_settlements_site_fk")
+  posSession  POSSession                      @relation(fields: [posSessionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_settlements_pos_session_fk")
+  submittedBy User                            @relation("CommercialAgentSettlementSubmitter", fields: [organizationId, submittedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_settlements_submitter_fk")
+  reviewedBy  User?                           @relation("CommercialAgentSettlementReviewer", fields: [organizationId, reviewedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_settlements_reviewer_fk")
+  lines       CommercialAgentSettlementLine[]
+
+  @@unique([organizationId, id], map: "commercial_agent_settlements_organization_id_key")
+  @@unique([organizationId, replacesId], map: "agent_settlements_replaces_key")
+  @@unique([organizationId, locationId, reference], map: "commercial_agent_settlements_reference_key")
+  // A partial SQL index enforces receipt uniqueness across non-rejected records.
+  @@index([organizationId, locationId, businessDate, status], map: "commercial_agent_settlements_site_day_status_idx")
+  @@index([organizationId, agentId, businessDate], map: "commercial_agent_settlements_agent_day_idx")
+  @@map("commercial_agent_settlements")
+}
+
+model CommercialAgentSettlementLine {
+  shortages CommercialAgentShortage[]
+  changes CommercialAgentChange[]
+  qualityQuantity Decimal @default(0) @db.Decimal(12, 3)
+  awaitingQuantity Decimal @default(0) @db.Decimal(12, 3)
+  // Expired units are a subset of the total quarantined (damagedQuantity).
+  expiredQuantity  Decimal @default(0) @db.Decimal(12, 3)
+  id               String  @id @default(cuid())
+  organizationId   String
+  settlementId     String
+  dispatchLineId   String
+  soldQuantity     Decimal @db.Decimal(12, 3)
+  saleableQuantity Decimal @db.Decimal(12, 3)
+  damagedQuantity  Decimal @db.Decimal(12, 3)
+  missingQuantity  Decimal @db.Decimal(12, 3)
+  lineAmount       Decimal @db.Decimal(14, 2)
+
+  settlement   CommercialAgentSettlement   @relation(fields: [organizationId, settlementId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_settlement_lines_settlement_fk")
+  dispatchLine CommercialAgentDispatchLine @relation(fields: [organizationId, dispatchLineId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "commercial_agent_settlement_lines_dispatch_fk")
+
+  @@unique([settlementId, dispatchLineId], map: "commercial_agent_settlement_lines_source_key")
+  @@index([organizationId, dispatchLineId], map: "commercial_agent_settlement_lines_dispatch_idx")
+  @@map("commercial_agent_settlement_lines")
+}
+
+// Originals remain immutable. Approved deltas change only the reported values.
+// A partial unique SQL index limits a settlement to one pending decision at a time.
+model CommercialAgentChange {
+  reversals CommercialAgentReversal[]
+  id String @id @default(cuid())
+  organizationId String
+  settlementId String
+  dispatchLineId String
+  operation String
+  status String @default("PENDING")
+  reference String
+  version String
+  payloadHash String
+  reason String
+  evidenceReference String
+  requestedById String
+  createdAt DateTime @default(now())
+  condition String?
+  quantity Decimal? @db.Decimal(12, 3)
+  previousAmount Decimal? @db.Decimal(14, 2)
+  lineAmount Decimal? @db.Decimal(14, 2)
+  previousDeclared Decimal? @db.Decimal(14, 2)
+  declaredCash Decimal? @db.Decimal(14, 2)
+  salesDelta Decimal? @db.Decimal(14, 2)
+  declaredDelta Decimal? @db.Decimal(14, 2)
+  reviewedAt DateTime?
+  reviewedById String?
+  reviewNote String?
+  reviewEvidence String?
+  stockEventId String? @unique
+  sourceTransactionId String?
+  carryingValue Decimal? @db.Decimal(14, 2)
+  adjustmentId String? @unique
+  journalEntryId String? @unique
+  settlement CommercialAgentSettlement @relation(fields: [organizationId, settlementId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_changes_source_fk")
+  line CommercialAgentSettlementLine @relation(fields: [settlementId, dispatchLineId], references: [settlementId, dispatchLineId], onDelete: Restrict, onUpdate: Restrict, map: "agent_changes_line_fk")
+  requester User @relation("AgentChangeRequester", fields: [organizationId, requestedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_changes_requester_fk")
+  reviewer User? @relation("AgentChangeReviewer", fields: [organizationId, reviewedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_changes_reviewer_fk")
+
+  @@unique([organizationId, reference], map: "agent_changes_reference_key")
+  @@index([organizationId, settlementId, status], map: "agent_changes_source_idx")
+  @@map("commercial_agent_changes")
+}
+
+model CommercialAgentShortage {
+  reversals CommercialAgentReversal[]
+  id String @id @default(cuid())
+  organizationId String
+  settlementId String
+  dispatchLineId String?
+  reference String
+  version String
+  payloadHash String
+  operation String
+  status String @default("PENDING")
+  quantity Decimal? @db.Decimal(12, 3)
+  amount Decimal? @db.Decimal(14, 2)
+  acknowledged Boolean @default(false)
+  inspected Boolean @default(false)
+  posSessionId String?
+  receivableAccountId String?
+  chargeId String?
+  proposedReceiptLineId String?
+  receiptLineId String? @unique
+  reason String
+  evidenceReference String
+  requestedById String
+  createdAt DateTime @default(now())
+  reviewedById String?
+  reviewedAt DateTime?
+  reviewNote String?
+  reviewEvidence String?
+  stockEventId String? @unique
+  sourceTransactionId String?
+  carryingValue Decimal? @db.Decimal(14, 2)
+  adjustmentId String? @unique
+  journalEntryId String? @unique
+  supplementaryId String? @unique
+  settlement CommercialAgentSettlement @relation("ShortageOriginal", fields: [organizationId, settlementId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "shortage_source_fk")
+  supplementary CommercialAgentSettlement? @relation("ShortageSupplement", fields: [supplementaryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shortage_supplement_fk")
+  line CommercialAgentSettlementLine? @relation(fields: [settlementId, dispatchLineId], references: [settlementId, dispatchLineId], onDelete: Restrict, onUpdate: Restrict, map: "shortage_line_fk")
+  requester User @relation("ShortageRequester", fields: [organizationId, requestedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "shortage_requester_fk")
+  reviewer User? @relation("ShortageReviewer", fields: [organizationId, reviewedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "shortage_reviewer_fk")
+  receiptLine JournalEntryLine? @relation(fields: [receiptLineId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shortage_receipt_fk")
+  @@unique([organizationId, reference], map: "shortage_reference_key")
+  @@index([organizationId, settlementId, status], map: "shortage_source_idx")
+  @@index([chargeId, status], map: "shortage_charge_idx")
+  @@map("commercial_agent_shortages")
+}
+
+model CommercialAgentAssignment {
+  id String @id @default(cuid())
+  organizationId String
+  agentId String
+  sourceLocationId String?
+  locationId String?
+  contact String?
+  supervisorId String?
+  assignedById String
+  effectiveAt DateTime @default(now())
+  agent CommercialAgent @relation(fields: [organizationId, agentId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  supervisor User? @relation("AgentSupervisor", fields: [organizationId, supervisorId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  assignedBy User @relation("AgentAssigner", fields: [organizationId, assignedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  source Location? @relation("AgentAssignedSource", fields: [organizationId, sourceLocationId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  location Location? @relation("AgentAssignedSite", fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([organizationId, agentId, effectiveAt])
+  @@map("commercial_agent_assignments")
+}
+
+model CommercialAgentRecall {
+  id String @id @default(cuid())
+  organizationId String
+  itemId String
+  batchNumber String
+  reference String
+  reason String
+  createdById String
+  createdAt DateTime @default(now())
+  createdBy User @relation(fields: [organizationId, createdById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  item Item @relation(fields: [itemId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([organizationId, itemId, batchNumber])
+  @@map("commercial_agent_recalls")
+}
+
+model CommercialAgentCase {
+  revision Int @default(0)
+  id String @id @default(cuid())
+  organizationId String
+  agentId String
+  locationId String
+  settlementId String?
+  dispatchId String?
+  posSessionId String?
+  category String
+  reference String
+  description String
+  evidenceReference String
+  openedById String
+  createdAt DateTime @default(now())
+  resolvedById String?
+  resolvedAt DateTime?
+  resolutionNote String?
+  resolutionEvidenceReference String?
+  businessDate DateTime @db.Date
+  itemId String?
+  batchNumber String?
+  quantity Decimal? @db.Decimal(12, 3)
+  amount Decimal? @db.Decimal(14, 2)
+  currency String?
+  agent CommercialAgent @relation(fields: [organizationId, agentId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  location Location @relation(fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  settlement CommercialAgentSettlement? @relation(fields: [organizationId, settlementId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  dispatch CommercialAgentDispatch? @relation(fields: [organizationId, dispatchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  session POSSession? @relation(fields: [posSessionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  item Item? @relation(fields: [itemId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  openedBy User @relation("AgentCaseOpener", fields: [organizationId, openedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+  resolvedBy User? @relation("AgentCaseResolver", fields: [organizationId, resolvedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([organizationId, reference])
+  @@unique([organizationId, settlementId, category, revision], map: "agent_cases_category_revision_key")
+  @@index([organizationId, agentId, resolvedAt])
+  @@map("commercial_agent_cases")
+}
+
+model CommercialAgentCarryover {
+  id             String @id @default(cuid())
+  organizationId String
+  agentId        String
+  businessDate   DateTime @db.Date
+  approvedById   String
+  reason         String
+  payloadHash    String
+  approvedAt     DateTime @default(now())
+  agent          CommercialAgent @relation(fields: [organizationId, agentId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_carryovers_agent_fk")
+  approvedBy     User @relation(fields: [organizationId, approvedById], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_carryovers_approver_fk")
+  lines          CommercialAgentCarryoverLine[]
+
+  @@unique([organizationId, id], map: "agent_carryovers_scope_key")
+  @@unique([organizationId, agentId, businessDate], map: "agent_carryovers_day_key")
+  @@map("commercial_agent_carryovers")
+}
+
+model CommercialAgentCarryoverLine {
+  organizationId String
+  carryoverId    String
+  dispatchLineId String
+  quantity       Decimal @db.Decimal(12, 3)
+  carryover      CommercialAgentCarryover @relation(fields: [organizationId, carryoverId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_carry_lines_carryover_fk")
+  dispatchLine   CommercialAgentDispatchLine @relation(fields: [organizationId, dispatchLineId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_carry_lines_dispatch_fk")
+
+  @@id([carryoverId, dispatchLineId])
+  @@index([organizationId, dispatchLineId], map: "agent_carry_lines_dispatch_idx")
+  @@map("commercial_agent_carryover_lines")
+}
+
+model CommercialAgentActivity {
+  id             String @id @default(cuid())
+  organizationId String
+  agentId        String
+  actorId        String
+  isActive       Boolean
+  reason         String
+  createdAt      DateTime @default(now())
+  agent          CommercialAgent @relation(fields: [organizationId, agentId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_activities_agent_fk")
+  actor          User @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_activities_actor_fk")
+
+  @@index([organizationId, agentId, createdAt], map: "agent_activities_agent_idx")
+  @@map("commercial_agent_activities")
+}
+
+model CommercialAgentSalePosting {
+  id                       String   @id @default(cuid())
+  organizationId           String
+  settlementId             String   @unique(map: "agent_sale_settlement_key")
+  grossAmount              Decimal  @db.Decimal(14, 2)
+  netAmount                Decimal  @db.Decimal(14, 2)
+  taxAmount                Decimal  @db.Decimal(14, 2)
+  costAmount               Decimal  @db.Decimal(14, 2)
+  currency                 String   @db.VarChar(3)
+  taxEvidenceReference     String
+  agentReceivableAccountId String
+  depositClearingAccountId String
+  journalEntryId           String   @unique(map: "agent_sale_journal_key")
+  postingBatchId           String   @unique(map: "agent_sale_batch_key")
+  postedById               String
+  postedAt                 DateTime @default(now())
+  payloadHash              String
+
+  settlement CommercialAgentSettlement @relation(fields: [organizationId, settlementId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_sale_settlement_fk")
+  agentReceivableAccount ChartOfAccount @relation("CommercialAgentReceivableAccount", fields: [organizationId, agentReceivableAccountId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_sale_receivable_fk")
+  depositClearingAccount ChartOfAccount @relation("CommercialAgentDepositClearingAccount", fields: [organizationId, depositClearingAccountId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_sale_clearing_fk")
+  journalEntry JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "agent_sale_journal_fk")
+  postingBatch LedgerPostingBatch @relation(fields: [postingBatchId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "agent_sale_batch_fk")
+  allocations CommercialAgentDepositAllocation[]
+  controls CommercialAgentFinanceControl[]
+
+  @@unique([organizationId, id], map: "agent_sale_org_id_key")
+  @@unique([organizationId, settlementId], map: "agent_sale_org_settlement_key")
+  @@index([organizationId, postedAt], map: "agent_sale_org_posted_idx")
+  @@map("commercial_agent_sale_postings")
+}
+
+model CommercialAgentDepositAllocation {
+  id                    String   @id @default(cuid())
+  organizationId        String
+  salePostingId         String
+  evidenceJournalLineId String   @unique(map: "agent_deposit_evidence_key")
+  journalEntryId        String   @unique(map: "agent_deposit_journal_key")
+  postingBatchId        String   @unique(map: "agent_deposit_batch_key")
+  amount                Decimal  @db.Decimal(14, 2)
+  currency              String   @db.VarChar(3)
+  verifiedAt            DateTime @default(now())
+  verifiedById          String
+  reason                String
+  requestKey            String
+  payloadHash           String
+
+  salePosting CommercialAgentSalePosting @relation(fields: [organizationId, salePostingId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_deposit_sale_fk")
+  evidenceJournalLine JournalEntryLine @relation(fields: [evidenceJournalLineId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "agent_deposit_evidence_fk")
+  journalEntry JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "agent_deposit_journal_fk")
+  postingBatch LedgerPostingBatch @relation(fields: [postingBatchId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "agent_deposit_batch_fk")
+
+  @@unique([organizationId, requestKey], map: "agent_deposit_org_request_key")
+  @@index([organizationId, salePostingId, verifiedAt], map: "agent_deposit_sale_time_idx")
+  @@map("commercial_agent_deposit_allocations")
+}
+
+model CommercialAgentCommissionStatement {
+  controls CommercialAgentFinanceControl[]
+  id               String   @id @default(cuid())
+  organizationId   String
+  agentId          String
+  month            DateTime @db.Date
+  currency         String   @db.VarChar(3)
+  ratePercent      Decimal  @db.Decimal(7, 4)
+  netSales         Decimal  @db.Decimal(14, 2)
+  commissionAmount Decimal  @db.Decimal(14, 2)
+  createdById      String
+  createdAt        DateTime @default(now())
+  sourceEvidence   Json
+
+  agent CommercialAgent @relation(fields: [organizationId, agentId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "agent_commission_agent_fk")
+
+  @@unique([organizationId, agentId, month], map: "agent_commission_org_agent_month_key")
+  @@index([organizationId, month], map: "agent_commission_org_month_idx")
+  @@map("commercial_agent_commission_statements")
+}
+
+// The source postings and statement stay immutable. Only independently approved
+// decisions contribute to the current balances.
+model CommercialAgentFinanceControl {
+  id String @id @default(cuid())
+  organizationId String
+  salePostingId String?
+  statementId String?
+  revision Int
+  reference String
+  operation String
+  status String @default("PENDING")
+  version String
+  payloadHash String
+  fields Json
+  proof Json?
+  gross Decimal? @db.Decimal(14,2)
+  tax Decimal? @db.Decimal(14,2)
+  amount Decimal? @db.Decimal(14,2)
+  allocationId String?
+  previousId String?
+  paymentReference String?
+  reason String
+  evidenceReference String
+  requestedById String
+  createdAt DateTime @default(now())
+  reviewedById String?
+  reviewedAt DateTime?
+  reviewNote String?
+  reviewEvidence String?
+  journalEntryId String? @unique
+  secondJournalId String? @unique
+  salePosting CommercialAgentSalePosting? @relation(fields: [salePostingId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  statement CommercialAgentCommissionStatement? @relation(fields: [statementId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([organizationId, reference], map: "agent_control_ref")
+  @@unique([salePostingId, revision], map: "agent_control_sale_version")
+  @@unique([statementId, revision], map: "agent_control_statement_version")
+  @@index([organizationId, status], map: "agent_control_status")
+  @@map("commercial_agent_finance_controls")
+}
+
+// Retain the original approved decision. Exactly one approved compensation
+// may refer to it, including when a previous proposal was rejected.
+model CommercialAgentReversal {
+  id String @id @default(cuid())
+  organizationId String
+  settlementId String
+  changeId String?
+  shortageId String?
+  operation String
+  reference String
+  status String @default("PENDING")
+  version String
+  payloadHash String
+  reason String
+  evidenceReference String
+  requestedById String
+  createdAt DateTime @default(now())
+  reviewedById String?
+  reviewedAt DateTime?
+  reviewNote String?
+  reviewEvidence String?
+  stockEventId String? @unique
+  journalEntryId String? @unique
+  settlement CommercialAgentSettlement @relation(fields: [organizationId, settlementId], references: [organizationId, id], onUpdate: Restrict, onDelete: Restrict, map: "agent_reversal_settlement_fk")
+  change CommercialAgentChange? @relation(fields: [changeId], references: [id], onUpdate: Restrict, onDelete: Restrict)
+  shortage CommercialAgentShortage? @relation(fields: [shortageId], references: [id], onUpdate: Restrict, onDelete: Restrict)
+
+  @@unique([organizationId, reference], map: "agent_reversal_reference")
+  @@index([organizationId, settlementId, status], map: "agent_reversal_settlement")
+  @@index([changeId, status], map: "agent_reversal_change")
+  @@index([shortageId, status], map: "agent_reversal_shortage")
+  @@map("commercial_agent_reversals")
+}
+
+/// Append-only per-site admission decisions. The highest revision is authoritative.
+model TransformationPolicy {
+  stockCountSessionId String?
+  qualificationHash String?
+  adoptedClaims Int?
+  organizationId String
+  locationId String
+  capability String
+  moduleSlug String
+  revision Int
+  mode String
+  actorId String
+  decisionRef String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  location Location @relation(fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([organizationId, locationId, capability, revision])
+  @@map("transformation_policies")
+}
+
+model InventoryStockClaim {
+  organizationId String
+  sourceKind String
+  sourceId String
+  itemId String
+  locationId String
+  quantity Decimal @db.Decimal(12, 3)
+  remaining Decimal @db.Decimal(12, 3)
+  location Location @relation(fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  level InventoryLevel @relation(fields: [itemId, locationId], references: [itemId, locationId], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([organizationId, sourceKind, sourceId])
+  @@index([itemId, locationId], map: "stock_claim_balance")
+  @@map("inventory_stock_claims")
+}
+
+model TradeQuoteVersion {
+  loss TradeQuoteLoss?
+  pricingSnapshot Json?
+  pricingHash String?
+  organizationId String
+  quoteId String
+  version Int
+  locationId String
+  customerId String
+  actorId String
+  commandId String
+  requestHash String
+  currency String
+  lines Json
+  subtotal Decimal @db.Decimal(14, 2)
+  tax Decimal @db.Decimal(14, 2)
+  total Decimal @db.Decimal(14, 2)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  customer Customer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  location Location @relation(fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  approval TradeQuoteApproval?
+  response TradeQuoteResponse?
+
+  @@id([organizationId, quoteId, version])
+  @@unique([organizationId, commandId])
+  @@map("trade_quote_versions")
+}
+
+model TradeQuoteLoss {
+  organizationId String
+  quoteId String
+  version Int
+  actorId String
+  commandId String
+  reason String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  actor User @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  quote TradeQuoteVersion @relation(fields: [organizationId, quoteId, version], references: [organizationId, quoteId, version], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([organizationId, quoteId, version])
+  @@unique([organizationId, commandId])
+  @@map("trade_quote_losses")
+}
+
+model TradeQuoteApproval {
+  authorityRevision Int?
+  pricingHash String?
+  commandId String?
+  organizationId String
+  quoteId String
+  version Int
+  approvedBy String
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  quote TradeQuoteVersion @relation(fields: [organizationId, quoteId, version], references: [organizationId, quoteId, version], onDelete: Restrict, onUpdate: NoAction)
+  grants TradeBuyerGrant[]
+  publication TradeQuotePublication?
+
+  @@id([organizationId, quoteId, version])
+  @@unique([organizationId, commandId], map: "quote_approval_command")
+  @@map("trade_quote_approvals")
+}
+
+model TradeQuotePricePolicy {
+  organizationId String
+  locationId String
+  itemId String
+  revision Int @default(1)
+  currency String
+  floorPrice Decimal @db.Decimal(12, 2)
+  minimumMarginPercent Decimal @default(0) @db.Decimal(6, 3)
+  taxInclusive Boolean @default(false)
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  item Item @relation(fields: [itemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  location Location @relation(fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([organizationId, locationId, itemId, revision])
+  @@map("trade_quote_price_policies")
+}
+
+model TradeQuoteAuthority {
+  organizationId String
+  locationId String
+  userId String
+  operation String
+  revision Int @default(1)
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  user User @relation(fields: [organizationId, userId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  location Location @relation(fields: [organizationId, locationId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([organizationId, locationId, userId, operation, revision])
+  @@map("trade_quote_authorities")
+}
+
+model TradeQuotePublication {
+  organizationId String
+  quoteId String
+  version Int
+  document Json
+  documentHash String
+  pricingHash String
+  recipientHash String
+  issuedById String
+  issuedAt DateTime @db.Timestamptz(3)
+  pdfEn Bytes
+  pdfFr Bytes
+  approval TradeQuoteApproval @relation(fields: [organizationId, quoteId, version], references: [organizationId, quoteId, version], onDelete: Restrict, onUpdate: NoAction)
+  issuer User @relation(fields: [organizationId, issuedById], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  grants TradeBuyerGrant[]
+
+  @@id([organizationId, quoteId, version])
+  @@unique([organizationId, quoteId, version, documentHash, recipientHash], map: "publication_identity")
+  @@map("trade_quote_publications")
+}
+
+model TradeBuyerGrant {
+  publicationHash String?
+  issuedAt DateTime? @db.Timestamptz(3)
+  publication TradeQuotePublication? @relation(fields: [organizationId, quoteId, version, publicationHash, recipientHash], references: [organizationId, quoteId, version, documentHash, recipientHash], onDelete: Restrict, onUpdate: NoAction, map: "grant_publication")
+  proofs TradeRecipientProof[]
+  inviteHash String @id
+  organizationId String
+  quoteId String
+  version Int
+  recipientHash String
+  verifiedProofHash String?
+  sessionHash String? @unique
+  sessionExpiresAt DateTime? @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  approval TradeQuoteApproval @relation(fields: [organizationId, quoteId, version], references: [organizationId, quoteId, version], onDelete: Restrict, onUpdate: NoAction)
+  response TradeQuoteResponse?
+
+  @@index([organizationId, quoteId, version], map: "buyer_revision")
+  @@unique([organizationId, quoteId, version, inviteHash], map: "buyer_grant_identity")
+  @@map("trade_buyer_grants")
+}
+
+model TradeRecipientProof {
+  verifierId String?
+  verifierRevision Int?
+  verifiedAt DateTime? @db.Timestamptz(3)
+  evidenceHash String?
+  proofHash String @id
+  inviteHash String
+  recipientHash String
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  grant TradeBuyerGrant @relation(fields: [inviteHash], references: [inviteHash], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([inviteHash], map: "recipient_invitation")
+  @@map("trade_recipient_proofs")
+}
+
+model TradeQuoteResponse {
+  conversions TradeQuoteConversion[]
+  organizationId String
+  quoteId String
+  version Int
+  inviteHash String @unique
+  commandId String
+  decision String
+  receiptId String @unique
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  grant TradeBuyerGrant @relation(fields: [organizationId, quoteId, version, inviteHash], references: [organizationId, quoteId, version, inviteHash], onDelete: Restrict, onUpdate: NoAction, map: "response_grant_identity")
+  quote TradeQuoteVersion @relation(fields: [organizationId, quoteId, version], references: [organizationId, quoteId, version], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([organizationId, quoteId, version])
+  @@unique([organizationId, commandId])
+  @@unique([organizationId, quoteId, version, inviteHash], map: "response_identity")
+  @@map("trade_quote_responses")
+}
+
+model TradeQuoteConversion {
+  organizationId String
+  quoteId String
+  version Int
+  inviteHash String
+  customerId String
+  salesOrderId String
+  convertedById String
+  pricingHash String
+  documentHash String
+  priceTaxSnapshotHash String
+  convertedAt DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(3)
+  response TradeQuoteResponse @relation(fields: [organizationId, quoteId, version, inviteHash], references: [organizationId, quoteId, version, inviteHash], onDelete: Restrict, onUpdate: NoAction, map: "conversion_response")
+  order SalesOrder @relation(fields: [organizationId, customerId, salesOrderId], references: [organizationId, customerId, id], onDelete: Restrict, onUpdate: NoAction, map: "conversion_draft")
+  convertedBy User @relation(fields: [organizationId, convertedById], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([organizationId, quoteId])
+  @@unique([organizationId, customerId, salesOrderId], map: "conversion_order")
+  @@map("trade_quote_conversions")
 }

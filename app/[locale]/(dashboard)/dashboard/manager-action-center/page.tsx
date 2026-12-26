@@ -22,6 +22,8 @@ const copy = {
     scopeUnavailableTitle: "Manager Action Center is unavailable for this operating scope",
     scopeUnavailableMessage:
       "The operating scope could not be verified safely. No tenant or location evidence has been shown.",
+    databaseUpdateTitle: "Manager data needs a database update",
+    databaseUpdateMessage: "Ask your administrator to update this workspace’s database, then retry.",
   },
   fr: {
     title: "Centre d'actions manager",
@@ -30,6 +32,8 @@ const copy = {
     scopeUnavailableTitle: "Le centre d'actions est indisponible pour ce perimetre",
     scopeUnavailableMessage:
       "Le perimetre operationnel n'a pas pu etre verifie de maniere sure. Aucune preuve globale ou par site n'est affichee.",
+    databaseUpdateTitle: "Une mise à jour de la base de données est nécessaire",
+    databaseUpdateMessage: "Demandez à votre administrateur de mettre à jour la base de données de cet espace, puis réessayez.",
   },
 } as const
 
@@ -67,6 +71,18 @@ export default async function ManagerActionCenterPage({
               error={error.message}
               title={copy[resolvedLocale].scopeUnavailableTitle}
               message={copy[resolvedLocale].scopeUnavailableMessage}
+              dashboardHref={localizePath("/dashboard", resolvedLocale)}
+            />
+          )
+        }
+
+        if (error instanceof Error && "code" in error && error.code === "P2022") {
+          return (
+            <DashboardErrorState
+              embedded
+              locale={resolvedLocale}
+              title={copy[resolvedLocale].databaseUpdateTitle}
+              message={copy[resolvedLocale].databaseUpdateMessage}
               dashboardHref={localizePath("/dashboard", resolvedLocale)}
             />
           )

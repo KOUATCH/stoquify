@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react"
 
 import { RbacError, requirePermission } from "@/lib/security/rbac"
 import { observeModuleAccess } from "@/services/modules/module-entitlement.service"
+import { getModuleNavigationSnapshot } from "@/services/modules/module-navigation.service"
 import {
   getPurchaseOrderCurrency,
   getPurchaseOrderFormOptions,
@@ -65,6 +66,9 @@ jest.mock("@/lib/i18n/formatters", () => ({
 jest.mock("@/services/modules/module-entitlement.service", () => ({
   observeModuleAccess: jest.fn(),
 }))
+jest.mock("@/services/modules/module-navigation.service", () => ({
+  getModuleNavigationSnapshot: jest.fn(),
+}))
 
 jest.mock("@/services/purchase-order/purchase-order.service", () => ({
   listPurchaseOrders: jest.fn(),
@@ -124,16 +128,18 @@ jest.mock("@/components/dashboard/DashboardRouteState", () => ({
     title,
     message,
     primaryHref,
+    primaryLabel = "Back to dashboard",
   }: {
     kind: string
     title: string
     message: string
     primaryHref: string
+    primaryLabel?: string
   }) => (
     <main data-kind={kind}>
       <h1>{title}</h1>
       <p>{message}</p>
-      <a href={primaryHref}>Back to dashboard</a>
+      <a href={primaryHref}>{primaryLabel}</a>
     </main>
   ),
 }))
@@ -145,6 +151,7 @@ const { getLocale, getTranslations } = jest.requireMock("next-intl/server") as {
 
 const mockRequirePermission = requirePermission as jest.Mock
 const mockObserveModuleAccess = observeModuleAccess as jest.Mock
+const mockGetModuleNavigationSnapshot = getModuleNavigationSnapshot as jest.Mock
 const mockListPurchaseOrders = listPurchaseOrders as jest.Mock
 const mockGetPurchaseOrderFormOptions = getPurchaseOrderFormOptions as jest.Mock
 const mockGetSummary = getSummary as jest.Mock
@@ -167,11 +174,15 @@ describe("PurchaseOrdersPage", () => {
       permissions: ["purchases.orders.read"],
     })
     mockObserveModuleAccess.mockResolvedValue({
-      allowed: false,
-      wouldBlock: true,
-      result: "would_block",
-      mode: "observe",
+      allowed: true,
+      mode: "enforce",
       moduleSlug: "purchasing",
+    })
+    mockGetModuleNavigationSnapshot.mockResolvedValue({
+      visibleModules: ["purchasing"],
+      writableModules: ["purchasing"],
+      newWorkModules: ["purchasing"],
+      routes: [{ prefix: "/dashboard/purchase-orders", moduleSlug: "purchasing" }],
     })
     mockListPurchaseOrders.mockResolvedValue([{ id: "po-1" }])
     mockGetPurchaseOrderFormOptions.mockResolvedValue({
@@ -190,7 +201,7 @@ describe("PurchaseOrdersPage", () => {
     mockGetPurchaseOrderCurrency.mockResolvedValue("XAF")
   })
 
-  it("enforces purchasing RBAC, observes module access in report mode, and loads tenant-scoped purchase-order data", async () => {
+  it("enforces purchase-order RBAC and the purchasing read entitlement before loading tenant data", async () => {
     render(await PurchaseOrdersPage())
 
     expect(mockRequirePermission).toHaveBeenCalledWith("purchases.orders.read", {
@@ -206,7 +217,7 @@ describe("PurchaseOrdersPage", () => {
         surfaceType: "page",
         surface: "/dashboard/purchase-orders",
         accessIntent: "read",
-        mode: "observe",
+        mode: "enforce",
       }),
     )
     expect(mockListPurchaseOrders).toHaveBeenCalledWith("org-1")
@@ -233,13 +244,57 @@ describe("PurchaseOrdersPage", () => {
     expect(screen.queryByText(/USD/)).not.toBeInTheDocument()
   })
 
+  it("keeps the register available without advertising new orders when new work is unavailable", async () => {
+    mockRequirePermission.mockResolvedValue({
+      orgId: "org-1", userId: "buyer-1", permissions: ["purchases.orders.read", "purchases.orders.create"],
+    })
+    mockGetModuleNavigationSnapshot.mockResolvedValue({
+      visibleModules: ["purchasing"], writableModules: ["purchasing"], newWorkModules: [],
+      routes: [{ prefix: "/dashboard/purchase-orders", moduleSlug: "purchasing" }],
+    })
+
+    render(await PurchaseOrdersPage())
+
+    expect(screen.getByText("can-create:false")).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "header.createCta" })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["en", "Review Purchasing Access"],
+    ["fr", "Vérifier l’accès aux achats"],
+  ])("offers authorized module recovery in %s without loading purchase orders", async (locale, label) => {
+    getLocale.mockResolvedValue(locale)
+    mockRequirePermission.mockResolvedValue({
+      orgId: "org-1", userId: "admin-1", permissions: ["*", "MANAGE_SYSTEM_SETTINGS"],
+    })
+    mockObserveModuleAccess.mockResolvedValue({ allowed: false })
+
+    render(await PurchaseOrdersPage())
+
+    expect(screen.getByRole("main")).toHaveAttribute("data-kind", "locked_module")
+    expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", `/${locale}/dashboard/settings/modules?module=purchasing`)
+    expect(mockListPurchaseOrders).not.toHaveBeenCalled()
+    expect(mockGetPurchaseOrderFormOptions).not.toHaveBeenCalled()
+  })
+
+  it("keeps the dashboard recovery link for a reader without module settings access", async () => {
+    mockObserveModuleAccess.mockResolvedValue({ allowed: false })
+
+    render(await PurchaseOrdersPage())
+
+    expect(screen.getByRole("main")).toHaveAttribute("data-kind", "locked_module")
+    expect(screen.getByRole("link", { name: "Back to dashboard" })).toHaveAttribute("href", "/en/dashboard")
+    expect(screen.queryByRole("link", { name: "Review Purchasing Access" })).not.toBeInTheDocument()
+    expect(mockListPurchaseOrders).not.toHaveBeenCalled()
+  })
+
   it("stops before module observation and purchase-order services when RBAC denies access", async () => {
     getLocale.mockResolvedValue("fr")
     mockRequirePermission.mockRejectedValue(new RbacError("Forbidden", "FORBIDDEN", 403))
 
     render(await PurchaseOrdersPage())
 
-    expect(screen.getByRole("heading", { name: "Purchase order dashboard is not available for this role" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Accès aux commandes fournisseurs refusé" })).toBeInTheDocument()
     expect(screen.getByRole("main")).toHaveAttribute("data-kind", "permission_denied")
     expect(screen.getByRole("link", { name: "Back to dashboard" })).toHaveAttribute("href", "/fr/dashboard")
     expect(mockObserveModuleAccess).not.toHaveBeenCalled()

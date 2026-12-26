@@ -382,5 +382,5 @@ function formatDateTime(value: string, locale: string, timeZone: string) {
 }
 
 export function DailyHabitDigestDashboard(props: DailyHabitDigestDashboardProps) {
-  return <CommandCenterRecovery snapshot={props.data} locale={props.locale}><DailyHabitDigestDashboardContent {...props} />{props.followUpEnabled ? <div className="dashboard-landing-theme dark px-4 py-4"><div className="dashboard-landing-content mx-auto max-w-[1920px]"><FollowUpPanel key={`${props.data.organizationId}:${props.data.generatedAt}`} center="digest" periodStart={props.data.periodStart} periodEnd={props.data.periodEnd} locale={props.locale} /></div></div> : null}</CommandCenterRecovery>
+  return <CommandCenterRecovery snapshot={props.data} locale={props.locale}><DailyHabitDigestDashboardContent {...props} />{props.followUpEnabled ? <div id="work-follow-up" className="dashboard-landing-theme dark scroll-mt-24 px-4 py-4"><div className="dashboard-landing-content mx-auto max-w-[1920px]"><FollowUpPanel key={`${props.data.organizationId}:${props.data.generatedAt}`} center="digest" periodStart={props.data.periodStart} periodEnd={props.data.periodEnd} locale={props.locale} /></div></div> : null}</CommandCenterRecovery>
 }

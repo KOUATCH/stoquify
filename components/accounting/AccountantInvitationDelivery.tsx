@@ -17,9 +17,10 @@ export function AccountantInvitationDelivery({ locale = "en" }: { locale?: "en" 
   }
   useEffect(() => {
     void load()
-    const change = () => { ++sequence.current; setData(null); if (!document.hidden) void load() }
+    const invalidate = () => { ++sequence.current }
+    const change = () => { invalidate(); setData(null); if (!document.hidden) void load() }
     document.addEventListener("visibilitychange", change)
-    return () => { ++sequence.current; document.removeEventListener("visibilitychange", change) }
+    return () => { invalidate(); document.removeEventListener("visibilitychange", change) }
   }, [])
   const label = (v: string) => (t.statuses as Record<string, string>)[v] ?? v
   return <section id="accountant-invitation-delivery" aria-labelledby="invitation-delivery-title" aria-busy={busy} className="dashboard-glass-panel min-w-0 space-y-4 rounded-lg p-5">

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto"
-import { Prisma } from "@prisma/client"
 import { BookOpenCheck, FilePlus2, Scale } from "lucide-react"
 
 import { listJournalEntriesAction, listJournalsAction } from "@/actions/accounting/journals.actions"
@@ -9,6 +8,7 @@ import { getJournalWorkflowCopy } from "@/components/accounting/journal-workflow
 import { accountingDraftJournalEntriesTableContract, accountingPostedJournalEntriesTableContract } from "@/components/DataTableComponents"
 import { checkPermission } from "@/config/useAuth"
 import { canUsePermission, type RbacContext } from "@/lib/security/rbac"
+import { journalCurrencyTotals } from "@/services/accounting/journal-currency-totals"
 import { AccountingLinkButton, AccountingPageShell, AccountingPanel, AccountingStatCard } from "../_components/accounting-ui"
 import { routeByKey, withAccountingSurfaceAccess } from "../accounting-route-access"
 
@@ -28,28 +28,6 @@ type JournalRow = { id: string; isActive: boolean }
 type PageProps = { params: Promise<{ locale: string }> }
 type Access = { post: boolean; reverse: boolean }
 
-const Amount = Prisma.Decimal.clone({ precision: 40 })
-
-// A journal can contain several currencies. Never label their nominal sum XAF.
-function currencyTotals(lines: JournalEntryRow["lines"], locale: string) {
-  if (!lines.length) return null
-  const totals = new Map<string, { debit: Prisma.Decimal; credit: Prisma.Decimal }>()
-  for (const line of lines) {
-    if (!line.currency || !/^[A-Z]{3}$/.test(line.currency)) return null
-    const total = totals.get(line.currency) ?? { debit: new Amount(0), credit: new Amount(0) }
-    for (const side of ["debit", "credit"] as const) {
-      if (line[side] === null || line[side] === undefined || !/^\d+(\.\d{1,2})?$/.test(String(line[side]))) return null
-      total[side] = total[side].plus(String(line[side]))
-    }
-    totals.set(line.currency, total)
-  }
-  const format = (amount: Prisma.Decimal) => {
-    const [whole, fraction] = amount.toFixed(2).split(".")
-    return `${new Intl.NumberFormat(locale).format(BigInt(whole))}${locale === "fr" ? "," : "."}${fraction}`
-  }
-  return [...totals].map(([currency, total]) => ({ currency, debit: format(total.debit), credit: format(total.credit) }))
-}
-
 function JournalEntriesTable({ entries, locale, mode, access }: {
   entries: JournalEntryRow[]; locale: string; mode: "draft" | "posted" | "retained"; access: Access
 }) {
@@ -68,7 +46,7 @@ function JournalEntriesTable({ entries, locale, mode, access }: {
         { label: t.status }, { label: t.actionColumn, className: "text-right" },
       ]}
       rows={entries.map(entry => {
-        const totals = currencyTotals(entry.lines, locale)
+        const totals = journalCurrencyTotals(entry.lines, locale)
         const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(entry.entryDate))
         const status = statuses[entry.status as keyof typeof statuses] ?? statuses.UNKNOWN
         const metadata = entry.postingBatch?.metadata

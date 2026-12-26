@@ -39,6 +39,7 @@ it("checks accounting once for shared dependencies and reports simultaneous prov
   const results = await observeModulePreparationInTx(asTx(tx), { ...input, modules: ["accounting", "finance", "close_assurance", "payment_reconciliation"] }, now)
   expect(collectAccountingSetupReadinessIssues).toHaveBeenCalledTimes(1)
   expect(results.map(step => step.code)).toEqual(["ACCOUNTING_SETUP_REQUIRED", "PROVIDER_SETUP_REQUIRED"])
+  expect(results[0]?.href).toBe("/dashboard/accounting/setup")
   expect(results.every(step => step.status === "WAITING_INPUT")).toBe(true)
 })
 it("does not mistake active provider count for approved, mapped reconciliation setup", async () => {

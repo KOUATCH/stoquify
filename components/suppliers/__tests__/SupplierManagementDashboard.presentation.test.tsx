@@ -303,6 +303,21 @@ describe("SupplierManagementDashboard route-first presentation", () => {
     expect(mutateAsync).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps the direct supplier create route usable for a role without supplier list read access", async () => {
+    mockUseSupplierManagementData.mockReturnValue({ isLoading: false, isError: false })
+    const mutateAsync = jest.fn().mockResolvedValue({ id: "supplier-created" })
+    mockUseCreateManagedSupplier.mockReturnValue({ isPending: false, mutateAsync })
+    render(<SupplierManagementDashboard organizationId="org-1" locale="en" basePath="/en/dashboard/purchases/suppliers"
+      initialAction="create" canReadSuppliers={false} />)
+
+    expect(mockUseSupplierManagementData).toHaveBeenCalledWith("")
+    expect(screen.getByRole("link", { name: "Back to dashboard" })).toHaveAttribute("href", "/en/dashboard")
+    const form = await screen.findByRole("form", { name: "Create supplier" })
+    fireEvent.change(screen.getByLabelText(/Supplier name/), { target: { value: "New supplier" } })
+    fireEvent.submit(form)
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/en/dashboard"))
+  })
+
   it("renders a direct edit route with supplier context and stable back navigation", async () => {
     render(
       <SupplierManagementDashboard

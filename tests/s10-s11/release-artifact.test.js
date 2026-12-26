@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { prepare, verify } = require('../../scripts/release-artifact.cjs');
 const { promote, withMigrationLock } = require('../../scripts/promote-release-schema.cjs');
@@ -15,6 +16,16 @@ function output() {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), bytes);
   }
 }
+const absentAlias = {
+  source: 'public/images/approved.png',
+  uploadSource: 'public/uploads/org_A/photo.png',
+  sha256: createHash('sha256').update('protected-fixture').digest('hex'),
+};
+function writeFixture(file, bytes) {
+  const target = path.join(root, file);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, bytes);
+}
 afterEach(() => { if (!path.resolve(root).startsWith(path.join(os.tmpdir(), 's11-artifact-'))) throw new Error('Unexpected test root'); fs.rmSync(root, { recursive: true, force: true }); });
 test('seals complete standalone assets and verifies source and output identity', async () => {
   const runScript = jest.fn(async name => { expect(name).toBe('build'); output(); });
@@ -22,6 +33,31 @@ test('seals complete standalone assets and verifies source and output identity',
   expect(verify(root, destination, result.sha256, { sourceIdentity }).files).toHaveLength(6);
   expect(runScript).toHaveBeenCalledTimes(1);
   await expect(prepare(root, destination, { sourceIdentity, runScript })).rejects.toThrow('must be new');
+});
+test('seals a media-free source while retaining the approved policy digest', async () => {
+  writeFixture('config/private-upload-aliases.json', JSON.stringify([absentAlias]));
+  const result = await prepare(root, destination, { sourceIdentity, runScript: async () => output() });
+  const manifest = verify(root, destination, result.sha256, { sourceIdentity });
+  expect(manifest.aliasPolicySha256).toBe(createHash('sha256').update(JSON.stringify([absentAlias])).digest('hex'));
+  expect(JSON.stringify(manifest)).not.toContain(absentAlias.sha256);
+  writeFixture(absentAlias.source, 'unapproved-bytes');
+  expect(() => verify(root, destination, result.sha256, { sourceIdentity })).toThrow('Private upload alias source/hash mismatch');
+});
+test('refuses an alias path with mismatched case even without its ignored original', async () => {
+  writeFixture('config/private-upload-aliases.json', JSON.stringify([absentAlias]));
+  writeFixture('public/images/Approved.png', 'protected-fixture');
+  const runScript = jest.fn();
+  await expect(prepare(root, destination, { sourceIdentity, runScript })).rejects.toThrow('Private upload alias source/hash mismatch');
+  expect(runScript).not.toHaveBeenCalled();
+});
+test.each([
+  ['.next/standalone/public/images/approved.png', 'Private upload alias duplicate/path mismatch'],
+  ['.next/standalone/file.png', 'Legacy upload bytes outside private mapping'],
+])('refuses protected bytes at %s with both approved source files absent', async (file, error) => {
+  writeFixture('config/private-upload-aliases.json', JSON.stringify([absentAlias]));
+  const runScript = async () => { output(); writeFixture(file, 'protected-fixture'); };
+  await expect(prepare(root, destination, { sourceIdentity, runScript })).rejects.toThrow(error);
+  expect(fs.existsSync(destination)).toBe(false);
 });
 test('a real compilation failure cannot produce an artifact or invoke promotion', async () => {
   fs.writeFileSync(path.join(root, 'broken.js'), 'function {');

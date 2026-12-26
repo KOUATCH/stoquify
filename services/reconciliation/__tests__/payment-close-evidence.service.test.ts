@@ -14,6 +14,7 @@ const cutoff = new Date("2026-10-05T12:00:00Z")
 const scope = createCloseControlScope("org-a", period, cutoff)
 const tx = {
   providerAccount: { findMany: jest.fn() },
+  ledgerAuditEvent: { findFirst: jest.fn() },
   accountingPeriod: { findFirst: jest.fn() }, reconciliationRun: { findMany: jest.fn() },
   suspenseItem: { findMany: jest.fn(), count: jest.fn() }, paymentException: { groupBy: jest.fn(), count: jest.fn() },
   providerEvent: { count: jest.fn() }, statementLine: { count: jest.fn(), findMany: jest.fn() },
@@ -23,6 +24,7 @@ const tx = {
 beforeEach(() => {
   jest.clearAllMocks(); (db.$transaction as jest.Mock).mockImplementation(work => work(tx))
   tx.accountingPeriod.findFirst.mockResolvedValue(period)
+  tx.ledgerAuditEvent.findFirst.mockResolvedValue({ id: "signing-audit" })
   tx.providerAccount.findMany.mockResolvedValue([])
   tx.reconciliationRun.findMany.mockResolvedValue([]); tx.suspenseItem.findMany.mockResolvedValue([])
   tx.paymentException.groupBy.mockResolvedValue([])
@@ -34,10 +36,17 @@ beforeEach(() => {
 })
 
 function signedRun(id: string) {
-  const certificatePayload = { evidence: { sourceHash: "current-source" } }
-  return { id, businessDate: period.startDate, status: "SIGNED", signedAt: cutoff,
+  const periodEnd = new Date(+period.endDate + 1)
+  const sourceVersionHash = "sha256:" + "a".repeat(64)
+  const scopeFields = { organizationId: "org-a", providerAccountId: "account-a", paymentRailId: "rail-a", accountingPeriodId: period.id, signedById: "reviewer" }
+  const certificatePayload = {
+    ...scopeFields, version: 3, mode: "DURABLE_EVIDENCE_KERNEL", runId: id, sourceVersionHash,
+    businessDate: period.startDate.toISOString(), periodStart: period.startDate.toISOString(), periodEnd: periodEnd.toISOString(),
+    signedAt: cutoff.toISOString(), evidence: { sourceHash: "current-source" },
+  }
+  return { ...scopeFields, id, businessDate: period.startDate, status: "SIGNED", signedAt: cutoff, runById: "maker",
     certificatePayload, certificateHash: createHash("sha256").update(stableReconciliationEvidenceStringify(certificatePayload)).digest("hex"),
-    periodStart: period.startDate, periodEnd: new Date(+period.endDate + 1), accountingPeriodId: period.id }
+    periodStart: period.startDate, periodEnd, metadata: { immutableAfterSignoff: true, signedSourceVersionHash: sourceVersionHash } }
 }
 
 function arrangeAccountRuns(runs: object[], collectedRuns = runs) {
@@ -79,6 +88,22 @@ it.each<{ label: string; fields: Record<string, unknown>; stale?: boolean }>([
   expect(result.accountCoverage.accounts[0].signedRuns).toEqual([])
   expect(result.summary).toMatchObject({ signedRunCount: 0, pendingRunCount: 1 })
   expect(result.recentRuns[0]).toMatchObject({ signedAt: null, certificateHash: null })
+})
+it("does not count an otherwise valid signature without its signing audit", async () => {
+  arrangeAccountRuns([signedRun("missing-audit")])
+  tx.ledgerAuditEvent.findFirst.mockResolvedValue(null)
+  const result = await getPaymentCloseEvidence(scope)
+  expect(result.summary).toMatchObject({ signedRunCount: 0, pendingRunCount: 1 })
+  expect(buildReconciliationEvidenceManifestInTx).not.toHaveBeenCalled()
+})
+it("withholds close credit from a run held for conflicting evidence", async () => {
+  arrangeAccountRuns([{ ...signedRun("held"), status: "NEEDS_REVIEW" }])
+  tx.paymentException.count.mockResolvedValue(1)
+  const result = await getPaymentCloseEvidence(scope)
+  expect(result.summary).toMatchObject({ signedRunCount: 0, pendingRunCount: 1 })
+  expect(result.accountCoverage.accounts[0]).toMatchObject({ status: "BLOCKED", signedRuns: [], reasons: expect.arrayContaining(["OPEN_OBLIGATIONS"]) })
+  expect(result.recentRuns[0]).toMatchObject({ signedAt: null, certificateHash: null })
+  expect(tx.ledgerAuditEvent.findFirst).not.toHaveBeenCalled()
 })
 it("does not promote a signed run absent from validated account coverage", async () => {
   tx.reconciliationRun.findMany.mockResolvedValue([signedRun("uncovered")])

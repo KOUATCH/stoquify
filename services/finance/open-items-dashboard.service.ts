@@ -2,6 +2,7 @@ import "server-only"
 import { createHash } from "node:crypto"
 import { Prisma } from "@prisma/client"
 import { db } from "@/prisma/db"
+import { readARPortfolioInTx, useCompleteARPortfolio } from "./ar-portfolio-aging.service"
 import { getCustomerAROpenItems } from "@/services/accounting/ar-open-item.service"
 import { resolveAPHistoryFinancials } from "@/services/purchasing/ap-history-financial"
 import { BusinessRuleError, ConflictError, NotFoundError } from "@/services/_shared/action-errors"
@@ -57,16 +58,22 @@ export async function getOpenItemsDashboard(input: OpenItemsScope, organizationI
     if (scope.locationId && !locations.some(location => location.id === scope.locationId)) throw new NotFoundError("Dashboard location not found")
     const now = new Date()
     dailySalesPeriod(undefined, organization.timezone, now)
+    const asOf = scope.asOf ? new Date(scope.asOf) : now
+    const recordedThrough = scope.recordedThrough ? new Date(scope.recordedThrough) : now
+    if (recordedThrough > now) throw new BusinessRuleError("AR open-item recordedThrough cannot be in the future")
     let rows: OpenItemsRow[]
     let unassignedDocumentCount = 0
     let sourceDocumentCount = 0
     if (scope.view === "receivables") {
-      const ar = await getCustomerAROpenItems({ organizationId, locationId: scope.locationId, maxDocuments: documentLimit, includeAllocations: false, asOf: now, recordedThrough: now, client: tx })
+      if (await useCompleteARPortfolio(tx, organizationId, scope.locationId, asOf, recordedThrough)) {
+        return readARPortfolioInTx(tx, { scope, organizationId, timezone: organization.timezone, asOf, recordedThrough }, organization, locations, now)
+      }
+      const ar = await getCustomerAROpenItems({ organizationId, locationId: scope.locationId, maxDocuments: documentLimit, includeAllocations: false, asOf, recordedThrough, client: tx })
       sourceDocumentCount = ar.items.length
       rows = ar.items.filter(item => ["open", "partial"].includes(item.status)).map(item => ({
         id: item.referenceId, counterpartyId: item.customerId, counterparty: item.customerName, reference: item.documentNumber,
         currency: item.currency, original: item.openingAmount, allocated: item.allocatedAmount, credits: null, outstanding: item.openAmount,
-        dueDate: item.dueDate, ...classifyDue(item.dueDate, now, organization.timezone), state: item.status, evidence: "posted",
+        dueDate: item.dueDate, ...classifyDue(item.dueDate, asOf, organization.timezone), state: item.status, evidence: "posted",
       }))
     } else {
       const base: Prisma.SupplierInvoiceWhereInput = { organizationId, invoiceDate: { lte: now }, createdAt: { lte: now } }
@@ -74,10 +81,12 @@ export async function getOpenItemsDashboard(input: OpenItemsScope, organizationI
       const invoices = await tx.supplierInvoice.findMany({
         where: { ...base, ...(scope.locationId ? { purchaseOrder: { organizationId, locationId: scope.locationId } } : {}) },
         include: { supplier: { select: { id: true, name: true, organizationId: true } }, purchaseOrder: { select: { organizationId: true, locationId: true } },
-          paymentAllocations: { take: evidenceLimit + 1, include: { supplierPayment: true } }, supplierCreditNotes: { take: evidenceLimit + 1 } },
+          paymentAllocations: { take: evidenceLimit + 1, include: { supplierPayment: true } }, supplierCreditNotes: { take: evidenceLimit + 1 },
+          invoiceOnlyCredits: { take: evidenceLimit + 1, include: { lines: { take: evidenceLimit + 1 } } } },
         orderBy: { id: "asc" }, take: documentLimit + 1,
       })
-      if (invoices.length > documentLimit || invoices.reduce((count, invoice) => count + invoice.paymentAllocations.length + invoice.supplierCreditNotes.length, 0) > evidenceLimit) throw new BusinessRuleError("AP evidence exceeds the dashboard limit. Narrow the location scope.")
+      if (invoices.length > documentLimit || invoices.reduce((count, invoice) => count + invoice.paymentAllocations.length + invoice.supplierCreditNotes.length +
+        (invoice.invoiceOnlyCredits ?? []).reduce((sum, credit) => sum + 1 + credit.lines.length, 0), 0) > evidenceLimit) throw new BusinessRuleError("AP evidence exceeds the dashboard limit. Narrow the location scope.")
       sourceDocumentCount = invoices.length
       if (invoices.some(invoice => invoice.updatedAt > now || invoice.supplier.organizationId !== organizationId || (invoice.purchaseOrder && invoice.purchaseOrder.organizationId !== organizationId))) throw new ConflictError("AP source scope or revision is inconsistent. Refresh the dashboard.")
       unassignedDocumentCount = await tx.supplierInvoice.count({ where: { ...base, purchaseOrderId: null, status: { in: ["POSTED", "PAYMENT_PENDING", "DISPUTED"] } } })
@@ -95,7 +104,7 @@ export async function getOpenItemsDashboard(input: OpenItemsScope, organizationI
     if (rows.some(row => !/^[A-Z]{3}$/.test(row.currency))) throw new BusinessRuleError("Document currency is unavailable")
     const availableCurrencies = [...new Set(rows.map(row => row.currency))].sort()
     rows = rows.filter(row => !scope.currency || row.currency === scope.currency).sort((a, b) => (a.dueDate ?? "9999").localeCompare(b.dueDate ?? "9999") || a.id.localeCompare(b.id))
-    const currencies = summarizeOpenItems(rows, now, organization.timezone)
+    const currencies = summarizeOpenItems(rows, asOf, organization.timezone)
     const revision = createHash("sha256").update(JSON.stringify({ organizationId, view: scope.view, locationId: scope.locationId, currency: scope.currency, rows, currencies, unassignedDocumentCount, sourceDocumentCount })).digest("hex")
     if (scope.page > 1 && !scope.revision) throw new BusinessRuleError("Use the first page's revision to continue.")
     if (scope.revision && scope.revision !== revision) throw new ConflictError("Dashboard evidence changed. Refresh from the first page.")
@@ -104,6 +113,7 @@ export async function getOpenItemsDashboard(input: OpenItemsScope, organizationI
     const queueCounts = Object.fromEntries((["all", "overdue", "due7", "due30", "unknown", "unverified"] as const).map(queue => [queue, rows.filter(row => inQueue(row, queue)).length])) as OpenItemsDashboard["queueCounts"]
     const filtered = rows.filter(row => inQueue(row, scope.queue) && (!scope.counterpartyId || row.counterpartyId === scope.counterpartyId) && (scope.bucket === "all" || row.bucket === scope.bucket) && (!search || `${row.reference} ${row.counterparty}`.toLocaleLowerCase().includes(search)))
     return { kind: "open-items-v1", view: scope.view, organization, locations, scope: { locationId: scope.locationId ?? null, currency: scope.currency ?? null }, checkedAt: now.toISOString(), revision,
+      ...(scope.view === "receivables" ? { boundary: { asOf: asOf.toISOString(), recordedThrough: recordedThrough.toISOString() } } : {}),
       evidence: scope.view === "receivables" ? "posted-ar" : "operational-ap", coverage: rows.some(row => row.evidence === "unverified") ? "unverified" : sourceDocumentCount ? "complete-population" : "no-documents",
       locationBasis: scope.view === "receivables" ? "source-sale" : "purchase-order", unassignedDocumentCount, sourceDocumentCount, availableCurrencies, queueCounts, currencies,
       records: { rows: filtered.slice((scope.page - 1) * scope.pageSize, scope.page * scope.pageSize), total: filtered.length, page: scope.page, pageSize: scope.pageSize },

@@ -59,6 +59,7 @@ async function fixture() {
   const itemId = `item-full-pos-${suffix}`
   const drawerId = `drawer-full-pos-${suffix}`
   await db.organization.create({ data: { id: organizationId, name: "Synthetic full POS transaction test", slug: organizationId, currency: "XAF", requestedModules: [] } })
+  await db.organizationAccountingSettings.create({ data: { organizationId, baseCurrency: "XAF" } })
   await db.user.create({ data: { id: userId, email: `${suffix}@full-pos.invalid`, organizationId, firstName: "Test", lastName: "Cashier", mfaBackupCodes: [] } })
   await db.location.create({ data: { id: locationId, organizationId, name: "Test store", code: suffix, type: "STORE", allowNegativeStock: false } })
   await db.customer.create({ data: { id: customerId, organizationId, name: "Test credit customer", code: suffix, creditLimit: 100, currentBalance: 0 } })
@@ -206,6 +207,17 @@ suite("full POS commit real PostgreSQL kernels", () => {
     if (process.env.RETENTION_VERIFICATION_EVIDENCE_DIR) writeFileSync(join(process.env.RETENTION_VERIFICATION_EVIDENCE_DIR, `scope-isolation-${Date.now()}.json`), JSON.stringify({ cases, financialEffects: before, status: "PASS", limitation: "Trusted service boundary; not a deployed role/entitlement matrix" }, null, 2))
   })
 
+  it.each([true, false])("rejects an unsupported accounting base before any sale effects (currency-restricted accounts: %s)", async restricted => {
+    const input = await fixture()
+    const where = { organizationId: input.organizationId }
+    if (!restricted) await db.chartOfAccount.updateMany({ where, data: { currency: null } })
+    await db.organizationAccountingSettings.update({ where, data: { baseCurrency: "USD" } })
+    const before = await financialSnapshot(input)
+    await expect(commitPOSSale(input.request)).rejects.toThrow(/requires XAF/)
+    expect(await financialSnapshot(input)).toEqual(before)
+    expect(await db.pOSCommitResult.count({ where })).toBe(0)
+  })
+
   it("commits stock, cash, receivable, ledger, events and durable result exactly once under duplicate completion", async () => {
     const input = await fixture()
     const results = await Promise.all([commitPOSSale(input.request), commitPOSSale(input.request)])
@@ -215,6 +227,18 @@ suite("full POS commit real PostgreSQL kernels", () => {
     expect(snapshot).toMatchObject({ status: "COMPLETED", paymentStatus: "PARTIAL", customerBalance: "4", stockQuantity: "4", stockAvailable: "4", stockValue: "16", sessionExpected: "106", cashTotal: "6", creditTotal: "4", transactionCount: 1, drawerCurrent: "106", drawerExpected: "106", registryCount: 1, movementCount: 1, journalCount: 2, batchCount: 2, ledgerCount: 1, receivableCount: 1, stateCount: 1, drawerTransactionCount: 2 })
     expect(snapshot.payments).toEqual([{ method: "CASH", amount: "6", status: "PAID" }, { method: "CREDIT", amount: "4", status: "PENDING" }])
     const journals = await db.journalEntry.findMany({ where: { organizationId: input.organizationId }, include: { lines: true } })
+    expect(journals.every(journal => journal.currency === "XAF" && journal.lines.length >= 2 && journal.lines.every(line =>
+      line.currency === "XAF" && line.exchangeRate.eq(1) && line.baseDebit?.eq(line.debit) && line.baseCredit?.eq(line.credit)
+    ))).toBe(true)
+    const receipt = await receiptService.getPOSSaleCommitReceipt({ organizationId: input.organizationId, salesOrderId: input.salesOrderId })
+    expect(receipt.business.currency).toBe("XAF")
+    expect(receipt.receipt.total).toBe(10)
+    const cash = await db.payment.findFirstOrThrow({ where: { organizationId: input.organizationId, salesOrderId: input.salesOrderId, method: "CASH", status: "PAID" } })
+    expect(receipt.receipt.payments).toContainEqual(expect.objectContaining({ id: cash.id, amount: 6 }))
+    const report = await getTrialBalance({ organizationId: input.organizationId, periodId: journals[0].periodId, includeZeroBalance: true })
+    expect(report.totals.isBalanced).toBe(true)
+    expect(report.rows.find(row => row.code === "TEST_CASH")?.debitBalance).toBe("6.00")
+    expect(report.rows.find(row => row.code === "TEST_REVENUE")?.creditBalance).toBe("10.00")
     expect(journals.every(journal => journal.status === "POSTED" && journal.lines.reduce((sum, line) => sum.plus(line.debit).minus(line.credit), new Prisma.Decimal(0)).eq(0))).toBe(true)
     expect(await db.businessEvent.count({ where: { organizationId: input.organizationId, eventType: "pos.sale.finalized" } })).toBe(1)
     expect(await db.businessEvent.count({ where: { organizationId: input.organizationId, eventType: "pos.sale.stock_issued" } })).toBe(1)

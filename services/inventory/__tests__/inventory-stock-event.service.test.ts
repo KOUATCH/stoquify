@@ -1,6 +1,10 @@
 import { Prisma, PurchaseCorrectionDirection } from "@prisma/client"
 
 import { db } from "@/prisma/db"
+import { canDrainStockClaimsInTx, isTransformationConfiguredInTx, isTransformationEnabledInTx } from "@/services/modules/transformation-access.service"
+jest.mock("@/services/modules/transformation-access.service", () => ({
+  isTransformationConfiguredInTx: jest.fn(), isTransformationEnabledInTx: jest.fn(), canDrainStockClaimsInTx: jest.fn(),
+}))
 import { readReceiptRecognitionSource } from "@/services/purchase-order/receipt-recognition-source"
 import { validateReceiptReturnStockAllocationInTx } from "@/services/purchasing/receipt-return-recognition"
 jest.mock("@/services/purchase-order/receipt-recognition-source", () => ({ readReceiptRecognitionSource: jest.fn() }))
@@ -9,6 +13,9 @@ jest.mock("@/services/purchasing/receipt-return-recognition", () => ({ validateR
 import {
   postGoodsReceiptStock,
   postDeliveryOrderStockIssue,
+  postDeliveryOrderReservation,
+  releaseDeliveryOrderReservation,
+  postOfflineGrantHoldInTx,
   postManualStockCorrection,
   postOpeningStock,
   postPOSStockIssue,
@@ -79,6 +86,7 @@ function inventoryLevel(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(isTransformationConfiguredInTx).mockResolvedValue(false)
   mockedDb.$transaction.mockImplementation(async (callback) => callback(mockedDb))
   mockedDb.$queryRaw.mockResolvedValue([])
   mockedDb.item.findFirst.mockResolvedValue({
@@ -263,7 +271,7 @@ it("records a source-bound zero-value receipt without a false ledger failure", a
 
 it("rejects positive or changed costs using a zero-value source exemption", async () => {
   ;(readReceiptRecognitionSource as jest.Mock).mockResolvedValue({ sourceHash: "a".repeat(64), inventoryValue: decimal(0), manifest: { effectiveAt: eventDate.toISOString(), locationId: "loc-1", acceptance: { actorId: "receiver-1" }, lines: [{ receiptLineId: "line-1", itemId: "item-1", stockTracked: true, quantity: "3.000", unitCost: "0.00", batchNumber: null, expiryDate: null, serialNumbers: [] }] } })
-  await expect(postGoodsReceiptStock({ ...receiptInput, documentHash: "a".repeat(64), receiptRecognitionNotRequired: true, lines: [{ ...receiptInput.lines[0], goodsReceiptLineId: "line-1" }] })).rejects.toThrow("zero-value stock receipt")
+  await expect(postGoodsReceiptStock({ ...receiptInput, documentHash: "a".repeat(64), receiptRecognitionNotRequired: true, lines: [{ ...receiptInput.lines[0], goodsReceiptLineId: "line-1" }] })).rejects.toThrow("The stock receipt must retain its verified acceptance and valuation source.")
   expect(mockedDb.inventoryTransaction.create).not.toHaveBeenCalled()
   expect(mockedDb.businessEvent.create).not.toHaveBeenCalled()
 })
@@ -562,6 +570,124 @@ it("posts POS sale stock issue with stable POS event identity and no silent ledg
       }),
     }),
   )
+})
+
+it("rejects a POS overdraw against protected stock even with a negative-stock override", async () => {
+  mockedDb.location.findFirst.mockResolvedValueOnce({ allowNegativeStock: true })
+  mockedDb.inventoryLevel.findUnique.mockResolvedValueOnce(inventoryLevel({
+    quantityReserved: decimal(9), quantityAvailable: decimal(1),
+  }))
+  mockedDb.$queryRaw.mockResolvedValueOnce([{ installed: false }])
+  await expect(postPOSStockIssue({
+    organizationId: "org-1", saleId: "sale-1", orderNumber: "POS-001", locationId: "loc-1",
+    actorId: "cashier-1", occurredAt: eventDate, lines: [{ itemId: "item-1", quantity: 2, unitCost: 100 }],
+  })).rejects.toThrow("Insufficient inventory")
+  expect(mockedDb.inventoryLevel.updateMany).not.toHaveBeenCalled()
+  expect(mockedDb.inventoryTransaction.create).not.toHaveBeenCalled()
+})
+
+describe("named stock commitments", () => {
+  const grant = { organizationId: "org-1", actorId: "manager", itemId: "item-1", locationId: "loc-1",
+    grantLineId: "grant-1", approvalId: "authority-1", operation: "RESERVE" as const, quantity: 2 }
+  const order = { organizationId: "org-1", actorId: "manager", locationId: "loc-1", orderNumber: "SO-1",
+    salesOrderId: "order-1", idempotencyKey: "delivery-reservation:command-1",
+    lines: [{ salesOrderLineId: "line-1", itemId: "item-1", quantity: 2 }] }
+  const issue = { ...order, goodsIssueId: "issue-1", issueNumber: "GI-1", occurredAt: eventDate, idempotencyKey: "shipment-issue:event-1" }
+  function fixture(configured: boolean, enabled: boolean) {
+    jest.mocked(isTransformationConfiguredInTx).mockResolvedValue(configured)
+    jest.mocked(isTransformationEnabledInTx).mockResolvedValue(enabled)
+    jest.mocked(canDrainStockClaimsInTx).mockResolvedValue(configured)
+    const execute = jest.fn().mockResolvedValue(1)
+    const findMany = jest.fn().mockResolvedValue([{ ...order.lines[0], quantity: decimal(2), consumedQuantity: decimal(0) }])
+    const { $transaction: _transaction, ...client } = mockedDb
+    const query = jest.fn().mockResolvedValue([{ id: "locked" }])
+    const tx = { ...client, $executeRaw: execute, deliveryReservationLine: { findMany }, $queryRaw: query } as unknown as Prisma.TransactionClient
+    return { tx, execute, findMany, query }
+  }
+
+  it("denies an unconfigured grant while preserving legacy delivery", async () => {
+    const { tx, execute } = fixture(false, false)
+    await expect(postOfflineGrantHoldInTx(tx, grant)).rejects.toThrow("disabled")
+    await postDeliveryOrderReservation(order, tx)
+    expect(execute).not.toHaveBeenCalled()
+    expect(mockedDb.inventoryLevel.updateMany).toHaveBeenCalledTimes(1)
+  })
+  it("blocks new work during drain without falling back to an aggregate reservation", async () => {
+    const { tx, execute } = fixture(true, false)
+    await expect(postDeliveryOrderReservation(order, tx)).rejects.toThrow("paused")
+    await expect(postOfflineGrantHoldInTx(tx, grant)).rejects.toThrow("paused")
+    expect(execute).not.toHaveBeenCalled()
+    expect(mockedDb.inventoryLevel.updateMany).not.toHaveBeenCalled()
+  })
+  it("refuses a claim with no matching active native delivery owner", async () => {
+    const { tx, execute, findMany } = fixture(true, true)
+    findMany.mockResolvedValue([])
+    await expect(postDeliveryOrderReservation(order, tx)).rejects.toThrow("active delivery reservation")
+    expect(execute).not.toHaveBeenCalled()
+    expect(mockedDb.inventoryLevel.updateMany).not.toHaveBeenCalled()
+  })
+  it("permits a second partial shipment and releases only the remaining backorder", async () => {
+    const { tx, execute, findMany, query } = fixture(true, false)
+    const line = { ...order.lines[0], quantity: decimal(6) }
+    findMany.mockResolvedValueOnce([{ ...line, consumedQuantity: decimal(2) }])
+      .mockResolvedValueOnce([{ ...line, consumedQuantity: decimal(4) }])
+    mockedDb.inventoryLevel.findUnique.mockResolvedValueOnce(inventoryLevel({ quantityReserved: decimal(4), quantityAvailable: decimal(6) }))
+      .mockResolvedValueOnce(inventoryLevel({ quantityOnHand: decimal(8), quantityReserved: decimal(2), quantityAvailable: decimal(6) }))
+    query.mockResolvedValueOnce([await mockedDb.accountingPeriod.findFirst()])
+    await postDeliveryOrderStockIssue(issue, tx)
+    await releaseDeliveryOrderReservation({ ...order, idempotencyKey: "backorder-release:event-2:line-1" }, tx)
+    expect(execute.mock.calls.map(call => call[4])).toEqual(["line-1", "line-1"])
+    const changes = mockedDb.inventoryLevel.updateMany.mock.calls.map(call => call[0].data)
+    expect(changes[0]).toMatchObject({ quantityOnHand: decimal(8), quantityReserved: decimal(2), quantityAvailable: decimal(6) })
+    expect(changes[1]).toMatchObject({ quantityReserved: { decrement: decimal(2) }, quantityAvailable: { increment: decimal(2) } })
+  })
+  it("rejects a partial initial hold and a release exceeding unconsumed order units", async () => {
+    const { tx, execute, findMany } = fixture(true, true)
+    findMany.mockResolvedValueOnce([{ ...order.lines[0], quantity: decimal(4), consumedQuantity: decimal(0) }])
+      .mockResolvedValueOnce([{ ...order.lines[0], quantity: decimal(4), consumedQuantity: decimal(3) }])
+    await expect(postDeliveryOrderReservation(order, tx)).rejects.toThrow("active delivery reservation")
+    await expect(releaseDeliveryOrderReservation(order, tx)).rejects.toThrow("active delivery reservation")
+    expect(execute).not.toHaveBeenCalled()
+  })
+  it("reserves and consumes a distinct replacement claim after the original reservation was exhausted", async () => {
+    const { tx, execute, findMany, query } = fixture(true, true)
+    const replacement = { eventId: "event-1", replacementForLineId: "refused-1" }
+    const lines = [{ ...order.lines[0], replacement }]
+    await postDeliveryOrderReservation({ ...order, idempotencyKey: "replacement-reserve:event-1:line-1", lines }, tx)
+    query.mockResolvedValueOnce([await mockedDb.accountingPeriod.findFirst()])
+    mockedDb.inventoryLevel.findUnique.mockResolvedValueOnce(inventoryLevel({ quantityReserved: decimal(2), quantityAvailable: decimal(8) }))
+    await postDeliveryOrderStockIssue({ ...issue, lines }, tx)
+    const replacementId = JSON.stringify(["replacement", "event-1", "line-1"])
+    expect(execute.mock.calls[0][3]).toBe(replacementId)
+    expect(execute.mock.calls[1][4]).toBe(replacementId)
+    expect(findMany).not.toHaveBeenCalled()
+    expect(mockedDb.inventoryTransaction.create.mock.calls[1][0].data.referenceId).toBe("line-1")
+  })
+  it("denies a replacement without the matching in-flight dispatch and refusal", async () => {
+    const { tx, execute, query } = fixture(true, true)
+    query.mockResolvedValueOnce([{ id: "item" }]).mockResolvedValueOnce([{ id: "level" }]).mockResolvedValueOnce([])
+    await expect(postDeliveryOrderReservation({
+      ...order, lines: [{ ...order.lines[0], replacement: { eventId: "other", replacementForLineId: "refused-1" } }],
+    }, tx)).rejects.toThrow("reviewed dispatch")
+    expect(execute).not.toHaveBeenCalled()
+  })
+  it("binds the grant and moves reserved and available once without valuation", async () => {
+    const { tx, execute } = fixture(true, true)
+    const receipt = await postOfflineGrantHoldInTx(tx, grant)
+    expect(execute.mock.calls[0].slice(1, 6)).toEqual(["org-1", "GRANT", "grant-1", "item-1", "loc-1"])
+    expect(mockedDb.inventoryLevel.updateMany).toHaveBeenCalledTimes(1)
+    expect(mockedDb.inventoryLevel.updateMany.mock.calls[0][0].data).toMatchObject({
+      quantityReserved: { increment: decimal(2) }, quantityAvailable: { decrement: decimal(2) },
+    })
+    expect(receipt.totalCost.isZero()).toBe(true)
+    expect(mockedDb.ledgerPostingBatch.create).not.toHaveBeenCalled()
+  })
+  it("requires exactly one live, matching owner to drain a grant", async () => {
+    const { tx, execute } = fixture(true, false)
+    execute.mockResolvedValue(0)
+    await expect(postOfflineGrantHoldInTx(tx, { ...grant, operation: "RELEASE" })).rejects.toThrow("already used")
+    expect(mockedDb.inventoryLevel.updateMany).not.toHaveBeenCalled()
+  })
 })
 
 it("consumes reserved delivery stock without reducing available quantity twice", async () => {

@@ -19,6 +19,7 @@ import { localizePath, pickLocale } from "@/i18n/routing"
 import { cn } from "@/lib/utils"
 import { isCommercialModuleSlug, type CommercialModuleSlug } from "@/services/modules/module-control-contracts"
 import type { CompositionCatalogItem, CompositionHistoryEntry, CompositionIssue, CompositionLifecycleStep, CompositionSetupInputs, ModuleCompositionApplyResult, ModuleCompositionData, ModuleCompositionDraftInput, ModuleCompositionPreview, ModuleCompositionReopenInput, ModuleCompositionResumeInput } from "@/services/modules/module-composition-contracts"
+import { TenantModuleActivationButton } from "./TenantModuleActivationButton"
 
 import styles from "./module-composition.module.css"
 
@@ -71,10 +72,11 @@ function connectionHints(selected: readonly CommercialModuleSlug[], catalog: rea
   return { resolved, requiredBy }
 }
 
-export function ModuleCompositionWorkbench({ initialData, userId }: { initialData: ModuleCompositionData; userId: string }) {
+export function ModuleCompositionWorkbench({ initialData, userId, focusModule }: { initialData: ModuleCompositionData; userId: string; focusModule?: CommercialModuleSlug }) {
   const t = useTranslations("moduleComposition")
   const locale = pickLocale(useLocale())
   const router = useRouter()
+  const focusQuery = focusModule ? t(`modules.${focusModule}.name`) : ""
   const [data, setData] = useState(initialData)
   const previousServerData = useRef(initialData)
   const historyRequestVersion = useRef(0)
@@ -82,11 +84,12 @@ export function ModuleCompositionWorkbench({ initialData, userId }: { initialDat
   const [stopped, setStopped] = useState<CommercialModuleSlug[]>(initialData.newWorkStoppedModules)
   const [setupInputs, setSetupInputs] = useState(initialData.setupInputs)
   const [tab, setTab] = useState("build")
-  const [query, setQuery] = useState("")
+  const [query, setQuery] = useState(focusQuery)
   const [category, setCategory] = useState<Category>("all")
   const [selectedOnly, setSelectedOnly] = useState(false)
   const selectedFilter = useRef<HTMLButtonElement>(null)
   const searchInput = useRef<HTMLInputElement>(null)
+  const focusedCard = useRef<HTMLElement>(null)
   const stopDisclosure = useRef<HTMLDetailsElement>(null)
   const [preview, setPreview] = useState<ModuleCompositionPreview | null>(null)
   const [reviewOpen, setReviewOpen] = useState(false)
@@ -120,8 +123,22 @@ export function ModuleCompositionWorkbench({ initialData, userId }: { initialDat
   const href = (path: string) => localizePath(path, locale)
 
   useEffect(() => {
+    if (!focusQuery) return
+    setTab("build")
+    setQuery(focusQuery)
+    setCategory("all")
+    setSelectedOnly(false)
+    const frame = requestAnimationFrame(() => focusedCard.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [focusModule, focusQuery])
+
+  useEffect(() => {
     const previous = previousServerData.current
     previousServerData.current = initialData
+    if (previous.source === "legacy" && initialData.source === "legacy" && !sameSelection(previous.selectedModules, initialData.selectedModules)) {
+      // Legacy activation refreshes server selection without advancing a configuration revision.
+      setSelected(current => sameSelection(current, previous.selectedModules) ? initialData.selectedModules : current)
+    }
     const incoming = [...initialData.drafts, ...initialData.history]
     const previousHead = new Set([...previous.drafts, ...previous.history].map(entry => entry.id))
     const disjointHead = previousHead.size > 0 && !incoming.some(entry => previousHead.has(entry.id))
@@ -526,7 +543,17 @@ export function ModuleCompositionWorkbench({ initialData, userId }: { initialDat
                 const isUnavailable = unavailable(item)
                 const notes = setupNotes(item)
                 const dependencies = item.dependencies.filter(dependency => dependency.dependencyType === "required")
-                return <article key={item.slug} className={styles.capabilityRow} data-selected={checked} data-testid={`module-card-${item.slug}`}>
+                const isFocusTarget = item.slug === focusModule
+                const canActivateLegacyModule = isFocusTarget && data.source === "legacy" && !item.eligible && !isUnavailable && (item.slug === "commercial_agents" || item.slug === "purchasing")
+                return <article
+                  key={item.slug}
+                  ref={isFocusTarget ? focusedCard : undefined}
+                  tabIndex={isFocusTarget ? -1 : undefined}
+                  aria-label={isFocusTarget ? moduleName(item.slug) : undefined}
+                  className={styles.capabilityRow}
+                  data-selected={checked}
+                  data-testid={`module-card-${item.slug}`}
+                >
                   <div className={styles.rowMain}>
                     <span className={styles.selectionControl}><Checkbox id={`module-${item.slug}`} className="h-6 w-6" checked={checked} disabled={busy || required || (isUnavailable && !explicit)} aria-describedby={`module-description-${item.slug} module-context-${item.slug}`} onCheckedChange={value => {
                       editSelection(value === true ? [...selected, item.slug] : selected.filter(slug => slug !== item.slug))
@@ -545,7 +572,22 @@ export function ModuleCompositionWorkbench({ initialData, userId }: { initialDat
                     </dl>
                     {required ? <p className="text-xs leading-5 text-[var(--dash-text-muted)]">{t("requiredBy", { modules: moduleNames(dependents) })} {t("removeDependency", { modules: moduleNames(dependents) })}</p> : null}
                     {item.requirements.some(step => step.code === "COMPLIANCE_SANDBOX_VERIFIED") ? <p className="text-xs leading-5 text-[var(--dash-text-soft)]">{t("lifecycle.requirements.COMPLIANCE_SANDBOX_VERIFIED")}</p> : null}
-                    {isUnavailable ? <p className="text-xs leading-5 text-[var(--dash-warning)]">{t("issues.CATALOG_UNAVAILABLE")}</p> : !item.eligible ? <p className="text-xs leading-5 text-[var(--dash-warning)]">{t("issues.ELIGIBILITY_REQUIRED")}</p> : null}
+                    {isUnavailable ? <p className="text-xs leading-5 text-[var(--dash-warning)]">{t("issues.CATALOG_UNAVAILABLE")}</p> : !item.eligible && !canActivateLegacyModule ? <p className="text-xs leading-5 text-[var(--dash-warning)]">{t("issues.ELIGIBILITY_REQUIRED")}</p> : null}
+                    {isFocusTarget && item.eligible && item.canOpen && item.href && !data.activeModules.includes(item.slug) ? (
+                      <Link href={href(item.href)} className={styles.setupLink}>{t("open", { module: moduleName(item.slug) })}</Link>
+                    ) : null}
+                    {canActivateLegacyModule ? (
+                      <TenantModuleActivationButton moduleSlug={item.slug} labels={{
+                        button: t("legacyActivation.button", { module: moduleName(item.slug) }),
+                        pending: t("legacyActivation.pending"),
+                        confirm: t("legacyActivation.confirm", { module: moduleName(item.slug) }),
+                        success: t("legacyActivation.success"),
+                        error: t("legacyActivation.error"),
+                        freshAuthRequired: t("legacyActivation.freshAuthRequired"),
+                        passwordLabel: t("password"),
+                        verifyAndEnable: t("legacyActivation.verifyAndEnable"),
+                      }} />
+                    ) : null}
                   </div>
                   <details className={styles.rowDetails}>
                     <summary>{t("catalog.details")}<span className="sr-only">{t("catalog.detailsFor", { module: moduleName(item.slug) })}</span></summary>

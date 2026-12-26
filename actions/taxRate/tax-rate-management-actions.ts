@@ -12,21 +12,15 @@ import {
   getTaxRateManagementDataForOrg,
   removeTaxRateForManagement,
   updateTaxRateForManagement,
-  type TaxRateManagementData,
-  type TaxRateManagementRow,
-  type TaxRateRemovalResult,
 } from "@/services/tax-rate/tax-rate.service"
 import {
   TaxRateManagementSchema,
-  type TaxRateManagementInput,
 } from "@/services/tax-rate/tax-rate.schemas"
 
-export type {
-  TaxRateManagementData,
-  TaxRateManagementInput,
-  TaxRateManagementRow,
-  TaxRateRemovalResult,
-}
+export type TaxRateManagementData = import("@/services/tax-rate/tax-rate.service").TaxRateManagementData
+export type TaxRateManagementInput = import("@/services/tax-rate/tax-rate.schemas").TaxRateManagementInput
+export type TaxRateManagementRow = import("@/services/tax-rate/tax-rate.service").TaxRateManagementRow
+export type TaxRateRemovalResult = import("@/services/tax-rate/tax-rate.service").TaxRateRemovalResult
 
 type ActionResult<T> = {
   success: boolean

@@ -1,7 +1,20 @@
 import "server-only"
 import { Prisma } from "@prisma/client"
+import { db } from "@/prisma/db"
 import { BusinessRuleError, NotFoundError } from "@/services/_shared/action-errors"
 import { hashBusinessPayload } from "@/services/events/business-event.service"
+import { purchaseReceivingAuthority, type PurchaseReceivingScope } from "@/services/purchase-order/purchase-receiving-authority"
+import type { PurchaseReturnWorkbenchSource } from "./purchase-return-workbench.contracts"
+
+export function readPurchaseReturnSource(
+  scope: PurchaseReceivingScope, purchaseOrderId: string, goodsReceiptId: string,
+): Promise<PurchaseReturnWorkbenchSource> {
+  return db.$transaction(async tx => {
+    const authority = await purchaseReceivingAuthority(tx, scope, "return")
+    const source = await purchaseReturnSourceInTx(tx, scope.organizationId, purchaseOrderId, goodsReceiptId)
+    return { ...source, organizationId: scope.organizationId, actorId: scope.actorId, requiresFreshAuth: !authority.fresh }
+  })
+}
 
 export async function purchaseReturnSourceInTx(
   tx: Prisma.TransactionClient,

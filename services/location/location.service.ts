@@ -1,7 +1,8 @@
 import { randomUUID } from "crypto"
 import { db } from "@/prisma/db"
+import { quarantineValueSelection, siteCarryingValue } from "@/services/inventory/site-carrying-value"
 import type { LocationDTO } from "@/types/location"
-import { LocationType, POSSessionStatus, type Prisma } from "@prisma/client"
+import { LocationType, POSSessionStatus, Prisma } from "@prisma/client"
 import { BusinessRuleError, NotFoundError } from "../_shared/action-errors"
 import { MAX_PAGE_SIZES } from "../_shared/pagination"
 import type { LocationManagementInput } from "./location.schemas"
@@ -58,6 +59,10 @@ export type LocationManagementData = {
 }
 
 const LOCATION_TYPES = new Set(Object.values(LocationType))
+const managedLocationWriteFilter = {
+  commercialAgentCustody: { none: {} },
+  commercialAgentQuarantine: { none: {} },
+} satisfies Prisma.LocationWhereInput
 
 function cleanText(value?: string | null) {
   const trimmed = value?.trim()
@@ -207,6 +212,7 @@ export async function getLocationManagementDataForOrg(
             quantityAvailable: true,
             quantityReserved: true,
             totalValue: true,
+            ...quarantineValueSelection,
           },
         }),
         db.pOSSession.groupBy({
@@ -276,7 +282,7 @@ export async function getLocationManagementDataForOrg(
         totalStockOnHand: Number(inventory?._sum.quantityOnHand ?? 0),
         totalStockAvailable: Number(inventory?._sum.quantityAvailable ?? 0),
         totalStockReserved: Number(inventory?._sum.quantityReserved ?? 0),
-        totalStockValue: Number(inventory?._sum.totalValue ?? 0),
+        totalStockValue: siteCarryingValue(inventory?._sum),
         activeSessionSales: Number(activeSessions?._sum.totalSales ?? 0),
         activeSessionTransactions: Number(activeSessions?._sum.transactionCount ?? 0),
       }
@@ -309,6 +315,25 @@ async function assertManagerBelongsToOrg(
   return manager.id
 }
 
+async function updateManagedLocationRecord(
+  client: Pick<Prisma.TransactionClient, "location">,
+  organizationId: string,
+  locationId: string,
+  data: Prisma.LocationUpdateArgs["data"],
+) {
+  try {
+    return await client.location.update({
+      where: { id: locationId, organizationId, deletedAt: null, ...managedLocationWriteFilter },
+      data,
+    })
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+      throw new NotFoundError("Location is unavailable to general location management.")
+    }
+    throw error
+  }
+}
+
 export async function createLocationForManagement(
   organizationId: string,
   input: LocationManagementInput,
@@ -321,7 +346,7 @@ export async function createLocationForManagement(
   const location = await db.$transaction(async (tx) => {
     if (input.isDefault) {
       await tx.location.updateMany({
-        where: { organizationId, deletedAt: null },
+        where: { organizationId, deletedAt: null, ...managedLocationWriteFilter },
         data: { isDefault: false, updatedAt: now },
       })
     }
@@ -384,27 +409,25 @@ export async function updateLocationForManagement(
           organizationId,
           deletedAt: null,
           id: { not: locationId },
+          ...managedLocationWriteFilter,
         },
         data: { isDefault: false, updatedAt: now },
       })
     }
 
-    await tx.location.update({
-      where: { id: locationId },
-      data: {
-        name,
-        code,
-        type: toLocationType(input.type),
-        address: cleanText(input.address),
-        phone: cleanText(input.phone),
-        email: cleanText(input.email),
-        managerId,
-        isActive: input.isActive ?? true,
-        isDefault: input.isDefault ?? false,
-        allowNegativeStock: input.allowNegativeStock ?? false,
-        requiresApproval: input.requiresApproval ?? false,
-        updatedAt: now,
-      },
+    await updateManagedLocationRecord(tx, organizationId, locationId, {
+      name,
+      code,
+      type: toLocationType(input.type),
+      address: cleanText(input.address),
+      phone: cleanText(input.phone),
+      email: cleanText(input.email),
+      managerId,
+      isActive: input.isActive ?? true,
+      isDefault: input.isDefault ?? false,
+      allowNegativeStock: input.allowNegativeStock ?? false,
+      requiresApproval: input.requiresApproval ?? false,
+      updatedAt: now,
     })
   })
 
@@ -437,22 +460,19 @@ export async function updateLegacyLocationByIdForOrg(
       ? await assertManagerBelongsToOrg(organizationId, input.managerId, tx)
       : undefined
 
-    return tx.location.update({
-      where: { id: locationId },
-      data: {
-        ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.code !== undefined ? { code: input.code } : {}),
-        ...(input.type !== undefined ? { type: toLocationType(input.type) } : {}),
-        ...(input.address !== undefined ? { address: input.address } : {}),
-        ...(input.phone !== undefined ? { phone: input.phone } : {}),
-        ...(input.email !== undefined ? { email: input.email } : {}),
-        ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
-        ...(input.isDefault !== undefined ? { isDefault: input.isDefault } : {}),
-        ...(managerId !== undefined ? { managerId } : {}),
-        ...(input.allowNegativeStock !== undefined ? { allowNegativeStock: input.allowNegativeStock } : {}),
-        ...(input.requiresApproval !== undefined ? { requiresApproval: input.requiresApproval } : {}),
-        updatedAt: new Date(),
-      },
+    return updateManagedLocationRecord(tx, organizationId, locationId, {
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.code !== undefined ? { code: input.code } : {}),
+      ...(input.type !== undefined ? { type: toLocationType(input.type) } : {}),
+      ...(input.address !== undefined ? { address: input.address } : {}),
+      ...(input.phone !== undefined ? { phone: input.phone } : {}),
+      ...(input.email !== undefined ? { email: input.email } : {}),
+      ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+      ...(input.isDefault !== undefined ? { isDefault: input.isDefault } : {}),
+      ...(managerId !== undefined ? { managerId } : {}),
+      ...(input.allowNegativeStock !== undefined ? { allowNegativeStock: input.allowNegativeStock } : {}),
+      ...(input.requiresApproval !== undefined ? { requiresApproval: input.requiresApproval } : {}),
+      updatedAt: new Date(),
     })
   })
 
@@ -464,7 +484,7 @@ export async function archiveLocationForManagement(
   locationId: string,
 ): Promise<{ id: string }> {
   const location = await db.location.findFirst({
-    where: { id: locationId, organizationId, deletedAt: null },
+    where: { id: locationId, organizationId, deletedAt: null, ...managedLocationWriteFilter },
     select: {
       id: true,
       _count: {
@@ -491,14 +511,11 @@ export async function archiveLocationForManagement(
     throw new BusinessRuleError("This location has operational history. Deactivate it instead of archiving.")
   }
 
-  await db.location.update({
-    where: { id: locationId },
-    data: {
-      isActive: false,
-      isDefault: false,
-      deletedAt: new Date(),
-      updatedAt: new Date(),
-    },
+  await updateManagedLocationRecord(db, organizationId, locationId, {
+    isActive: false,
+    isDefault: false,
+    deletedAt: new Date(),
+    updatedAt: new Date(),
   })
 
   return { id: locationId }

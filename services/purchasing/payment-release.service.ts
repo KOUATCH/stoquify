@@ -1,24 +1,20 @@
 import "server-only"
 import { Prisma } from "@prisma/client"
-import { db } from "@/prisma/db"
+import { paymentRequestTransaction as transaction } from "./payment-request-transaction"
 import { BusinessRuleError, ConflictError, IdempotencyConflictError, NotFoundError } from "@/services/_shared/action-errors"
 import { getActivePostingRule } from "@/services/accounting/posting-rules.service"
 import { hashBusinessPayload, markBusinessEventAppliedInTx, recordBusinessEventInTx } from "@/services/events/business-event.service"
 import { releaseSupplierPaymentWithControls, resolveAPCountryPackStatus } from "./ap-control.service"
 import { paymentRequestAuthority } from "./payment-request-authority"
-import { readPaymentTermsInTx } from "./payment-request.service"
+import { approvedBankRouteInTx } from "./payment-bank-route-binding"
+import { publicPaymentTerms, readPaymentTermsInTx } from "./payment-request.service"
 import { readVerifiedPaymentApproval } from "./payment-request-evidence"
 import { PAYMENT_EXECUTION_EVENT as eventType, executionEvidenceRequired as evidenceRequired, paymentExecutionKey, readVerifiedPaymentExecution } from "./payment-release-evidence"
 import { paymentRequestScopeSchema, type PaymentRequestScope } from "./payment-request-contracts"
 import { paymentReleaseDraftSchema, paymentReleaseCommandSchema, paymentReleaseQueueQuerySchema, type PaymentReleaseDraft, type PaymentReleaseCommand, type PaymentReleaseQueueQuery } from "./payment-release-contracts"
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}
-async function transaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>) {
-  for (let attempt=0;;attempt++) {
-    try { return await db.$transaction(work,{timeout:20000,isolationLevel:Prisma.TransactionIsolationLevel.Serializable}) }
-    catch(error){const retry=error instanceof Prisma.PrismaClientKnownRequestError&&(error.code==="P2034"||error.code==="P2002"||(error.code==="P2010"&&["40001","40P01"].includes(String(error.meta?.code))));if(!retry)throw error;if(attempt>=2)throw new ConflictError("Concurrent payment recording interrupted this operation. Retry the same confirmation.")}
-  }
-}
+
 async function approved(tx: Prisma.TransactionClient, id: string, scope: PaymentRequestScope) {
   await tx.$queryRaw`SELECT id FROM supplier_payments WHERE id = ${id} AND "organizationId" = ${scope.organizationId} FOR UPDATE`
   const request=await readVerifiedPaymentApproval(tx,scope.organizationId,id)
@@ -30,7 +26,7 @@ async function plan(tx: Prisma.TransactionClient,draft:PaymentReleaseDraft,scope
   if(payment.status!=="APPROVED")throw new ConflictError("This payment is no longer awaiting execution recording. Inspect its retained outcome.")
   if(executedAt>new Date()||executedAt<request.payment.approvedAt!)throw new BusinessRuleError("Execution must be after independent approval and cannot be in the future.","EXECUTION_EVIDENCE_REQUIRED")
   if(draft.executedAt.slice(0,10)!==request.draft.paymentDate)throw new BusinessRuleError("Execution date differs from the approved accounting date. Review the request before recording payment.","EXECUTION_EVIDENCE_REQUIRED")
-  const terms=await readPaymentTermsInTx(tx,request.draft,scope,fresh)
+  const terms=await readPaymentTermsInTx(tx,request.draft,scope,fresh,{retained:await approvedBankRouteInTx(tx,request,scope.actorId)})
   const periods=await tx.accountingPeriod.findMany({where:{organizationId:scope.organizationId,startDate:{lte:payment.paymentDate},endDate:{gte:payment.paymentDate}},orderBy:{id:"asc"}}),period=periods[0]
   if(periods.length!==1||period.status!=="OPEN")throw new BusinessRuleError("One open accounting period is required for the approved payment date.","PERIOD_UNAVAILABLE")
   await tx.$queryRaw`SELECT id FROM accounting_periods WHERE id = ${period.id} AND "organizationId" = ${scope.organizationId} FOR SHARE`
@@ -47,7 +43,7 @@ async function plan(tx: Prisma.TransactionClient,draft:PaymentReleaseDraft,scope
   const revision=hashBusinessPayload({version:1,draft,termsRevision:terms.revision,requestEvent:request.event,approvalEvent:request.approvalEvent,payment,periods,organization,country,rule,journals,accounts,warnings})
   return{...terms,draft,paymentRequestId:payment.id,paymentNumber:payment.paymentNumber,approvedAt:payment.approvedAt!.toISOString(),approvedDate:request.draft.paymentDate,approvedMethod:request.draft.method,periodName:period.name,warnings,revision,effect:"RECORD_EXECUTED_PAYMENT_AWAITING_RECONCILIATION" as const}
 }
-export async function previewPaymentRelease(input:PaymentReleaseDraft,scopeInput:PaymentRequestScope){const draft=paymentReleaseDraftSchema.parse(input),scope=paymentRequestScopeSchema.parse(scopeInput);return transaction(async tx=>{const authority=await paymentRequestAuthority(tx,scope,"release",false);return plan(tx,draft,scope,authority.fresh)})}
+export async function previewPaymentRelease(input:PaymentReleaseDraft,scopeInput:PaymentRequestScope){const draft=paymentReleaseDraftSchema.parse(input),scope=paymentRequestScopeSchema.parse(scopeInput);return transaction(async tx=>{const authority=await paymentRequestAuthority(tx,scope,"release",false);return publicPaymentTerms(await plan(tx,draft,scope,authority.fresh))})}
 
 async function observed(tx:Prisma.TransactionClient,id:string,scope:PaymentRequestScope){
   const {payment,event,release,command,payload}=await readVerifiedPaymentExecution(tx,scope.organizationId,id)
@@ -70,7 +66,7 @@ export async function confirmPaymentRelease(input:PaymentReleaseCommand,scopeInp
     const result=await releaseSupplierPaymentWithControls({organizationId:scope.organizationId,supplierPaymentId:request.payment.id,releasedById:scope.actorId,idempotencyKey:`payment-record:${command.idempotencyKey}`},{organizationId:scope.organizationId,actorId:scope.actorId,actorPermissions:authority.permissions,lastAuthAt:authority.lastAuthAt},tx)
     const payment=await tx.supplierPayment.findUniqueOrThrow({where:{id:request.payment.id}}),release=await tx.businessEvent.findFirstOrThrow({where:{id:result.businessEventId!,organizationId:scope.organizationId}})
     if(!payment.releasedAt||!('paymentTransactionId'in result)||!result.paymentTransactionId)throw evidenceRequired()
-    const payload={version:1,paymentRequestId:payment.id,actorId:scope.actorId,commandHash,idempotencyKey:command.idempotencyKey,reviewedRevision:command.expectedRevision,executionReference:command.draft.executionReference,executedAt:command.draft.executedAt,evidenceUri:command.draft.evidenceUri,evidenceSha256:command.draft.evidenceSha256,recordedAt:payment.releasedAt.toISOString(),approvalEventId:request.approvalEvent.id,approvalEventHash:request.approvalEvent.payloadHash,releaseEventId:release.id,releaseEventHash:release.payloadHash,paymentTransactionId:result.paymentTransactionId}
+    const payload={version:1,paymentRequestId:payment.id,actorId:scope.actorId,commandHash,settlementRoute:preview.settlementRoute,idempotencyKey:command.idempotencyKey,reviewedRevision:command.expectedRevision,executionReference:command.draft.executionReference,executedAt:command.draft.executedAt,evidenceUri:command.draft.evidenceUri,evidenceSha256:command.draft.evidenceSha256,recordedAt:payment.releasedAt.toISOString(),approvalEventId:request.approvalEvent.id,approvalEventHash:request.approvalEvent.payloadHash,releaseEventId:release.id,releaseEventHash:release.payloadHash,paymentTransactionId:result.paymentTransactionId}
     const event=await recordBusinessEventInTx(tx,{organizationId:scope.organizationId,eventType,eventSource:"INTERNAL",idempotencyKey:key,actorId:scope.actorId,occurredAt:payment.releasedAt,sourceType:"SUPPLIER_PAYMENT",sourceId:payment.id,documentHash:`sha256:${command.draft.evidenceSha256}`,payload})
     if(!event.created)throw new ConflictError("Execution evidence already exists. Retry the same confirmation.")
     await markBusinessEventAppliedInTx(tx,scope.organizationId,event.event.id)

@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 
 import type { APWorkbenchData } from "@/actions/purchasing/ap-control.actions"
+import { supplierInvoiceHistoryHref } from "@/lib/purchasing/purchase-handoffs"
 import {
   ActionQueue,
   CommandBriefHeader,
@@ -113,6 +114,8 @@ const copy = {
     bankChangePending: "Bank change pending",
     safeBlockerMessage: "A server-owned posting control stopped this record. Review configuration and accounting evidence without bypassing the blocker.",
     openHistory: "Review history",
+    invoiceEvidence: "Open invoice evidence",
+    openMatchExceptions: "Open invoice match exceptions",
   },
   fr: {
     eyebrow: "Centre de contrôle achats",
@@ -179,6 +182,8 @@ const copy = {
     bankChangePending: "Changement bancaire en attente",
     safeBlockerMessage: "Un contrôle serveur a arrêté cet enregistrement. Examinez la configuration et les preuves sans contourner le blocage.",
     openHistory: "Examiner l'historique",
+    invoiceEvidence: "Ouvrir les justificatifs de la facture",
+    openMatchExceptions: "Ouvrir les écarts de rapprochement des factures",
   },
 } as const
 
@@ -281,6 +286,7 @@ function partialProofCount(data: APWorkbenchData) {
 function buildActionItems(data: APWorkbenchData, locale: Locale, historyHref: string, supplierBaseHref: string): ActionQueueItemData[] {
   const t = copy[locale]
   const reviewAction = { label: t.openHistory, href: historyHref, icon: History, variant: "secondary" as const }
+  const invoiceAction = (invoiceId: string) => ({ ...reviewAction, label: t.invoiceEvidence, href: `/${locale}${supplierInvoiceHistoryHref(invoiceId)}` })
   const items: ActionQueueItemData[] = data.queues.ledgerBlockers.map((blocker) => ({
     id: `ledger-${blocker.id}`,
     title: t.ledgerBlockers,
@@ -291,24 +297,23 @@ function buildActionItems(data: APWorkbenchData, locale: Locale, historyHref: st
     due: dateTime(blocker.createdAt, locale),
     icon: ShieldAlert,
     metadata: [{ label: t.source, value: formatAPStatus(blocker.sourceType, locale) }],
-    action: reviewAction,
+    action: blocker.sourceType === "SUPPLIER_INVOICE" ? invoiceAction(blocker.sourceId) : reviewAction,
   }))
 
-  if (data.counts.matchExceptions > 0) items.push({ id: "match", title: t.matchExceptions, summary: String(data.counts.matchExceptions), tone: "danger", riskLabel: t.stateBlocked, icon: Scale, action: reviewAction })
+  if (data.counts.matchExceptions > 0) items.push({ id: "match", title: t.matchExceptions, summary: String(data.counts.matchExceptions), tone: "danger", riskLabel: t.stateBlocked, icon: Scale, action: { ...reviewAction, label: t.openMatchExceptions, href: `/${locale}/dashboard/purchase-orders/exceptions#invoiceMismatch` } })
   if (data.counts.reconciliationBlockers > 0) items.push({ id: "reconciliation", title: t.reconciliationBlockers, summary: String(data.counts.reconciliationBlockers), tone: "danger", riskLabel: t.stateBlocked, icon: ShieldAlert, action: reviewAction })
 
   items.push(...data.queues.pendingBankChanges.map((change) => ({
     id: `bank-${change.id}`,
     title: `${t.bankChangePending}: ${change.supplierName}`,
-    summary: change.reason ?? t.bankChangePending,
+    summary: dateTime(change.requestedAt, locale),
     tone: "gold" as const,
     riskLabel: t.stateAttention,
-    due: dateTime(change.requestedAt, locale),
     icon: Landmark,
     action: { label: t.suppliers, href: `${supplierBaseHref}/${encodeURIComponent(change.supplierId)}`, icon: Truck, variant: "secondary" as const },
   })))
 
-  items.push(...data.queues.recentInvoices.filter((invoice) => invoice.operatorActionRequired).map((invoice) => ({ id: `invoice-${invoice.id}`, title: `${t.actionRequired}: ${invoice.invoiceNumber}`, summary: t.countryPack, tone: "gold" as const, riskLabel: t.stateAttention, icon: FileClock, action: reviewAction })))
+  items.push(...data.queues.recentInvoices.filter((invoice) => invoice.operatorActionRequired).map((invoice) => ({ id: `invoice-${invoice.id}`, title: `${t.actionRequired}: ${invoice.invoiceNumber}`, summary: t.countryPack, tone: "gold" as const, riskLabel: t.stateAttention, icon: FileClock, action: invoiceAction(invoice.id) })))
   items.push(...data.queues.releasedPayments.filter((payment) => payment.operatorActionRequired).map((payment) => ({ id: `payment-${payment.id}`, title: `${t.actionRequired}: ${payment.paymentNumber}`, summary: t.withholding, tone: "gold" as const, riskLabel: t.stateAttention, icon: ReceiptText, action: reviewAction })))
 
   if (data.counts.paymentPendingInvoices > 0) items.push({ id: "payment-pending", title: t.paymentPending, summary: String(data.counts.paymentPendingInvoices), tone: "gold", riskLabel: t.stateAttention, icon: Banknote, action: reviewAction })
@@ -463,7 +468,6 @@ export default function APControlWorkbench({ data, locale: rawLocale = "en", eva
                     </div>
                     <div className="mt-2 grid gap-1 text-xs text-[var(--dash-text-soft)]">
                       <span>{t.created}: {dateTime(change.requestedAt, locale)}</span>
-                      <span>{t.reason}: {change.reason ?? t.notAvailable}</span>
                     </div>
                   </div>
                 ))

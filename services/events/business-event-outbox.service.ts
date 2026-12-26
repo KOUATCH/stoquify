@@ -90,8 +90,8 @@ export type ClaimBusinessEventOutboxInput = {
 
 const defaultOutboxClient = db as unknown as BusinessEventOutboxClient
 const GENERIC_FAILURE_MESSAGE = "Business-event outbox delivery failed."
-// Receipt sends require the WhatsApp worker's decision and dispatch fence.
-const genericEventName = { not: WHATSAPP_RECEIPT_EVENT_NAME }
+// Dedicated workers recheck receipt eligibility and branch policy at completion.
+const genericEventName = { not: WHATSAPP_RECEIPT_EVENT_NAME, notIn: ["payment.provider_event.scoped_receipt"] }
 
 function requiredScope(value: string, label: string) {
   const normalized = value.trim()

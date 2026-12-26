@@ -2,6 +2,7 @@
 import { renderHook, waitFor, act } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useOpenItemsDashboard } from "../useOpenItemsDashboard"
+import { openItemsQueryKey } from "@/lib/finance/open-items-query-key"
 import { usePermissions } from "@/hooks/usePermissions"
 import { useClientAuth } from "@/hooks/useClientAuth"
 import { getOpenItemsDashboardAction } from "@/actions/finance/open-items-dashboard.actions"
@@ -15,11 +16,26 @@ beforeEach(() => {
   ;(useClientAuth as jest.Mock).mockReturnValue(auth)
   ;(usePermissions as jest.Mock).mockReturnValue(access)
 })
-function setup() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function setup(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
   return renderHook(() => useOpenItemsDashboard({ view: "receivables" }), { wrapper })
 }
+it("only exposes the request's initial report to a matching confirmed identity and still revalidates it", async () => {
+  const client = new QueryClient()
+  const report = { organization: { id: "org1" } }
+  client.setQueryData(openItemsQueryKey("user1", "org1", "finance.receivables.read", { view: "receivables" }), report)
+  ;(getOpenItemsDashboardAction as jest.Mock).mockImplementation(() => new Promise(() => {}))
+  ;(usePermissions as jest.Mock).mockReturnValue({ ...access, permissionState: "loading", permissions: [] })
+  const hook = setup(client)
+  expect(hook.result.current.data).toBeUndefined()
+  ;(usePermissions as jest.Mock).mockReturnValue(access)
+  hook.rerender()
+  expect(hook.result.current.data).toEqual(report)
+  await waitFor(() => expect(getOpenItemsDashboardAction).toHaveBeenCalled())
+  ;(useClientAuth as jest.Mock).mockReturnValue({ ...auth, user: { id: "different-reader" } })
+  hook.rerender()
+  expect(hook.result.current.data).toBeUndefined()
+})
 it("hides cached evidence immediately when permissions cannot be refreshed", async () => {
   ;(getOpenItemsDashboardAction as jest.Mock).mockResolvedValue({ success: true, data: { organization: { id: "org1" } } })
   const hook = setup()

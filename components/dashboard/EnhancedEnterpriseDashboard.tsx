@@ -38,6 +38,8 @@ import {
   type TodaysOperatingTruthModel,
 } from "@/components/dashboard/todays-operating-truth"
 import { useNotifications } from "@/components/notifications/NotificationProvider"
+import { CommandWorkHome, FirstWorkingWeek } from "@/components/dashboard/WorkspaceEntry"
+import type { WorkspaceEntry } from "@/services/dashboard/workspace-entry.service"
 import useDashboardData from "@/hooks/useDashboardData"
 import type {
   DashboardAlert,
@@ -251,6 +253,7 @@ interface EnhancedEnterpriseDashboardProps {
   locale?: string
   dashboardBasePath?: string
   className?: string
+  workspaceEntry?: WorkspaceEntry
 }
 
 const periodOptions: DashboardPeriod[] = ["7d", "30d", "90d", "mtd"]
@@ -312,7 +315,10 @@ function LoadingDashboard() {
   )
 }
 
-function WorkspaceSetupPanel({ onboarding }: { onboarding: TodaysOperatingTruthModel["onboarding"] }) {
+function WorkspaceSetupPanel({ onboarding, canVisit }: {
+  onboarding: TodaysOperatingTruthModel["onboarding"]
+  canVisit: (href: string) => boolean
+}) {
   return (
     <details open={onboarding.progressValue === 0} className={cn(dashboardPanelClass, "p-4")}>
       <summary className="cursor-pointer rounded-md text-[var(--dash-text)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--dash-brand)]">
@@ -343,13 +349,13 @@ function WorkspaceSetupPanel({ onboarding }: { onboarding: TodaysOperatingTruthM
               </div>
               <h3 className="mt-3 line-clamp-2 text-sm font-semibold text-[var(--dash-text)]">{step.title}</h3>
               <p className="mt-1 line-clamp-3 text-sm leading-6 text-[var(--dash-text-soft)]">{step.detail}</p>
-              <Link
+              {canVisit(step.href) ? <Link
                 href={step.href}
                 className="mt-3 inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md border border-[var(--dash-border-subtle)] px-2.5 py-1 text-xs font-semibold text-[var(--dash-text-soft)] transition hover:bg-[var(--dash-surface-raised)] hover:text-[var(--dash-text)]"
               >
                 <span className="truncate">{step.actionLabel}</span>
                 <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              </Link>
+              </Link> : null}
             </article>
           )
         })}
@@ -365,6 +371,7 @@ export default function EnhancedEnterpriseDashboard({
   locale = "en",
   dashboardBasePath = "/dashboard",
   className,
+  workspaceEntry,
 }: EnhancedEnterpriseDashboardProps) {
   const [period, setPeriod] = useState<DashboardPeriod>(dashboardData.period.key)
   const [locationId, setLocationId] = useState<string>("all")
@@ -408,6 +415,15 @@ export default function EnhancedEnterpriseDashboard({
     dashboardBasePath,
     selectedLocationLabel,
   })
+  const canVisit = (href: string) => !workspaceEntry || workspaceEntry.destinations.includes(
+    href.split(/[?#]/, 1)[0].replace(/^\/(en|fr)(?=\/)/, ""),
+  )
+  const owner = resolveDashboardHref("/dashboard/owner-war-room", dashboardBasePath)
+  const canShowSetup = !workspaceEntry || [
+    "/dashboard/settings/company", "/dashboard/settings/modules", "/dashboard/settings/roles",
+    "/dashboard/settings/data-onboarding", "/dashboard/settings/terminals",
+  ].some(canVisit)
+  const entryLocale = locale === "fr" ? "fr" : "en"
 
   const criticalAlert = dashboard.alerts.find((alert) => alert.type === "critical")
   const stockTotal = Math.max(dashboard.stockHealth.trackedItems, 1)
@@ -475,7 +491,9 @@ export default function EnhancedEnterpriseDashboard({
   return (
     <div className={cn("dashboard-landing-theme dark min-h-screen overflow-x-hidden", className)}>
       <div className="dashboard-landing-content mx-auto w-full max-w-[88rem] min-w-0 space-y-6 px-4 py-6 text-[var(--dash-text)] sm:px-6 sm:py-8">
-        <CommandBriefHeader {...operatingTruth.brief}>
+        <CommandBriefHeader {...operatingTruth.brief} actions={operatingTruth.brief.actions?.filter(
+          (action) => action.href !== owner || canVisit(owner),
+        )}>
           <div className="mt-4 grid gap-3 rounded-lg border border-[var(--dash-border-subtle)] bg-[rgba(37,57,67,0.34)] p-3 sm:grid-cols-2 xl:grid-cols-[170px_210px_auto] xl:items-end">
             <div className="space-y-1.5">
               <p className="text-xs font-semibold uppercase tracking-normal text-[var(--dash-text-faint)]">{labels.filters.period}</p>
@@ -516,6 +534,9 @@ export default function EnhancedEnterpriseDashboard({
             </Button>
           </div>
         </CommandBriefHeader>
+
+        {workspaceEntry ? <CommandWorkHome entry={workspaceEntry} locale={entryLocale} /> : null}
+        {workspaceEntry ? <FirstWorkingWeek entry={workspaceEntry} setup={dashboardData.setupProgress} locale={entryLocale} /> : null}
 
         {error && (
           <Alert className="dashboard-glass-panel border-[var(--dash-danger)] bg-[var(--dash-danger-soft)] text-[var(--dash-text)]">
@@ -565,7 +586,7 @@ export default function EnhancedEnterpriseDashboard({
           items={operatingTruth.status.items}
         />
 
-        <WorkspaceSetupPanel onboarding={operatingTruth.onboarding} />
+        {canShowSetup ? <WorkspaceSetupPanel onboarding={operatingTruth.onboarding} canVisit={canVisit} /> : null}
 
         <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
           {operatingTruth.kpis.map((kpi) => (
@@ -579,7 +600,7 @@ export default function EnhancedEnterpriseDashboard({
             <p className="text-sm leading-6 text-[var(--dash-text-soft)]">{operatingTruth.shortcuts.detail}</p>
           </div>
           <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {operatingTruth.shortcuts.actions.map((action) => {
+            {operatingTruth.shortcuts.actions.filter((action) => action.href !== owner || canVisit(owner)).map((action) => {
               const Icon = action.icon
 
               return (

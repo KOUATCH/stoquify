@@ -1,3 +1,4 @@
+import { tradeDeliveryPath, tradeDeliveryPermissions } from "@/config/trade-deliveries"
 import type { CommercialModuleSlug, ModuleAccessIntent } from "@/services/modules/module-control-contracts"
 
 export type SalesRouteSurfaceModule = {
@@ -26,6 +27,11 @@ export type SalesRouteSurface = {
 }
 
 export const salesRouteCatalog: SalesRouteSurface[] = [
+  { key: "trade-quotes", route: "/dashboard/sales/quotes", title: "Quotes", resource: "TradeQuoteWorkspace",
+    permissions: ["sales.orders.read"], permissionMode: "single",
+    module: { moduleSlug: "sales", surface: "/dashboard/sales/quotes", accessIntent: "read", mode: "enforce" } },
+  { key: "trade-deliveries", route: tradeDeliveryPath, title: "Trade delivery orders", resource: "TradeDeliveryWorkspace",
+    permissions: tradeDeliveryPermissions, permissionMode: "any", module: { moduleSlug: "sales", surface: tradeDeliveryPath, accessIntent: "read", mode: "enforce" } },
   {
     key: "sales-dashboard",
     route: "/dashboard/sales",

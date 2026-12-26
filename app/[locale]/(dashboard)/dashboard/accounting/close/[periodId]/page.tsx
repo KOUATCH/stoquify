@@ -1,4 +1,4 @@
-import { ClipboardCheck, FileSearch, ShieldCheck } from "lucide-react"
+import { ClipboardCheck, ShieldCheck } from "lucide-react"
 
 import { getCloseAssuranceDashboardAction } from "@/actions/accounting/close-assurance.actions"
 import { CloseAssuranceCenter } from "@/components/accounting/CloseAssuranceCenter"
@@ -35,16 +35,10 @@ async function CloseAssurancePeriodPageImpl({ params }: CloseAssurancePeriodPage
       }
       icon={ClipboardCheck}
       actions={
-        <>
-          <AccountingLinkButton href="/dashboard/accounting/control-center" variant="outline">
-            <ShieldCheck className="h-4 w-4" />
-            <span>{normalizedLocale === "fr" ? "Controle" : "Control center"}</span>
-          </AccountingLinkButton>
-          <AccountingLinkButton href="/dashboard/accounting/accountant-portal" variant="outline">
-            <FileSearch className="h-4 w-4" />
-            <span>{normalizedLocale === "fr" ? "Preuves" : "Evidence"}</span>
-          </AccountingLinkButton>
-        </>
+        <AccountingLinkButton href="/dashboard/accounting/control-center" variant="outline">
+          <ShieldCheck className="h-4 w-4" />
+          <span>{normalizedLocale === "fr" ? "Controle" : "Control center"}</span>
+        </AccountingLinkButton>
       }
     >
       <CloseAssuranceCenter
