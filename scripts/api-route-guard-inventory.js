@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto")
 const fs = require("fs")
 const path = require("path")
 const { writeGeneratedReportFile } = require("./generated-report-writer")
@@ -150,6 +151,120 @@ function detectModuleAccess(source) {
   }
 }
 
+// Only the reviewed route and delegated implementation together substantiate a decision.
+// Pin normalized text so adding a method or changing a guard requires a fresh review.
+const reviewedRoutes = new Map([
+  ["app/api/customer-statements/[statementId]/actions/route.ts", [
+    "public-statement-action", "recipient token", "resolveCustomerStatementAccessInTx",
+    ["services/accounting/customer-statement-recipient-action.service.ts", "services/accounting/customer-statement-access.service.ts", "services/accounting/customer-statement-token.ts"],
+    "Recipient may submit a response only on the bound statement.",
+    "2e4e1452f3dd3b503963bba31f969650ba8b0f554cc32c762976aec6b8ef7e6f",
+  ]],
+  ["app/api/customer-statements/[statementId]/route.ts", [
+    "public-statement", "recipient token", "verifyCustomerStatementAccessToken",
+    ["services/accounting/customer-statement-access.service.ts", "services/accounting/customer-statement-token.ts"],
+    "Expiring recipient access to a statement snapshot.",
+    "505480b7ab936e965dfc7dfaace3f72c0e0f810b2cb670c23c991243809464b7",
+  ]],
+  ["app/api/hris/documents/route.ts", [
+    "tenant-scoped", "payroll", "requireDocumentActor",
+    ["services/hris/employee-document.http.ts", "services/hris/employee-document.authorization.ts", "services/hris/employee-document.service.ts"],
+    "Fresh tenant actor, HR permissions and enforced payroll access.",
+    "62adac1b3b9a2b289cc07291bf4fc9fa17e11ec17f2b41ff63e5c3ef6796cf8b",
+  ]],
+  ["app/api/hris/my-documents/route.ts", [
+    "tenant-scoped", "payroll", "requireDocumentActor",
+    ["services/hris/employee-document.http.ts", "services/hris/employee-document.authorization.ts", "services/hris/employee-document.service.ts"],
+    "Payroll enforcement plus own-only document scope.",
+    "6af6a8c7d9c23a550827fa823fa4acf24f240e4d868f4006f849e9240f40b4d3",
+  ]],
+  ["app/api/internal/agents/reconcile-abandoned/route.ts", [
+    "internal-reconciler", "service credential", "isAuthorizedAgentReconciler",
+    ["services/agents/agent-reconciler-auth.service.ts", "services/agents/agent-reconciler-invocation.service.ts"],
+    "Authenticated internal maintenance, outside tenant product access.",
+    "136a981a488953885f0ce1d77993cedf1ecd70bef350f79b2c8fb13dfdde480e",
+  ]],
+  ["app/api/me/profile/route.ts", [
+    "session-self", "session", "requireSession",
+    ["services/users/self-profile-http.service.ts", "services/users/self-profile.service.ts"],
+    "Profile is scoped to the signed-in actor.",
+    "7eb6a2263dcadcc8680ad8412bdbebad7477eba2069c5873d28ca283e226c4d4",
+  ]],
+  ["app/api/media/[id]/route.ts", [
+    "tenant-scoped", "inventory|pos", "requireApiModuleAccess",
+    ["lib/security/server-authz.ts", "services/media/picture.service.ts"],
+    "Inventory permission selects inventory, otherwise POS permission and POS access are required.",
+    "ef91a4061eccc47e71af61a63fac864da9d2bb718e36271f183f7c8a98a926d6",
+  ]],
+  ["app/api/media/upload/route.ts", [
+    "authenticated-upload", "inventory", "requireInventoryPhotoWrite",
+    ["services/media/picture-authorization.ts", "services/media/picture.service.ts"],
+    "Tenant membership, item create or update permission and enforced inventory access.",
+    "875ffa61dddaec99760945e8ff8ef7267d001e4e5bfcd6c0da7688d0760d323f",
+  ]],
+  ["app/api/purchasing/invoice-captures/[id]/document/route.ts", [
+    "tenant-scoped", "purchasing", "downloadSupplierInvoicePdf",
+    ["services/purchasing/invoice-capture-intake.ts", "services/purchasing/invoice-preparation-authority.ts", "services/purchasing/invoice-ledger-recovery-authority.ts"],
+    "Scoped maker or posting authority rechecked around document read.",
+    "ba4c126d542c348aa9ee8b1ed034c1836cb7074fd7d81e7eacd1fb39a0c14b9e",
+  ]],
+  ["app/api/purchasing/invoice-captures/route.ts", [
+    "tenant-scoped", "purchasing", "authorizeInvoiceCaptureUpload",
+    ["services/purchasing/invoice-capture-intake.ts", "services/purchasing/invoice-preparation-authority.ts"],
+    "Current invoice preparation authority and tenant-bound session.",
+    "cff4c567d8c28cb2228db2c42594940490e2800706a6dee2f39e7c437199e5f6",
+  ]],
+  ["app/api/quote-response/route.ts", [
+    "public-quote-response", "buyer grant", "verifiedSessionInTx",
+    ["services/order-to-cash/trade-quote-response.service.ts", "services/order-to-cash/trade-buyer-session.service.ts"],
+    "Invitation and proof exchange or buyer session and view binding.",
+    "9faf6015293e9517016a774dfab133b46bfa6a6924ba24d46d396a18e5ef24ab",
+  ]],
+  ["app/api/referrals/[referralCode]/route.ts", [
+    "public-referral", "referral code", "recordReferralClick",
+    ["services/referrals/referral-attribution.service.ts"],
+    "Public attribution redirect with invite validation for accountant referrals.",
+    "4ecae0dee86d54b8fd2b31c9f2f9f6e641311c806856e515b7ca1807c84194f3",
+  ]],
+  ["app/api/supplier-po-envelopes/[envelopeId]/proposals/route.ts", [
+    "public-supplier-proposal", "supplier token", "resolveSupplierPoAccessInTx",
+    ["services/purchase-order/supplier-po-acknowledgement.service.ts", "services/purchase-order/supplier-po-access-token.ts"],
+    "Bound supplier response without buyer approval authority.",
+    "20781cc954f4562bc42ed8ed710ff989f352baef0fa4c38bd336f663d73a3425",
+  ]],
+  ["app/api/supplier-po-envelopes/[envelopeId]/route.ts", [
+    "public-supplier-envelope", "supplier token", "verifySupplierPoAccessToken",
+    ["services/purchase-order/supplier-po-acknowledgement.service.ts", "services/purchase-order/supplier-po-access-token.ts"],
+    "Supplier token scoped to the envelope.",
+    "e70b2805627ac8c7012a5a846c50a9ae7151464dd26f2d02239f612b8cc9d491",
+  ]],
+])
+
+function reviewedAccess(root, file, source) {
+  const entry = reviewedRoutes.get(file)
+  if (!entry) return null
+  const [classification, scope, guard, files, reason, digest] = entry
+  const sources = [source]
+  for (const evidence of files) {
+    const target = path.join(root, evidence)
+    if (!fs.existsSync(target) || !fs.lstatSync(target).isFile()) return null
+    sources.push(fs.readFileSync(target, "utf8"))
+  }
+  const text = sources.join("\0").replace(/\r\n/g, "\n")
+  if (!text.includes(guard) || createHash("sha256").update(text).digest("hex") !== digest) return null
+  const required = classification === "tenant-scoped" || classification === "authenticated-upload"
+  const applicability = required ? "required" : classification.startsWith("public-")
+    ? "not_applicable_public" : classification === "session-self" ? "not_applicable_session_claims" : "not_applicable_internal"
+  return {
+    classification, guard, files, orgSource: required ? "verified tenant context" : scope,
+    expected: { applicability, expectedModuleSlug: required ? scope : null, reason },
+    moduleAccess: required ? {
+      status: "enforced", moduleSlug: scope, mode: "enforce", audit: null,
+      accessIntent: extractMethods(source).map(method => method === "GET" ? "read" : "write").join("|"),
+    } : null,
+  }
+}
+
 function expectedModuleAccessFor(file) {
   if (file.includes("/api/v1/organisations/[id]/items/") || file.includes("/api/v1/organisations/[id]/briefItems/")) {
     return { applicability: "required", expectedModuleSlug: "inventory", reason: "Inventory item APIs expose inventory DTOs." }
@@ -228,9 +343,10 @@ function responseEnvelopeFor(file, source) {
   return surfaceKindFor(file) === "api_route" ? detectResponseEnvelope(source) : "not_api_response"
 }
 
-function detectIssues(file, source, now, moduleAccess, expectedModuleAccess) {
+function detectIssues(file, source, now, moduleAccess, expectedModuleAccess, review) {
   const issues = []
-  if (classifyRoute(file, source) === "unclassified") issues.push("unclassified_route_requires_review")
+  if (!review && reviewedRoutes.has(file)) issues.push("reviewed_guard_evidence_changed")
+  if (!review && classifyRoute(file, source) === "unclassified") issues.push("unclassified_route_requires_review")
   if (expectedModuleAccess.applicability === "review_required") issues.push("module_applicability_requires_review")
   if ((file.includes("/items/route.ts") || file.includes("/briefItems/route.ts")) && !source.includes("inventory.items.read")) {
     issues.push("missing_permission_inventory_items_read")
@@ -311,16 +427,18 @@ function negativeCasesFor(record) {
 function routeRecord(root, absolutePath, now) {
   const file = toRepoPath(root, absolutePath)
   const source = fs.readFileSync(absolutePath, "utf8")
-  const moduleAccess = detectModuleAccess(source)
-  const expectedModuleAccess = expectedModuleAccessFor(file)
+  const review = reviewedAccess(root, file, source)
+  const moduleAccess = review?.moduleAccess ?? detectModuleAccess(source)
+  const expectedModuleAccess = review?.expected ?? expectedModuleAccessFor(file)
   const record = {
     file,
     surfaceKind: surfaceKindFor(file),
     evidenceFor: evidenceTargetFor(file),
     methods: methodsFor(file, source),
-    classification: classifyRoute(file, source),
-    guard: detectGuard(source),
-    orgSource: detectOrgSource(file, source),
+    classification: review?.classification ?? classifyRoute(file, source),
+    guardEvidence: review?.files ?? [],
+    guard: review?.guard ?? detectGuard(source),
+    orgSource: review?.orgSource ?? detectOrgSource(file, source),
     permission: extractPermission(source),
     moduleAccess: moduleAccess.status,
     moduleSlug: moduleAccess.moduleSlug,
@@ -333,7 +451,7 @@ function routeRecord(root, absolutePath, now) {
     returnedDataClass: detectReturnedDataClass(file, source),
     negativeCases: [],
     responseEnvelope: responseEnvelopeFor(file, source),
-    issues: detectIssues(file, source, now, moduleAccess, expectedModuleAccess),
+    issues: detectIssues(file, source, now, moduleAccess, expectedModuleAccess, review),
   }
   record.negativeCases = negativeCasesFor(record)
   return record
