@@ -15,7 +15,11 @@ const CERTIFICATION_SCHEMA = "codex_purchase_receiving_cert_20260818"
 const runCertification = process.env.RUN_PURCHASE_RECEIVING_POSTGRES_CERTIFICATION === "1"
 const describeCertification = runCertification ? describe : describe.skip
 
+type Actor = { organizationId: string; actorId: string; sessionId: string; sessionToken: string }
+
 type Fixture = {
+  receiver: Actor
+  reviewer: Actor
   organizationId: string
   userId: string
   receiverId: string
@@ -52,6 +56,7 @@ async function createFixture(
       name: `Purchase receiving certification ${label}`,
       slug: `purchase-receiving-cert-${suffix}`,
       currency: "XAF",
+      requestedModules: ["accounting", "inventory", "purchasing"],
     },
   })
   await db.user.createMany({
@@ -74,6 +79,22 @@ async function createFixture(
       },
     ],
   })
+  const role = await db.role.create({ data: {
+    organizationId, code: `RECEIVE_${randomUUID()}`, nameEn: "Receiving",
+    permissions: ["purchases.orders.read", "purchases.orders.receive"],
+  } })
+  async function authorize(actorId: string) {
+    await db.user.update({ where: { id: actorId }, data: {
+      isActive: true, isVerified: true, emailVerified: true, roles: { connect: { id: role.id } },
+    } })
+    const session = await db.session.create({ data: {
+      userId: actorId, token: randomUUID(), expiresAt: new Date(Date.now() + 3600000),
+      assuranceOrganizationId: organizationId, assuranceMethod: "password", assuranceLevel: 1, assuranceVerifiedAt: new Date(),
+    } })
+    return { organizationId, actorId, sessionId: session.id, sessionToken: session.token }
+  }
+  const receiver = await authorize(receiverId)
+  const reviewer = await authorize(userId)
   await db.location.create({
     data: {
       id: locationId,
@@ -126,7 +147,7 @@ async function createFixture(
     })
   }
 
-  return { organizationId, userId, receiverId, locationId, supplierId, itemId }
+  return { organizationId, userId, receiverId, locationId, supplierId, itemId, receiver, reviewer }
 }
 
 async function createReceivableOrder(fixture: Fixture, quantity: number) {
@@ -215,7 +236,7 @@ describeCertification("purchase receiving PostgreSQL races", () => {
       `receipt:${randomUUID()}`,
     )
 
-    const results = await Promise.all([receiveItems(input), receiveItems(input)])
+    const results = await Promise.all([receiveItems(input, fixture.receiver), receiveItems(input, fixture.receiver)])
 
     expect(results.map((result) => result.replayed).sort()).toEqual([false, true])
     expect(new Set(results.map((result) => result.receiptNumber)).size).toBe(1)
@@ -260,7 +281,7 @@ describeCertification("purchase receiving PostgreSQL races", () => {
         order.id,
         order.lines[0].id,
         `receipt:${randomUUID()}`,
-      ))),
+      ), fixture.receiver)),
     )
     const fulfilled = results.filter(
       (result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof receiveItems>>> => result.status === "fulfilled",
@@ -296,7 +317,7 @@ describeCertification("purchase receiving PostgreSQL races", () => {
       order.id,
       order.lines[0].id,
       `receipt:${randomUUID()}`,
-    ))).rejects.toThrow("An open accounting period is required before posting this stock event.")
+    ), fixture.receiver)).rejects.toThrow("An open accounting period is required before posting this stock event.")
 
     expect(await db.goodsReceipt.count({
       where: { organizationId: fixture.organizationId, purchaseOrderId: order.id },
@@ -322,6 +343,41 @@ describeCertification("purchase receiving PostgreSQL races", () => {
     })).toBe(0)
   })
 
+  it("rolls back held receipt release when stock posting fails", async () => {
+    const fixture = await createFixture("inspection-rollback", { withOpenPeriod: false })
+    const { organizationId, itemId, locationId } = fixture
+    const order = await createReceivableOrder(fixture, 1)
+    const held = await receiveItems({
+      ...receiptInput(fixture, order.id, order.lines[0].id, `receipt:${randomUUID()}`),
+      inspectionOutcome: "FAILED",
+      inspectionReason: "Awaiting inspection release",
+    }, fixture.receiver)
+    const receipt = await db.goodsReceipt.findFirstOrThrow({
+      where: { organizationId, purchaseOrderId: order.id, receiptNumber: held.receiptNumber },
+    })
+    expect(receipt).toMatchObject({ status: "HELD", inventoryPostedAt: null })
+    const command = {
+      goodsReceiptId: receipt.id, organizationId, resolvedById: fixture.reviewer.actorId,
+      decision: "ACCEPT" as const, reason: "Inspection release after review",
+      idempotencyKey: `inspection-resolution:${randomUUID()}`,
+    }
+    await expect(resolveGoodsReceiptInspection(command, fixture.reviewer)).rejects.toThrow(
+      "An open accounting period is required before posting this stock event.",
+    )
+    expect(await db.goodsReceipt.findUniqueOrThrow({ where: { id: receipt.id } }))
+      .toMatchObject({ status: "HELD", inventoryPostedAt: null })
+    expect(await db.goodsReceiptInspectionResolution.count({ where: { organizationId, goodsReceiptId: receipt.id } })).toBe(0)
+    expect(String((await db.purchaseOrderLine.findUniqueOrThrow({ where: { id: order.lines[0].id } })).receivedQuantity)).toBe("0")
+    expect(await db.inventoryLevel.count({ where: { itemId, locationId } })).toBe(0)
+    expect(await db.inventoryTransaction.count({ where: { organizationId, referenceId: receipt.id } })).toBe(0)
+    const source = { organizationId, sourceId: receipt.id }
+    expect(await db.businessEvent.count({ where: { ...source, eventType: { in: [
+      "purchase.goods_receipt.recognition_source", "purchase.goods_receipt.stock_posted",
+    ] } } })).toBe(0)
+    expect(await db.ledgerPostingBatch.count({ where: source })).toBe(0)
+    expect(await db.journalEntry.count({ where: source })).toBe(0)
+  })
+
   it("holds failed inspection stock and releases it exactly once through authorized resolution", async () => {
     const fixture = await createFixture("inspection-hold")
     const order = await createReceivableOrder(fixture, 1)
@@ -329,7 +385,7 @@ describeCertification("purchase receiving PostgreSQL races", () => {
       ...receiptInput(fixture, order.id, order.lines[0].id, `receipt:${randomUUID()}`),
       inspectionOutcome: "FAILED",
       inspectionReason: "Packaging requires supervisor review",
-    })
+    }, fixture.receiver)
 
     expect(held).toMatchObject({ receiptStatus: "HELD", inspectionOutcome: "FAILED" })
     expect(String((await db.purchaseOrderLine.findUniqueOrThrow({
@@ -347,7 +403,7 @@ describeCertification("purchase receiving PostgreSQL races", () => {
       order.id,
       order.lines[0].id,
       `receipt:${randomUUID()}`,
-    ))).rejects.toThrow("Only 0 remaining")
+    ), fixture.receiver)).rejects.toThrow("Only 0 remaining")
 
     const receipt = await db.goodsReceipt.findFirstOrThrow({
       where: {
@@ -362,14 +418,17 @@ describeCertification("purchase receiving PostgreSQL races", () => {
     const resolutionInput = {
       goodsReceiptId: receipt.id,
       organizationId: fixture.organizationId,
-      resolvedById: fixture.receiverId,
+      resolvedById: fixture.reviewer.actorId,
       decision: "ACCEPT" as const,
       reason: "Contents inspected and accepted",
       idempotencyKey: `inspection-resolution:${randomUUID()}`,
     }
+    await expect(resolveGoodsReceiptInspection({
+      ...resolutionInput, resolvedById: fixture.receiverId,
+    }, fixture.receiver)).rejects.toThrow("A different authorized receiver")
     const [resolved, replayed] = [
-      await resolveGoodsReceiptInspection(resolutionInput),
-      await resolveGoodsReceiptInspection(resolutionInput),
+      await resolveGoodsReceiptInspection(resolutionInput, fixture.reviewer),
+      await resolveGoodsReceiptInspection(resolutionInput, fixture.reviewer),
     ]
 
     expect(resolved).toMatchObject({ receiptStatus: "RECEIVED", replayed: false })
@@ -397,6 +456,9 @@ describeCertification("purchase receiving PostgreSQL races", () => {
         sourceId: receipt.id,
       },
     })).toBe(1)
+    expect(await db.businessEvent.count({
+      where: { organizationId: fixture.organizationId, sourceId: receipt.id, eventType: "purchase.goods_receipt.recognition_source" },
+    })).toBe(1)
     expect((await db.goodsReceipt.findUniqueOrThrow({ where: { id: receipt.id } })).inventoryPostedAt)
       .toBeInstanceOf(Date)
   })
@@ -409,7 +471,7 @@ describeCertification("purchase receiving PostgreSQL races", () => {
     await expect(receiveItems({
       ...receiptInput(otherTenant, order.id, order.lines[0].id, `receipt:${randomUUID()}`),
       receivedById: otherTenant.receiverId,
-    })).rejects.toThrow("Purchase order not found")
+    }, otherTenant.receiver)).rejects.toThrow("Purchase order not found")
 
     expect(await db.goodsReceipt.count({
       where: { purchaseOrderId: order.id },

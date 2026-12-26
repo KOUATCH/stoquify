@@ -82,8 +82,8 @@ function buildPurchasingAPReadiness(root = process.cwd(), options = {}) {
   )
   const goodsReceiptStockSection = section(
     inventoryStockEvent,
-    "export function postGoodsReceiptStock",
-    "export function postPurchaseReturnStock",
+    "export async function postGoodsReceiptStock(",
+    "export async function prepareGoodsReceiptStockCorrectionInTx(",
   )
   const apPostingSection = section(
     apControl,
@@ -140,11 +140,14 @@ function buildPurchasingAPReadiness(root = process.cwd(), options = {}) {
           '"organizationId" = ${input.organizationId}',
           "FOR UPDATE",
           "tx.goodsReceiptInspectionResolution.create(",
+          "tx.goodsReceipt.update(",
+          "await createReceiptRecognitionSourceInTx(tx,",
           "tx.purchaseOrderLine.updateMany(",
           "await applyInventoryReceipt(tx,",
-          "tx.goodsReceipt.update(",
         ]) &&
         markersInOrder(goodsReceiptStockSection, [
+          "await readReceiptRecognitionSource(client,",
+          "source.sourceHash !== input.documentHash",
           "return postInventoryStockEvent(",
           "client,",
         ]) &&
@@ -155,6 +158,9 @@ function buildPurchasingAPReadiness(root = process.cwd(), options = {}) {
         ) &&
         purchaseReceivingPostgresTests.includes(
           'it("rolls back receipt evidence and ordered quantity when stock posting fails"',
+        ) &&
+        purchaseReceivingPostgresTests.includes(
+          'it("rolls back held receipt release when stock posting fails"',
         ) &&
         purchaseReceivingPostgresTests.includes(
           'it("holds failed inspection stock and releases it exactly once through authorized resolution"',
