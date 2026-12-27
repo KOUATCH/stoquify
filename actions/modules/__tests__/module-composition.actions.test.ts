@@ -26,6 +26,19 @@ it("requires settings permission and fresh authentication for all durable mutati
   expect(options.every((option) => option.permission === "MANAGE_SYSTEM_SETTINGS" && option.tenantGuard === "handler-derived")).toBe(true)
   expect(options.filter((option) => option.freshAuth?.maxAgeSeconds === 600)).toHaveLength(4)
 })
+it("observes the settings module for every read and write through protect", () => {
+  const options = (globalThis as typeof globalThis & { __compositionOptions?: { module?: unknown }[] }).__compositionOptions!
+  const surface = {
+    moduleSlug: "settings",
+    surfaceType: "action",
+    surface: "actions/modules/module-composition.actions.ts",
+    mode: "observe",
+  }
+  expect(options.map((option) => option.module)).toEqual([
+    ...Array(3).fill({ ...surface, accessIntent: "read" }),
+    ...Array(4).fill({ ...surface, accessIntent: "write" }),
+  ])
+})
 it("validates the revision and exact preview hash before committing", async () => {
   await expect(applyModuleCompositionAction({ ...selection, expectedRevision: -1, idempotencyKey: "test-command", previewHash: "bad" })).rejects.toThrow()
   expect(applyModuleComposition).not.toHaveBeenCalled()
