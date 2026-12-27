@@ -5453,3 +5453,140 @@ describe("report trust and export certification gate", () => {
     )
   })
 })
+
+describe("missing-proof acceptance after concurrent evidence publication", () => {
+  const key = "accountant_missing_proof_response_acceptance_resolution"
+  const owner = "close-assurance.service.ts"
+  const authority = "close-evidence-acceptance-authority.service.ts"
+  const replacement = "close-evidence-replacement.service.ts"
+  const order = "close-assessment-order.service.ts"
+  const files = [owner, authority, replacement, order]
+  function readOwner(name) {
+    return fs.readFileSync(path.resolve(__dirname, "../../services/accounting", name), "utf8")
+  }
+  function check(changedFile, from, to) {
+    const root = makeTempRepo()
+    try {
+      writeReadyFixture(root)
+      for (const name of files) {
+        let text = readOwner(name)
+        if (name === changedFile) {
+          const edited = text.replace(from, to)
+          expect(edited !== text).toBe(true)
+          text = edited
+        }
+        write(root, "services/accounting/" + name, text)
+      }
+      return buildReportTrustExportReadiness(root, { mode: "fail" }).blockers
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  it("recognizes the reviewed read-committed path with locked rereads", () => {
+    expect(check()).not.toContain(key)
+  })
+
+  it.each([
+    ["weakened isolation", owner, "}, Prisma.TransactionIsolationLevel.ReadCommitted)", "}, Prisma.TransactionIsolationLevel.ReadUncommitted)"],
+    ["lost correlation lock", owner, "hashtextextended(${acceptanceKey}, 0)", "0"],
+    ["missing replacement lock", owner, "finding.id, { lock: true }", "finding.id, { lock: false }"],
+    ["unbound replacement", owner, "replacement.selection.bindingHash !== input.replacement.bindingHash", "false"],
+    ["missing finding lock", owner, /FROM "close_assurance_findings" WHERE "id" = \$\{finding.id\} AND "organizationId" = \$\{organizationId\} FOR UPDATE/g, "FROM close_assurance_findings"],
+    ["lost publication recheck", owner, "await revalidateAuthority(acceptedAt)", "// await revalidateAuthority(acceptedAt)"],
+    ["future evidence", owner, "acceptedAt.getTime() < Date.parse(replacement.observedAt)", "false"],
+    ["session mismatch", authority, 'AND "userId" = ${actorId} FOR SHARE', 'FOR SHARE'],
+    ["stale assurance", authority, "> 300_000", "> 900_000"],
+    ["revoked delegation", authority, "grant.revokedAt !== null", "false"],
+    ["unlocked run", replacement, "FOR NO KEY UPDATE", "FOR SHARE"],
+    ["missing post-lock reread", replacement, /(\r?\n    )order = await readCloseAssessmentOrderInTx\([^\r\n]+/, ""],
+    ["changed run", replacement, "order.latest.id !== locked[0].id", "false"],
+    ["missing period lock", order, "pg_advisory_xact_lock", "pg_try_advisory_xact_lock"],
+    ["transaction start time", order, "clock_timestamp()", "now()"],
+  ])("rejects %s", (_label, file, from, to) => {
+    expect(check(file, from, to)).toContain(key)
+  })
+})
+
+describe("current report and export controls", () => {
+  const root = path.resolve(__dirname, "../..")
+  // Exercise the actual guarded branches. A missing control must change the
+  // result even when all other source files still contain valid evidence.
+  it.each([
+    [
+      "components/accounting/accountantAccessCopy.ts",
+      "Accountant access had already expired.",
+      ["explicit_accountant_consent_role_and_expiry"],
+    ],
+    [
+      "services/accounting/managed-accountant-access.service.ts",
+      "assignment.expiresAt <= now",
+      ["cross_client_access_is_server_resolved", "delegated_export_honors_grant_role"],
+    ],
+    [
+      "services/accounting/close-evidence-acceptance-context.ts",
+      "fresh.claims.assuranceOrganizationId !== ctx.orgId",
+      ["accountant_trust_pack_verified_fresh_auth_evidence", "certified_close_pack_verified_fresh_auth_evidence", "close_waiver_service_owned_verified_fresh_auth_evidence", "accountant_missing_proof_response_acceptance_resolution"],
+    ],
+    [
+      "services/accounting/close-evidence-acceptance-context.ts",
+      "claims.tenantId !== ctx.orgId",
+      ["missing_proof_request_service_owned_command_evidence", "missing_proof_response_service_owned_command_evidence"],
+    ],
+    [
+      "services/accounting/missing-close-evidence-request-queue.service.ts",
+      "readCloseEvidenceRecipient(db, comment)",
+      ["client_missing_proof_request_queue_service_owned_evidence"],
+    ],
+    [
+      "services/accounting/missing-close-evidence-request-queue.service.ts",
+      "responseType !== MISSING_CLOSE_EVIDENCE_RESPONSE_TYPE",
+      ["client_missing_proof_response_state_projection"],
+    ],
+    [
+      "services/accounting/missing-close-evidence-accountant-review-queue.service.ts",
+      "readCloseEvidenceRecipient(tx, request)",
+      ["accountant_missing_proof_response_review_queue"],
+    ],
+    [
+      "components/accounting/accountantAccessCopy.ts",
+      "Signed consent evidence hash",
+      ["accountant_portfolio_and_client_register_surfaces"],
+    ],
+    [
+      "services/accounting/customer-ledger.service.ts",
+      "balanceAfter.plus(exposure)",
+      ["customer_ledger_service_owned_balance_integrity_kernel"],
+    ],
+    [
+      "services/accounting/customer-settlement.service.ts",
+      "allocatedTotal.plus(receiptCredit?.amount ?? 0)",
+      ["customer_settlement_allocation_source_foundation"],
+    ],
+    [
+      "prisma/migrations/20261020160000_controlled_opening_cutover/migration.sql",
+      "opening_receivable_origin CHECK",
+      ["posted_customer_receivable_document_foundation"],
+    ],
+    [
+      "actions/finance/customer-settlement.actions.ts",
+      "/dashboard/finance/receivables/history",
+      ["customer_settlement_reversal_protected_action_boundary"],
+    ],
+  ])("requires %s to retain %s", (file, marker, checks) => {
+    const target = path.join(root, file)
+    const read = fs.readFileSync
+    const original = read(target, "utf8")
+    expect(original).toContain(marker)
+    const changed = original.replaceAll(marker, "missingControl")
+    const spy = jest.spyOn(fs, "readFileSync").mockImplementation((name, ...args) =>
+      name === target ? changed : read(name, ...args),
+    )
+    try {
+      const report = buildReportTrustExportReadiness(root, { mode: "fail" })
+      expect(report.blockers).toEqual(expect.arrayContaining(checks))
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})
