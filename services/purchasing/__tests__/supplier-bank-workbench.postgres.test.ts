@@ -1,3 +1,4 @@
+import { seedPaymentSettlement } from "./payment-method-eligibility.fixture"
 import { randomUUID } from "node:crypto"
 import { writeFileSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
@@ -54,6 +55,7 @@ async function setup() {
 type BankFixture = Awaited<ReturnType<typeof setup>>
 
 async function postInvoice(f: BankFixture) {
+  await seedPaymentSettlement(f.organizationId, f.maker.user.id, f.checker.user.id)
   const role = await db.role.findFirstOrThrow({ where: { organizationId: f.organizationId, code: "PURCHASE_FIXTURE" } })
   await db.role.update({ where: { id: role.id }, data: { permissions: { set: [...role.permissions, "purchasing.ap.invoice.prepare", "purchasing.ap.invoice.approve"] } } })
   const order = await approvedOrder(f)

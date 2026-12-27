@@ -35,87 +35,11 @@ import {
 } from "../payment-request-evidence";
 import type { PaymentRequestDraft } from "../payment-request-contracts";
 
-export async function supplierPaymentEligibilityFixture() {
-  const f = await fixture();
-  const { organizationId } = f;
-  async function actor(name: string, permissions: string[]) {
-    const role = await db.role.create({
-      data: {
-        organizationId,
-        code: randomUUID(),
-        nameEn: name,
-        permissions: ["dashboard.read", ...permissions],
-      },
-    });
-    const user = await db.user.create({
-      data: {
-        organizationId,
-        firstName: name,
-        lastName: "TreasuryFixture",
-        email: randomUUID() + "@example.invalid",
-        isActive: true,
-        isVerified: true,
-        emailVerified: true,
-        mfaBackupCodes: [],
-        roles: { connect: { id: role.id } },
-      },
-    });
-    const session = await db.session.create({
-      data: {
-        userId: user.id,
-        token: randomUUID(),
-        expiresAt: new Date(Date.now() + 3600000),
-        assuranceOrganizationId: organizationId,
-        assuranceVerifiedAt: new Date(),
-        assuranceMethod: "password",
-        assuranceLevel: 1,
-      },
-    });
-    return {
-      organizationId,
-      actorId: user.id,
-      sessionId: session.id,
-      sessionToken: session.token,
-    };
-  }
-  const base = ["purchasing.ap.invoice.view", "purchases.suppliers.read"];
-  const requester = await actor("Requester", [
-    ...base,
-    "purchasing.ap.payment.request",
-  ]);
-  const approver = await actor("Approver", [
-    ...base,
-    "purchasing.ap.payment.approve",
-  ]);
-  const binder = await actor("Route reviewer", [
-    ...base,
-    "purchasing.ap.payment.approve",
-    "purchasing.ap.payment.release",
-  ]);
-  const recorder = await actor("Recorder", [
-    ...base,
-    "purchasing.ap.payment.release",
-  ]);
-  const reconciler = await actor("Reconciler", [
-    "accounting.journal.read",
-    "payments.reconciliation.read",
-    "payments.reconciliation.exception.resolve",
-  ]);
-  const denied = await actor("Observer", base);
-  const bank = await db.supplierBankAccount.create({
-    data: {
-      organizationId,
-      supplierId: f.supplierId,
-      status: "APPROVED",
-      isPrimary: true,
-      bankName: "Synthetic supplier bank",
-      accountName: "Synthetic destination",
-      accountNumberMasked: "****9051",
-      requestedById: requester.actorId,
-      approvedById: approver.actorId,
-      approvedAt: new Date(),
-    },
-  });
+export async function seedPaymentSettlement(
+  organizationId: string,
+  requestedById: string,
+  approvedById: string,
+) {
   const accounts = await db.chartOfAccount.createManyAndReturn({
     data: ["BANK", "CASH", "SUSPENSE"].map((mappingKey) => ({
       organizationId,
@@ -211,12 +135,99 @@ export async function supplierPaymentEligibilityFixture() {
       providerAccountId: provider.id,
       ledgerAccountId: ledger.id,
       approvalStatus: "APPROVED",
-      requestedById: requester.actorId,
-      approvedById: approver.actorId,
+      requestedById: requestedById,
+      approvedById: approvedById,
       approvedAt: new Date(),
       effectiveFrom: new Date(Date.now() - 86400000),
     },
   });
+  return { ledger, rail, provider, settlement };
+}
+
+export async function supplierPaymentEligibilityFixture() {
+  const f = await fixture();
+  const { organizationId } = f;
+  async function actor(name: string, permissions: string[]) {
+    const role = await db.role.create({
+      data: {
+        organizationId,
+        code: randomUUID(),
+        nameEn: name,
+        permissions: ["dashboard.read", ...permissions],
+      },
+    });
+    const user = await db.user.create({
+      data: {
+        organizationId,
+        firstName: name,
+        lastName: "TreasuryFixture",
+        email: randomUUID() + "@example.invalid",
+        isActive: true,
+        isVerified: true,
+        emailVerified: true,
+        mfaBackupCodes: [],
+        roles: { connect: { id: role.id } },
+      },
+    });
+    const session = await db.session.create({
+      data: {
+        userId: user.id,
+        token: randomUUID(),
+        expiresAt: new Date(Date.now() + 3600000),
+        assuranceOrganizationId: organizationId,
+        assuranceVerifiedAt: new Date(),
+        assuranceMethod: "password",
+        assuranceLevel: 1,
+      },
+    });
+    return {
+      organizationId,
+      actorId: user.id,
+      sessionId: session.id,
+      sessionToken: session.token,
+    };
+  }
+  const base = ["purchasing.ap.invoice.view", "purchases.suppliers.read"];
+  const requester = await actor("Requester", [
+    ...base,
+    "purchasing.ap.payment.request",
+  ]);
+  const approver = await actor("Approver", [
+    ...base,
+    "purchasing.ap.payment.approve",
+  ]);
+  const binder = await actor("Route reviewer", [
+    ...base,
+    "purchasing.ap.payment.approve",
+    "purchasing.ap.payment.release",
+  ]);
+  const recorder = await actor("Recorder", [
+    ...base,
+    "purchasing.ap.payment.release",
+  ]);
+  const reconciler = await actor("Reconciler", [
+    "accounting.journal.read",
+    "payments.reconciliation.read",
+    "payments.reconciliation.exception.resolve",
+  ]);
+  const denied = await actor("Observer", base);
+  const bank = await db.supplierBankAccount.create({
+    data: {
+      organizationId,
+      supplierId: f.supplierId,
+      status: "APPROVED",
+      isPrimary: true,
+      bankName: "Synthetic supplier bank",
+      accountName: "Synthetic destination",
+      accountNumberMasked: "****9051",
+      requestedById: requester.actorId,
+      approvedById: approver.actorId,
+      approvedAt: new Date(),
+    },
+  });
+  const { ledger, rail, provider, settlement } = await seedPaymentSettlement(
+    organizationId, requester.actorId, approver.actorId,
+  );
   await db.role.updateMany({
     where: { organizationId, code: "PURCHASE_FIXTURE" },
     data: {
