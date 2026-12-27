@@ -1,16 +1,18 @@
 "use server"
 
-import { revalidateTag } from "next/cache"
+import { deliveryActor, revalidateDeliveryTags } from "./delivery-action-support"
 
-import { logger } from "@/lib/logger"
+import type { DeliveryCreditHold } from "@/services/order-to-cash/delivery-credit.service"
 import { protect } from "@/services/_shared/protect"
 import {
+  cancelDeliveryOrder,
   confirmDeliveryOrder,
   createDeliveryBillingOutcome,
   createDeliveryOrder,
   postDeliveryGoodsIssue,
 } from "@/services/order-to-cash/delivery-order.service"
 import {
+  cancelDeliveryOrderSchema,
   confirmDeliveryOrderSchema,
   createDeliveryBillingOutcomeSchema,
   createDeliveryOrderSchema,
@@ -25,30 +27,35 @@ const DELIVERY_ACTION_MODULE = {
   audit: true,
 }
 
+function deliveryAcknowledgement(result: {
+  order: { id: string; orderNumber: string; locationId: string; version: number; status: string }
+  replayed: boolean
+  creditHold?: DeliveryCreditHold | null
+  mayViewCreditDetails?: boolean
+}) {
+  const { id, orderNumber, locationId, version, status } = result.order,
+    hold = result.creditHold
+  const showFinancials = result.mayViewCreditDetails === true
+  return {
+    order: { id, orderNumber, locationId, version, status },
+    replayed: result.replayed,
+    creditHold: hold
+      ? {
+          reason: hold.reason,
+          amount: hold.amount,
+          currency: hold.currency,
+          ...(showFinancials
+            ? { creditLimit: hold.creditLimit, currentBalance: hold.currentBalance, otherExposure: hold.otherExposure }
+            : {}),
+        }
+      : null,
+  }
+}
+
 function record(input: unknown): Record<string, unknown> {
   return input && typeof input === "object" && !Array.isArray(input)
     ? (input as Record<string, unknown>)
     : {}
-}
-
-function revalidateDeliveryTags(locationId?: string) {
-  const tags = [
-    "sales-orders",
-    "customer-orders",
-    "customer-ar",
-    "finance-dashboard",
-    ...(locationId ? [`inventory-${locationId}`] : []),
-  ]
-  for (const tag of tags) {
-    try {
-      revalidateTag(tag)
-    } catch (error) {
-      logger.warn("Delivery order cache revalidation failed after a committed operation", {
-        tag,
-        error: error instanceof Error ? error.message : "unknown",
-      })
-    }
-  }
 }
 
 export const createDeliveryOrderAction = protect(
@@ -71,15 +78,15 @@ export const createDeliveryOrderAction = protect(
       dueDate: raw.dueDate,
       deliveryAddress: raw.deliveryAddress,
       notes: raw.notes,
+      externalReference: raw.externalReference,
       lines: raw.lines,
     })
     const result = await createDeliveryOrder({
       ...parsed,
-      organizationId: ctx.orgId,
-      actorId: ctx.userId,
+      ...await deliveryActor(ctx),
     })
     revalidateDeliveryTags(parsed.locationId)
-    return result
+    return deliveryAcknowledgement(result)
   },
 )
 
@@ -97,17 +104,18 @@ export const confirmDeliveryOrderAction = protect(
   async (input: unknown, ctx) => {
     const raw = record(input)
     const parsed = confirmDeliveryOrderSchema.parse({
+      approvedChargePlanId: raw.approvedChargePlanId,
       commandId: raw.commandId,
       salesOrderId: raw.salesOrderId,
       expectedVersion: raw.expectedVersion,
+      picks: raw.picks,
     })
     const result = await confirmDeliveryOrder({
       ...parsed,
-      organizationId: ctx.orgId,
-      actorId: ctx.userId,
+      ...await deliveryActor(ctx),
     })
     revalidateDeliveryTags(result.order.locationId)
-    return result
+    return deliveryAcknowledgement(result)
   },
 )
 
@@ -129,14 +137,14 @@ export const postDeliveryGoodsIssueAction = protect(
       salesOrderId: raw.salesOrderId,
       expectedVersion: raw.expectedVersion,
       occurredAt: raw.occurredAt,
+      picks: raw.picks,
     })
     const result = await postDeliveryGoodsIssue({
       ...parsed,
-      organizationId: ctx.orgId,
-      actorId: ctx.userId,
+      ...await deliveryActor(ctx),
     })
     revalidateDeliveryTags(result.order.locationId)
-    return result
+    return deliveryAcknowledgement(result)
   },
 )
 
@@ -162,10 +170,34 @@ export const createDeliveryBillingOutcomeAction = protect(
     })
     const result = await createDeliveryBillingOutcome({
       ...parsed,
-      organizationId: ctx.orgId,
-      actorId: ctx.userId,
+      ...await deliveryActor(ctx),
     })
     revalidateDeliveryTags(result.order.locationId)
-    return result
+    return deliveryAcknowledgement(result)
+  },
+)
+
+export const cancelDeliveryOrderAction = protect(
+  {
+    permission: "sales.orders.update",
+    auditResource: "DeliveryOrderCancellation",
+    auditAllowed: true,
+    tenantGuard: "handler-derived",
+    module: {
+      ...DELIVERY_ACTION_MODULE,
+      surface: "actions/order-to-cash/delivery-order.actions.ts:cancelDeliveryOrderAction",
+    },
+  },
+  async (input: unknown, ctx) => {
+    const raw = record(input)
+    const parsed = cancelDeliveryOrderSchema.parse({
+      commandId: raw.commandId,
+      salesOrderId: raw.salesOrderId,
+      expectedVersion: raw.expectedVersion,
+      reason: raw.reason,
+    })
+    const result = await cancelDeliveryOrder({ ...parsed, ...(await deliveryActor(ctx)) })
+    revalidateDeliveryTags(result.order.locationId)
+    return deliveryAcknowledgement(result)
   },
 )

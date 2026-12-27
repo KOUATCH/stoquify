@@ -235,7 +235,30 @@ function hasVerifiedFreshAuthHelper(
   )
 }
 
-function hasVerifiedAccountantTrustPackFreshAuthEvidence(source) {
+function verifiedCloseControls(source) {
+  const code = stripExecutableComments(source).replace(/\s+/g, "")
+  const work = extractFunctionBlock(code, "exportasyncfunctioncloseEvidenceWorkControl(ctx:ProtectedActionContext)")
+  const acceptance = extractFunctionBlock(code, "exportfunctioncloseEvidenceAcceptanceControl(ctx:ProtectedActionContext,requireWorkDeskAccess=false)")
+  return {
+    work: work.endsWith([
+      "{const{claims}=awaitrequireSession()",
+      "if(claims.userId!==ctx.userId||claims.tenantId!==ctx.orgId||!claims.sessionId||!claims.sessionToken)thrownewAuthRequiredError()",
+      "return{actorId:ctx.userId,actorPermissions:ctx.permissions,session:{id:claims.sessionId,token:claims.sessionToken}}}",
+    ].join("")),
+    acceptance: acceptance.endsWith([
+      "{constfresh=ctx.freshAuth",
+      "if(!fresh||fresh.claims.userId!==ctx.userId||fresh.claims.tenantId!==ctx.orgId||",
+      "fresh.claims.assuranceOrganizationId!==ctx.orgId||!Number.isFinite(fresh.claims.assuranceLevel)||",
+      "fresh.claims.assuranceLevel<SESSION_ASSURANCE_LEVEL.PASSWORD||",
+      "!Number.isFinite(fresh.lastAuthAt.getTime())||fresh.claims.lastAuthAt!==fresh.lastAuthAt.getTime()||",
+      "!fresh.claims.sessionId?.trim()||!fresh.claims.sessionToken?.trim()){thrownewFreshAuthRequiredError()}",
+      "return{actorId:ctx.userId,actorPermissions:ctx.permissions,session:{id:fresh.claims.sessionId,token:fresh.claims.sessionToken},",
+      "requireWorkDeskAccess,freshAuth:{actorId:ctx.userId,organizationId:ctx.orgId,lastAuthAt:fresh.lastAuthAt},}}",
+    ].join("")),
+  }
+}
+
+function hasVerifiedAccountantTrustPackFreshAuthEvidence(source, controls) {
   try {
     const sourceFile = ts.createSourceFile(
       "data-trust.actions.ts",
@@ -343,12 +366,21 @@ function hasVerifiedAccountantTrustPackFreshAuthEvidence(source) {
       "fileType",
       "includeLedgerRows",
     ])
+    // The only optional spread is a server-built delegated authority. Neither
+    // client-controlled fields nor arbitrary session claims may be forwarded.
+    const delegatedAuthority = controls.acceptance && exportInput.properties.find((node) =>
+      ts.isSpreadAssignment(node) &&
+      compactNodeText(sourceFile, node) ===
+        '...(access.mode==="DELEGATED_ACCOUNTANT"?{authority:{homeOrganizationId:ctx.orgId,session:closeEvidenceAcceptanceControl(ctx).session}}:{})',
+    )
     let leaksClaims = exportInput.properties.some(
       (property) =>
-        ts.isSpreadAssignment(property) ||
-        !allowedExportProperties.has(propertyName(property)),
+        property !== delegatedAuthority &&
+        (ts.isSpreadAssignment(property) ||
+          !allowedExportProperties.has(propertyName(property))),
     )
     const visit = (node) => {
+      if (node === delegatedAuthority) return
       if (
         ts.isSpreadAssignment(node) ||
         (ts.isIdentifier(node) &&
@@ -371,7 +403,7 @@ function hasVerifiedAccountantTrustPackFreshAuthEvidence(source) {
   }
 }
 
-function hasVerifiedCertifiedClosePackFreshAuthEvidence(source) {
+function hasVerifiedCertifiedClosePackFreshAuthEvidence(source, controls) {
   try {
     const sourceFile = ts.createSourceFile(
       "close-assurance.actions.ts",
@@ -467,6 +499,10 @@ function hasVerifiedCertifiedClosePackFreshAuthEvidence(source) {
       "lastAuthAt",
       "verifiedCloseFreshAuthTime(ctx)",
     )
+    const hasServerControl = controls.acceptance &&
+      declarationCallIndex("control", "closeEvidenceAcceptanceControl(ctx)") === 1 &&
+      (statements[1].declarationList.flags & ts.NodeFlags.Const) !== 0 &&
+      statements[1].declarationList.declarations.length === 1
     const parseIndex = declarationCallIndex(
       "parsed",
       "exportClosePackInputSchema.parse(input)",
@@ -488,7 +524,7 @@ function hasVerifiedCertifiedClosePackFreshAuthEvidence(source) {
       parseIndex < 0 ||
       exportIndex < 0 ||
       !authIsConst ||
-      authIndex + 1 !== parseIndex ||
+      authIndex + (hasServerControl ? 2 : 1) !== parseIndex ||
       parseIndex + 1 !== exportIndex
     ) {
       return false
@@ -538,7 +574,8 @@ function hasVerifiedCertifiedClosePackFreshAuthEvidence(source) {
           lastAuthAt.initializer.text === "lastAuthAt"))
 
     return Boolean(
-      controlInput.properties.length === 3 &&
+      controlInput.properties.length === (hasServerControl ? 4 : 3) &&
+      (!hasServerControl || compactNodeText(sourceFile, propertyInitializer(controlInput, "session")) === "control.session") &&
       names.includes("actorId") &&
       names.includes("actorPermissions") &&
       names.includes("lastAuthAt") &&
@@ -557,7 +594,7 @@ function hasVerifiedCertifiedClosePackFreshAuthEvidence(source) {
   }
 }
 
-function hasVerifiedCloseWaiverActionFreshAuthEvidence(source) {
+function hasVerifiedCloseWaiverActionFreshAuthEvidence(source, controls) {
   try {
     const sourceFile = ts.createSourceFile(
       "close-assurance.actions.ts",
@@ -625,7 +662,8 @@ function hasVerifiedCloseWaiverActionFreshAuthEvidence(source) {
     }
     if (
       statements.length !== 5 ||
-      !exactConst(0, "lastAuthAt", "verifiedCloseFreshAuthTime(ctx)") ||
+      !(exactConst(0, "lastAuthAt", "verifiedCloseFreshAuthTime(ctx)") ||
+        (controls.acceptance && exactConst(0, "control", "closeEvidenceAcceptanceControl(ctx)"))) ||
       !exactConst(1, "parsed", "approveCloseWaiverInputSchema.parse(input)")
     ) {
       return false
@@ -661,10 +699,15 @@ function hasVerifiedCloseWaiverActionFreshAuthEvidence(source) {
       compactNodeText(sourceFile, serviceCall.arguments[0]) !== "ctx.orgId" ||
       compactNodeText(sourceFile, serviceCall.arguments[1]) !== "parsed" ||
       !ts.isObjectLiteralExpression(control) ||
-      control.properties.length !== 3
+      ![3, 4].includes(control.properties.length)
     ) {
       return false
     }
+    if (exactConst(0, "control", "closeEvidenceAcceptanceControl(ctx)")) {
+      return compactNodeText(sourceFile, control) ===
+        "{actorId:control.actorId,actorPermissions:control.actorPermissions,session:control.session,freshAuth:control.freshAuth,}"
+    }
+    if (control.properties.length !== 3) return false
     const actorId = uniqueObjectProperty(control, "actorId")
     const actorPermissions = uniqueObjectProperty(control, "actorPermissions")
     const freshEvidenceProperty = uniqueObjectProperty(control, "freshAuth")
@@ -900,9 +943,10 @@ function hasServiceOwnedCloseWaiverFreshAuthPolicy(source) {
 function hasServiceOwnedVerifiedCloseWaiverFreshAuthEvidence(
   actionSource,
   serviceSource,
+  controls,
 ) {
   return (
-    hasVerifiedCloseWaiverActionFreshAuthEvidence(actionSource) &&
+    hasVerifiedCloseWaiverActionFreshAuthEvidence(actionSource, controls) &&
     hasServiceOwnedCloseWaiverFreshAuthPolicy(serviceSource)
   )
 }
@@ -910,6 +954,7 @@ function hasServiceOwnedVerifiedCloseWaiverFreshAuthEvidence(
 function hasHonestAccountantAccessTemporalSemantics(
   serviceSource,
   managerSource,
+  managerCopy,
 ) {
   try {
     const sourceFile = ts.createSourceFile(
@@ -1006,7 +1051,9 @@ function hasHonestAccountantAccessTemporalSemantics(
       ) ||
       revokeText.includes(
         'activeScopeKey:organizationId+":"+existing.accountantUserId',
-      )
+      ) ||
+      (revokeText.includes("constexisting=awaittx.accountantAccessGrant.findFirst({where:{id:input.grantId,organizationId},})") &&
+        revokeText.includes("where:{id:existing.id,organizationId,status:AccountantAccessStatus.ACTIVE,activeScopeKey:existing.activeScopeKey,expiresAt:{gt:now},},data:{status:AccountantAccessStatus.REVOKED,activeScopeKey:null,revokedById:actorId,revokedAt:now,"))
     const transitionIsTenantScoped =
       revokeText.includes(
         "id:existing.id,organizationId,status:AccountantAccessStatus.ACTIVE",
@@ -1050,7 +1097,10 @@ function hasHonestAccountantAccessTemporalSemantics(
       ) &&
       managerText.includes('["ACTIVE","SCHEDULED"].includes(grant.status)') &&
       managerText.includes('result.data.status==="EXPIRED"') &&
-      managerText.includes('"Accountantaccesshadalreadyexpired."') &&
+      (managerText.includes('"Accountantaccesshadalreadyexpired."') ||
+        (managerText.includes("constt=accountantAccessCopy[locale]") &&
+          managerText.includes('result.data.status==="EXPIRED"?t.expired:t.revoked') &&
+          managerCopy.includes('expired: "Accountant access had already expired."'))) &&
       managerText.includes(
         "<timedateTime={grant.expiresAt}title={grant.expiresAt}>",
       )
@@ -1101,7 +1151,7 @@ function statementThrowsNamedError(statement, errorName) {
     ),
   )
 }
-function hasProtectedMissingProofActionEvidence(source) {
+function hasProtectedMissingProofActionEvidence(source, controls) {
   try {
     const sourceFile = ts.createSourceFile(
       "close-assurance.actions.ts",
@@ -1170,15 +1220,16 @@ function hasProtectedMissingProofActionEvidence(source) {
       serviceCall.arguments.length === 3 &&
       compactNodeText(sourceFile, serviceCall.arguments[0]) === "ctx.orgId" &&
       compactNodeText(sourceFile, serviceCall.arguments[1]) === "parsed" &&
-      ts.isObjectLiteralExpression(control) &&
-      control.properties.length === 2 &&
-      actorId &&
-      ts.isPropertyAssignment(actorId) &&
-      compactNodeText(sourceFile, actorId.initializer) === "ctx.userId" &&
-      actorPermissions &&
-      ts.isPropertyAssignment(actorPermissions) &&
-      compactNodeText(sourceFile, actorPermissions.initializer) ===
-        "ctx.permissions" &&
+      ((controls.work && compactNodeText(sourceFile, control) === "awaitcloseEvidenceWorkControl(ctx)") ||
+        (ts.isObjectLiteralExpression(control) &&
+          control.properties.length === 2 &&
+          actorId &&
+          ts.isPropertyAssignment(actorId) &&
+          compactNodeText(sourceFile, actorId.initializer) === "ctx.userId" &&
+          actorPermissions &&
+          ts.isPropertyAssignment(actorPermissions) &&
+          compactNodeText(sourceFile, actorPermissions.initializer) ===
+            "ctx.permissions")) &&
       ts.isExpressionStatement(revalidate) &&
       compactNodeText(sourceFile, revalidate.expression) ===
         "revalidateClosePaths(result.periodId)" &&
@@ -1189,6 +1240,23 @@ function hasProtectedMissingProofActionEvidence(source) {
   } catch {
     return false
   }
+}
+
+function hasBoundedEvidenceTransaction(sourceFile, helper) {
+  const body = compactNodeText(sourceFile, helper.body)
+  const isolation = helper.parameters[1]
+  if (!body.includes("for(letattempt=0;attempt<3;attempt+=1)")) return false
+  if (!isolation) {
+    return body.includes("db.$transaction(operation,{isolationLevel:Prisma.TransactionIsolationLevel.Serializable") &&
+      body.includes('code!=="P2034"&&code!=="P2002"')
+  }
+  return helper.parameters.length === 2 &&
+    compactNodeText(sourceFile, isolation) ===
+      "isolationLevel:Prisma.TransactionIsolationLevel=Prisma.TransactionIsolationLevel.Serializable" &&
+    body.includes("returnawaitdb.$transaction(operation,{isolationLevel,})") &&
+    body.includes('constretryable=prismaError?.code==="P2034"||prismaError?.code==="P2002"||') &&
+    body.includes('(prismaError?.code==="P2010"&&["40001","40P01"].includes(String(prismaError.meta?.code)))') &&
+    body.includes("if(attempt===2||!retryable){thrownewApplicationError(")
 }
 
 function hasServiceOwnedMissingProofRequestEvidence(source) {
@@ -1242,18 +1310,15 @@ function hasServiceOwnedMissingProofRequestEvidence(source) {
     }
 
     const serviceText = compactNodeText(sourceFile, service.body)
-    const helperText = compactNodeText(sourceFile, helper.body)
     const operationText = compactNodeText(sourceFile, operation.body)
     const preflightMarkers = [
       "constactorId=control.actorId?.trim()",
       "if(!actorId){thrownewBusinessRuleError(",
       "constnow=newDate()",
       "constdueAt=newDate(input.dueAt.getTime())",
-      "!Number.isFinite(dueAt.getTime())||dueAt.getTime()<=now.getTime()",
       "constcorrelationId=input.correlationId??randomUUID()",
     ]
     const operationMarkers = [
-      'resolveAccountantClientAccess({homeOrganizationId,clientOrganizationId:input.clientOrganizationId,accountantUserId:actorId,capability:"REVIEW",now,client:tx',
       "constorganizationId=access.organizationId",
       "where:{organizationId,findingId:input.findingId,correlationId,visibility:MISSING_CLOSE_EVIDENCE_VISIBILITY",
       "returnassertMatchingMissingCloseEvidenceReplay(",
@@ -1270,18 +1335,29 @@ function hasServiceOwnedMissingProofRequestEvidence(source) {
       'recordCloseWorkflowEventInTx(tx,{organizationId,actorId,eventType:"close.assurance.missing_evidence.requested"',
       "ownerId:recipient.id,dueAt,",
     ]
+    const review = 'resolveAccountantClientAccess({homeOrganizationId,clientOrganizationId:input.clientOrganizationId,accountantUserId:actorId,capability:"REVIEW",'
+    // Expired exact replays may return retained evidence. A new assignment
+    // still needs a finite deadline strictly later than the server clock.
+    const deadline = operationText.indexOf("if(dueAt.getTime()<=Date.now()){thrownewBusinessRuleError(")
+    const protectedRequest =
+      (serviceText.includes("!Number.isFinite(dueAt.getTime())||dueAt.getTime()<=now.getTime()") &&
+        operationText.includes(review + "now,client:tx")) ||
+      (serviceText.includes("if(!Number.isFinite(dueAt.getTime())){thrownewBusinessRuleError(") &&
+        deadline > operationText.indexOf("returnassertMatchingMissingCloseEvidenceReplay(") &&
+        deadline < operationText.indexOf("awaittx.closeAssuranceFinding.update(") &&
+        operationText.includes('awaitlockCloseEvidenceWorkAuthorityInTx(tx,{homeOrganizationId,organizationId:input.clientOrganizationId||homeOrganizationId,actorId,session:control.session,operation:"request",})') &&
+        operationText.includes(review + 'permission:"accounting.close.evidence.request",now,client:tx') &&
+        operationText.includes("awaitlockCloseEvidenceRecipientInTx(tx,{organizationId,recipientId:recipient.id})") &&
+        operationText.includes("awaitauthority.revalidate()recipientAuthority.revalidate()"))
     return (
+      protectedRequest &&
       preflightMarkers.every((marker) => serviceText.includes(marker)) &&
       operationMarkers.every((marker) => operationText.includes(marker)) &&
       !serviceText.includes("input.organizationId") &&
       !serviceText.includes("control.organizationId") &&
       !serviceText.includes("control.now") &&
       !serviceText.includes("input.actorId") &&
-      helperText.includes("for(letattempt=0;attempt<3;attempt+=1)") &&
-      helperText.includes(
-        "db.$transaction(operation,{isolationLevel:Prisma.TransactionIsolationLevel.Serializable",
-      ) &&
-      helperText.includes('code!=="P2034"&&code!=="P2002"')
+      hasBoundedEvidenceTransaction(sourceFile, helper)
     )
   } catch {
     return false
@@ -1343,15 +1419,16 @@ function hasMissingProofRequestCommandEvidence(
   actionSource,
   serviceSource,
   accessSource,
+  controls,
 ) {
   return (
-    hasProtectedMissingProofActionEvidence(actionSource) &&
+    hasProtectedMissingProofActionEvidence(actionSource, controls) &&
     hasServiceOwnedMissingProofRequestEvidence(serviceSource) &&
     hasDelegatedMissingProofReviewEvidence(accessSource)
   )
 }
 
-function hasProtectedMissingProofResponseActionEvidence(source) {
+function hasProtectedMissingProofResponseActionEvidence(source, controls) {
   try {
     const sourceFile = ts.createSourceFile(
       "close-assurance.actions.ts",
@@ -1420,15 +1497,16 @@ function hasProtectedMissingProofResponseActionEvidence(source) {
       serviceCall.arguments.length === 3 &&
       compactNodeText(sourceFile, serviceCall.arguments[0]) === "ctx.orgId" &&
       compactNodeText(sourceFile, serviceCall.arguments[1]) === "parsed" &&
-      ts.isObjectLiteralExpression(control) &&
-      control.properties.length === 2 &&
-      actorId &&
-      ts.isPropertyAssignment(actorId) &&
-      compactNodeText(sourceFile, actorId.initializer) === "ctx.userId" &&
-      actorPermissions &&
-      ts.isPropertyAssignment(actorPermissions) &&
-      compactNodeText(sourceFile, actorPermissions.initializer) ===
-        "ctx.permissions" &&
+      ((controls.work && compactNodeText(sourceFile, control) === "awaitcloseEvidenceWorkControl(ctx)") ||
+        (ts.isObjectLiteralExpression(control) &&
+          control.properties.length === 2 &&
+          actorId &&
+          ts.isPropertyAssignment(actorId) &&
+          compactNodeText(sourceFile, actorId.initializer) === "ctx.userId" &&
+          actorPermissions &&
+          ts.isPropertyAssignment(actorPermissions) &&
+          compactNodeText(sourceFile, actorPermissions.initializer) ===
+            "ctx.permissions")) &&
       ts.isExpressionStatement(revalidate) &&
       compactNodeText(sourceFile, revalidate.expression) ===
         "revalidateClosePaths(result.periodId)" &&
@@ -1512,7 +1590,6 @@ function hasServiceOwnedMissingProofResponseEvidence(source) {
         callPath(node.expression).join(".") === "tx.accountantComment.create",
     )
     const serviceText = compactNodeText(sourceFile, service.body)
-    const helperText = compactNodeText(sourceFile, helper.body)
     const operationText = compactNodeText(sourceFile, operation.body)
     const auditText =
       auditCall?.arguments[1] &&
@@ -1531,7 +1608,6 @@ function hasServiceOwnedMissingProofResponseEvidence(source) {
     const operationMarkers = [
       "where:{id:actorId,organizationId,isActive:true",
       'where:{id:input.requestId,organizationId,visibility:MISSING_CLOSE_EVIDENCE_VISIBILITY,metadata:{path:["requestType"],equals:MISSING_CLOSE_EVIDENCE_REQUEST_TYPE',
-      "constrequest=mapMissingCloseEvidenceRequest(storedRequest)",
       "request.requestedFromId!==actorId",
       "where:{organizationId,correlationId,visibility:MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY",
       "returnassertMatchingMissingCloseEvidenceResponseReplay(",
@@ -1553,11 +1629,11 @@ function hasServiceOwnedMissingProofResponseEvidence(source) {
     return (
       preflightMarkers.every((marker) => serviceText.includes(marker)) &&
       operationMarkers.every((marker) => operationText.includes(marker)) &&
-      helperText.includes("for(letattempt=0;attempt<3;attempt+=1)") &&
-      helperText.includes(
-        "db.$transaction(operation,{isolationLevel:Prisma.TransactionIsolationLevel.Serializable",
-      ) &&
-      helperText.includes('code!=="P2034"&&code!=="P2002"') &&
+      hasBoundedEvidenceTransaction(sourceFile, helper) &&
+      (operationText.includes("constrequest=mapMissingCloseEvidenceRequest(storedRequest)") ||
+        (operationText.includes('awaitlockCloseEvidenceWorkAuthorityInTx(tx,{homeOrganizationId:organizationId,organizationId,actorId,session:control.session,operation:"respond",})') &&
+          operationText.includes("constoriginalRequest=mapMissingCloseEvidenceRequest(storedRequest)constassignment=awaitreadCloseEvidenceRecipient(tx,storedRequest)constrequest={...originalRequest,requestedFromId:assignment.recipientId}if(request.requestedFromId!==actorId){thrownewForbiddenError(") &&
+          operationText.includes("awaitauthority.revalidate()returnmapMissingCloseEvidenceResponse(response)"))) &&
       responseCreateText.includes("body:input.responseText") &&
       Boolean(auditText) &&
       Boolean(eventText) &&
@@ -1581,14 +1657,14 @@ function hasServiceOwnedMissingProofResponseEvidence(source) {
   }
 }
 
-function hasMissingProofResponseCommandEvidence(actionSource, serviceSource) {
+function hasMissingProofResponseCommandEvidence(actionSource, serviceSource, controls) {
   return (
-    hasProtectedMissingProofResponseActionEvidence(actionSource) &&
+    hasProtectedMissingProofResponseActionEvidence(actionSource, controls) &&
     hasServiceOwnedMissingProofResponseEvidence(serviceSource)
   )
 }
 
-function hasProtectedMissingProofResponseAcceptanceActionEvidence(source) {
+function hasProtectedMissingProofResponseAcceptanceActionEvidence(source, controls) {
   try {
     const sourceFile = ts.createSourceFile(
       "close-assurance.actions.ts",
@@ -1654,6 +1730,15 @@ function hasProtectedMissingProofResponseAcceptanceActionEvidence(source) {
     }
 
     const statements = [...handler.body.statements]
+    if (controls.acceptance && statements.length === 5 &&
+      compactNodeText(sourceFile, statements[0]) === "constcontrol=closeEvidenceAcceptanceControl(ctx)") {
+      return compactNodeText(sourceFile, handler.body) === [
+        "{constcontrol=closeEvidenceAcceptanceControl(ctx)",
+        "constparsed=acceptMissingCloseEvidenceResponseInputSchema.parse(input)",
+        "constresult=awaitacceptMissingCloseEvidenceResponse(ctx.orgId,parsed,control)",
+        "revalidateClosePaths(result.periodId)returnresult}",
+      ].join("")
+    }
     const lastAuthAt = variableDeclaration(statements[0], "lastAuthAt")
     const parsed = variableDeclaration(statements[1], "parsed")
     const result = variableDeclaration(statements[2], "result")
@@ -1753,7 +1838,81 @@ function hasMissingProofResponseAcceptanceContractEvidence(source) {
   return markers.every((marker) => contract.includes(marker))
 }
 
-function hasServiceOwnedMissingProofResponseAcceptanceEvidence(source) {
+// Acceptance deliberately rereads committed assessments after waiting. Allow
+// this path only with the complete lock sequence and fresh authorization at
+// the database publication time, in addition to the existing CAS and audit.
+function hasLockedAcceptanceReads(operation, sources) {
+  // A lock in an unrelated helper or a commented-out guard is not evidence.
+  const bodies = (source, names) => {
+    const file = ts.createSourceFile("evidence.ts", source, ts.ScriptTarget.Latest, true)
+    if (file.parseDiagnostics.length) return ""
+    return names.map(name => {
+      const fn = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)
+      return fn?.body ? stripExecutableComments(fn.body.getText(file)).replace(/\s+/g, "") : ""
+    }).join("\n")
+  }
+  const authority = bodies(sources.authority, ["lockCloseEvidenceAcceptanceAuthorityInTx", "lockCloseEvidenceAuthorityInTx"])
+  const replacement = bodies(sources.replacement, ["getCloseEvidenceReplacementInTx"])
+  const order = bodies(sources.order, ["lockCloseAssessmentOrderInTx"])
+  const clock = bodies(sources.order, ["readCloseAssessmentPublicationTimeInTx"])
+  const lockedRead = replacement.indexOf("FORNOKEYUPDATE")
+  const reread = replacement.indexOf("order=awaitreadCloseAssessmentOrderInTx(tx,organizationId,original.periodId)if(order.ambiguous)", lockedRead)
+  if (lockedRead < 0 || reread <= lockedRead || replacement.indexOf("order.latest.id!==locked[0].id") <= reread) return false
+  const sequence = [
+    "constorganizationId=clientOrganizationId??homeOrganizationId",
+    "constauthority=awaitlockCloseEvidenceAcceptanceAuthorityInTx(tx,{homeOrganizationId,organizationId,actorId,session:control.session",
+    'constacceptanceKey=JSON.stringify(["close-evidence-acceptance",organizationId,correlationId])',
+    'awaittx.$queryRaw(Prisma.sql`SELECTpg_advisory_xact_lock(hashtextextended(${acceptanceKey},0))::text`)',
+    "constrevalidateAuthority=async(at:Date)=>{requireFreshMissingEvidenceAcceptanceControl(homeOrganizationId,control,at)awaitauthority.revalidate(at)}",
+    "awaitrevalidateAuthority(newDate())",
+    "constexistingAcceptance=awaittx.accountantComment.findFirst({",
+    "constoriginalRequest=mapMissingCloseEvidenceRequest(storedRequest)",
+    "constassignment=awaitreadCloseEvidenceRecipient(tx,storedRequest)",
+    "constrequest={...originalRequest,requestedFromId:assignment.recipientId}",
+    "constreplacement=awaitgetCloseEvidenceReplacementInTx(tx,organizationId,finding.id,{lock:true})",
+    'if(replacement.status!=="AVAILABLE"||!input.replacement||replacement.selection.checklistItemId!==input.replacement.checklistItemId||replacement.selection.bindingHash!==input.replacement.bindingHash){thrownewConflictError(',
+    'FROM"close_assurance_findings"WHERE"id"=${finding.id}AND"organizationId"=${organizationId}FORUPDATE',
+    "if(lockedFinding.length!==1)thrownewConflictError(",
+    "if(currentFinding?.status!==CloseFindingStatus.IN_REVIEW||currentFinding.ownerId!==response.respondedById){thrownewConflictError(",
+    "awaitassertMissingCloseEvidenceSetInTx(tx,organizationId,finding.id,[request.id,response.id])",
+    "constacceptedAt=awaitreadCloseAssessmentPublicationTimeInTx(tx)",
+    "if(acceptedAt.getTime()<Date.parse(replacement.observedAt)){thrownewConflictError(",
+    "awaitrevalidateAuthority(acceptedAt)",
+    "consttransition=awaittx.closeAssuranceFinding.updateMany({",
+  ]
+  const markers = [
+    'returnlockCloseEvidenceAuthorityInTx(tx,input,"accept")',
+    'constfreshRequired=operation==="accept"||',
+    'FROM"users"WHERE"id"=${actorId}AND"organizationId"=${homeOrganizationId}FORSHARE',
+    'FROM"sessions"WHERE"id"=${sessionId}AND"token"=${sessionToken}AND"userId"=${actorId}FORSHARE',
+    'FROM"accountant_access_grants"WHERE"organizationId"=${organizationId}AND"accountantUserId"=${actorId}AND"activeScopeKey"IN(${Prisma.join(accountantScopeKeys(organizationId,actorId))})ORDERBY"id"FORSHARE',
+    "if(!actor||actor.id!==actorId||actor.organizationId!==homeOrganizationId||!isUsableAccount(actor,at)){thrownewForbiddenError(",
+    "if(!hasRbacPermission(permissions,requiredPermission)||",
+    "if(!session||session.id!==sessionId||session.userId!==actorId||session.expiresAt<=at)sessionRequired()",
+    'operation==="accept"||operation==="workpaper-review"?"accounting.close.accountant.review"',
+    'if(freshRequired&&(!session.assuranceVerifiedAt||session.assuranceVerifiedAt>at||',
+    "at.getTime()-session.assuranceVerifiedAt.getTime()>300_000",
+    'session.assuranceMethod!=="password"||session.assuranceOrganizationId!==homeOrganizationId',
+    'grant.status!=="ACTIVE"||grant.revokedAt!==null||grant.revokedById!==null',
+    ':["REVIEWER","PREPARER"]).includes(grant.role)||grant.effectiveFrom>at||grant.expiresAt<=at',
+    "awaitassertManagedAccountantAccess({homeOrganizationId,clientOrganizationId:organizationId,accountantUserId:actorId,grantId:grant.id",
+    ':"REVIEW",permission:requiredPermission,now:at},tx,true)',
+  ]
+  return (
+    sequence.every((marker, i) => operation.includes(marker) &&
+      (i === 0 || operation.indexOf(marker) > operation.indexOf(sequence[i - 1]))) &&
+    markers.every((marker) => authority.includes(marker)) &&
+    replacement.includes("if(options.lock)awaitlockCloseAssessmentOrderInTx(tx,organizationId,original.periodId)") &&
+    replacement.includes('FROM"close_runs"WHERE"organizationId"=${organizationId}AND"id"=${order.latest.id}FORNOKEYUPDATE') &&
+    replacement.includes('if(options.lock){constlocked=awaittx.$queryRaw') &&
+    replacement.includes("if(!validOriginal(original,organizationId)||original.periodId!==initialPeriodId)") &&
+    order.includes('constkey=JSON.stringify(["close-assessment-order",organizationId,periodId])awaittx.$queryRaw(Prisma.sql`SELECTpg_advisory_xact_lock(hashtextextended(${key},0))::text`)') &&
+    clock.includes("date_trunc('milliseconds',clock_timestamp())") &&
+    clock.includes("returncreatedAt")
+  )
+}
+
+function hasServiceOwnedMissingProofResponseAcceptanceEvidence(source, sources) {
   try {
     const sourceFile = ts.createSourceFile(
       "close-assurance.service.ts",
@@ -1801,7 +1960,7 @@ function hasServiceOwnedMissingProofResponseAcceptanceEvidence(source) {
       !modifiers.has(ts.SyntaxKind.ExportKeyword) ||
       !modifiers.has(ts.SyntaxKind.AsyncKeyword) ||
       !transactionCall ||
-      transactionCall.arguments.length !== 1 ||
+      ![1, 2].includes(transactionCall.arguments.length) ||
       !(ts.isArrowFunction(operation) || ts.isFunctionExpression(operation)) ||
       !ts.isBlock(operation.body)
     ) {
@@ -1837,7 +1996,8 @@ function hasServiceOwnedMissingProofResponseAcceptanceEvidence(source) {
     )
     const serviceText = compactNodeText(sourceFile, service.body)
     const authText = compactNodeText(sourceFile, authHelper.body)
-    const transactionText = compactNodeText(sourceFile, transactionHelper.body)
+    const locked = transactionCall.arguments.length === 2
+    if (transactionHelper.parameters.length !== transactionCall.arguments.length) return false
     const replayText = compactNodeText(sourceFile, replayHelper.body)
     const mapperText = compactNodeText(sourceFile, mapper.body)
     const operationText = compactNodeText(sourceFile, operation.body)
@@ -1879,13 +2039,15 @@ function hasServiceOwnedMissingProofResponseAcceptanceEvidence(source) {
       "returnactorId",
     ]
     const operationMarkers = [
-      "constactiveActor=awaittx.user.findFirst({where:{id:actorId,organizationId:homeOrganizationId,isActive:true",
-      'constaccess=awaitresolveAccountantClientAccess({homeOrganizationId,clientOrganizationId,accountantUserId:actorId,capability:"REVIEW",now,client:tx',
-      "constorganizationId=access.organizationId",
+      ...(locked ? [] : [
+        "constactiveActor=awaittx.user.findFirst({where:{id:actorId,organizationId:homeOrganizationId,isActive:true",
+        'constaccess=awaitresolveAccountantClientAccess({homeOrganizationId,clientOrganizationId,accountantUserId:actorId,capability:"REVIEW",now,client:tx',
+        "constorganizationId=access.organizationId",
+      ]),
       'visibility:MISSING_CLOSE_EVIDENCE_RESPONSE_ACCEPTANCE_VISIBILITY,metadata:{path:["acceptanceType"],equals:MISSING_CLOSE_EVIDENCE_RESPONSE_ACCEPTANCE_TYPE',
       "returnassertMatchingMissingCloseEvidenceAcceptanceReplay(existingAcceptance,input,organizationId,actorId",
       'id:requestId,organizationId,visibility:MISSING_CLOSE_EVIDENCE_VISIBILITY,metadata:{path:["requestType"],equals:MISSING_CLOSE_EVIDENCE_REQUEST_TYPE',
-      "constrequest=mapMissingCloseEvidenceRequest(storedRequest)",
+      locked ? "constoriginalRequest=mapMissingCloseEvidenceRequest(storedRequest)" : "constrequest=mapMissingCloseEvidenceRequest(storedRequest)",
       'id:responseId,organizationId,visibility:MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY,metadata:{path:["responseType"],equals:MISSING_CLOSE_EVIDENCE_RESPONSE_TYPE',
       "constresponse=mapMissingCloseEvidenceResponse(storedResponse)",
       "response.requestId!==request.id",
@@ -1925,8 +2087,13 @@ function hasServiceOwnedMissingProofResponseAcceptanceEvidence(source) {
       "closeCertificationAuthorized:false",
     ]
     const orderedMarkers = [
-      "constactiveActor=awaittx.user.findFirst({",
-      "constaccess=awaitresolveAccountantClientAccess({",
+      ...(locked ? [
+        "constauthority=awaitlockCloseEvidenceAcceptanceAuthorityInTx(",
+        "awaitrevalidateAuthority(newDate())",
+      ] : [
+        "constactiveActor=awaittx.user.findFirst({",
+        "constaccess=awaitresolveAccountantClientAccess({",
+      ]),
       "constexistingAcceptance=awaittx.accountantComment.findFirst({",
       "conststoredRequest=awaittx.accountantComment.findFirst({",
       "conststoredResponse=awaittx.accountantComment.findFirst({",
@@ -1959,19 +2126,20 @@ function hasServiceOwnedMissingProofResponseAcceptanceEvidence(source) {
         (index, position) =>
           index >= 0 && (position === 0 || index > orderedIndexes[position - 1]),
       ) &&
-      source.includes(
-        "ACCOUNTANT_MISSING_CLOSE_EVIDENCE_RESPONSE_ACCEPTANCE.freshAuthMaxAgeSeconds *\n  1000",
+      source.replace(/\s+/g, "").includes(
+        "ACCOUNTANT_MISSING_CLOSE_EVIDENCE_RESPONSE_ACCEPTANCE.freshAuthMaxAgeSeconds*1000",
       ) &&
-      transactionText.includes("for(letattempt=0;attempt<3;attempt+=1)") &&
-      transactionText.includes(
-        "db.$transaction(operation,{isolationLevel:Prisma.TransactionIsolationLevel.Serializable",
-      ) &&
-      transactionText.includes('code!=="P2034"&&code!=="P2002"') &&
+      hasBoundedEvidenceTransaction(sourceFile, transactionHelper) &&
+      (!locked || (
+        compactNodeText(sourceFile, transactionCall.arguments[1]) === "Prisma.TransactionIsolationLevel.ReadCommitted" &&
+        hasLockedAcceptanceReads(stripExecutableComments(operation.body.getText(sourceFile)).replace(/\s+/g, ""), sources))) &&
       transitionText.includes(
         "where:{id:finding.id,organizationId,status:CloseFindingStatus.IN_REVIEW,ownerId:response.respondedById",
       ) &&
       transitionText.includes(
-        "data:{status:CloseFindingStatus.RESOLVED,resolutionNotes,resolvedAt:now,resolvedById:actorId,correlationId",
+        locked
+          ? "data:{status:CloseFindingStatus.RESOLVED,resolutionNotes,resolvedAt:acceptedAt,resolvedById:actorId,correlationId"
+          : "data:{status:CloseFindingStatus.RESOLVED,resolutionNotes,resolvedAt:now,resolvedById:actorId,correlationId",
       ) &&
       acceptanceCreateText.includes("body:resolutionNotes") &&
       acceptanceCreateText.includes(
@@ -2009,10 +2177,11 @@ function hasMissingProofResponseAcceptanceEvidence(
   serviceSource,
   contractSource,
   accessSource,
+  controls,
 ) {
   return (
-    hasProtectedMissingProofResponseAcceptanceActionEvidence(actionSource) &&
-    hasServiceOwnedMissingProofResponseAcceptanceEvidence(serviceSource) &&
+    hasProtectedMissingProofResponseAcceptanceActionEvidence(actionSource, controls) &&
+    hasServiceOwnedMissingProofResponseAcceptanceEvidence(serviceSource, controls) &&
     hasMissingProofResponseAcceptanceContractEvidence(contractSource) &&
     hasDelegatedMissingProofReviewEvidence(accessSource)
   )
@@ -2089,7 +2258,33 @@ function hasProtectedAccountantAccessCommandBoundary(source) {
     return false
   }
 }
-function hasTenantTimeScopedAccountantQuery(sourceFile, resolver) {
+function hasManagedScopeBoundary(sourceFile, resolver, where, managedSource) {
+  const managed = stripExecutableComments(managedSource).replace(/\s+/g, "")
+  // Both forms bind the same client and accountant. A managed key additionally
+  // needs an active engagement and a current assignment to the same user.
+  return (
+    propertyInitializer(where, "revokedAt")?.kind === ts.SyntaxKind.NullKeyword &&
+    propertyInitializer(where, "revokedById")?.kind === ts.SyntaxKind.NullKeyword &&
+    resolver.body.statements.some((statement) =>
+      ts.isExpressionStatement(statement) &&
+      compactNodeText(sourceFile, statement.expression) ===
+        "awaitassertManagedAccountantAccess({homeOrganizationId:input.homeOrganizationId,clientOrganizationId:targetOrganizationId,accountantUserId:input.accountantUserId,grantId:grant.id,activeScopeKey:grant.activeScopeKey,capability:input.capability,permission:input.permission,now},client)",
+    ) &&
+    [
+      'functionaccountantScopeKeys(clientId:string,userId:string){return[`${clientId}:${userId}`,`managed:${clientId}:${userId}`]}',
+      'if(!link){if(input.activeScopeKey?.startsWith("managed:"))thrownewForbiddenError(',
+      "if(link.firmOrganizationId!==input.homeOrganizationId||link.clientOrganizationId!==input.clientOrganizationId||link.accountantUserId!==input.accountantUserId)thrownewForbiddenError(",
+      "engagementId:link.engagementId,accountantUserId:input.accountantUserId,endedAt:null",
+      'engagement.status!=="ACTIVE"',
+      "engagement.effectiveFrom>now||engagement.expiresAt<=now||!assignment",
+      "assignment.effectiveFrom>now||assignment.expiresAt<=now",
+      '(input.capability!=="READ"&&(engagement.scope==="READ_ONLY"||assignment.scope==="READ_ONLY")))thrownewForbiddenError(',
+      "if(!hasRbacPermission(permissions,required))thrownewForbiddenError(",
+    ].every((marker) => managed.includes(marker))
+  )
+}
+
+function hasTenantTimeScopedAccountantQuery(sourceFile, resolver, managedSource) {
   const accessQuery = findFirstDescendant(
     resolver.body,
     (node) =>
@@ -2126,17 +2321,19 @@ function hasTenantTimeScopedAccountantQuery(sourceFile, resolver) {
       "now" &&
     compactNodeText(sourceFile, propertyInitializer(expiresAt, "gt")) ===
       "now" &&
-    [
+    ([
       "`${targetOrganizationId}:${input.accountantUserId}`",
       'targetOrganizationId+":"+input.accountantUserId',
-    ].includes(activeScopeKey) &&
+    ].includes(activeScopeKey) ||
+      (activeScopeKey === "{in:accountantScopeKeys(targetOrganizationId,input.accountantUserId)}" &&
+        hasManagedScopeBoundary(sourceFile, resolver, where, managedSource))) &&
     propertyInitializer(organizationIs, "isActive")?.kind ===
       ts.SyntaxKind.TrueKeyword &&
     propertyInitializer(organizationIs, "deletedAt")?.kind ===
       ts.SyntaxKind.NullKeyword
   )
 }
-function hasServerResolvedAccountantAccessBoundary(source) {
+function hasServerResolvedAccountantAccessBoundary(source, managedSource) {
   try {
     const sourceFile = ts.createSourceFile(
       "accountant-access.service.ts",
@@ -2191,7 +2388,7 @@ function hasServerResolvedAccountantAccessBoundary(source) {
       return false
     }
 
-    if (!hasTenantTimeScopedAccountantQuery(sourceFile, resolver)) return false
+    if (!hasTenantTimeScopedAccountantQuery(sourceFile, resolver, managedSource)) return false
 
     const noGrantBranch = resolver.body.statements.find(
       (statement) =>
@@ -2238,17 +2435,30 @@ function hasClientMissingProofRequestQueueEvidence(
     'reason:"INVALID_REQUEST_EVIDENCE"',
     "rawMetadataExposed:false",
   ]
-  const queueMarkers = [
+  // Paged work reads a bounded candidate set, then verifies the evidence
+  // discriminator and current recipient in the service before projection.
+  const directQuery = [
     "exporttypeGetClientMissingCloseEvidenceRequestQueueInput=Readonly<{organizationId:stringactorId:stringactorPermissions:readonlystring[]}>",
+    'path:["requestType"],equals:MISSING_CLOSE_EVIDENCE_REQUEST_TYPE',
+    'path:["requestedFromId"],equals:actorId',
+    "organizationId,ownerId:actorId,status:{in:[...OPEN_FINDING_STATUSES]},comments:{some:matchingComment}",
+    'where:matchingComment,orderBy:[{createdAt:"desc"},{id:"desc"}],take:1',
+  ]
+  const pagedQuery = [
+    "exporttypeGetClientMissingCloseEvidenceRequestQueueInput=Readonly<{organizationId:stringactorId:stringactorPermissions:readonlystring[]page?:{periodId:stringcursor?:string}}>",
+    "organizationId,ownerId:actorId,...(input.page?{periodId:input.page.periodId,...closeEvidenceAfter(cursor)}:{}),status:{in:[...OPEN_FINDING_STATUSES]},comments:{some:matchingComment}",
+    'where:input.page?{organizationId,OR:[matchingComment,{visibility:{in:[MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY,"ACCOUNTANT_RESPONSE_ACCEPTED"]},}]}:matchingComment',
+    'orderBy:[{createdAt:"desc"},{id:"desc"}],take:input.page?3:2',
+    "requestedFromId=(awaitreadCloseEvidenceRecipient(db,comment)).recipientId",
+    "requestComments.length!==1||requestType!==MISSING_CLOSE_EVIDENCE_REQUEST_TYPE",
+    "requestedById!==comment.authorId||requestedFromId!==actorId",
+  ]
+  const queueMarkers = [
     "CloseFindingStatus.OPEN,CloseFindingStatus.ASSIGNED,CloseFindingStatus.IN_REVIEW,CloseFindingStatus.REOPENED",
     "hasRbacPermission(input.actorPermissions,CLIENT_MISSING_CLOSE_EVIDENCE_REQUEST_QUEUE.readPermission",
     "db.user.findFirst({where:{id:actorId,organizationId,isActive:true}",
     "constgeneratedAt=newDate()",
     "constmatchingComment:Prisma.AccountantCommentWhereInput={organizationId,visibility:MISSING_CLOSE_EVIDENCE_VISIBILITY",
-    'path:["requestType"],equals:MISSING_CLOSE_EVIDENCE_REQUEST_TYPE',
-    'path:["requestedFromId"],equals:actorId',
-    "organizationId,ownerId:actorId,status:{in:[...OPEN_FINDING_STATUSES]},comments:{some:matchingComment}",
-    'where:matchingComment,orderBy:[{createdAt:"desc"},{id:"desc"}],take:1',
     "take:CLIENT_MISSING_CLOSE_EVIDENCE_REQUEST_QUEUE.maxItems+1",
     "findings.slice(0,CLIENT_MISSING_CLOSE_EVIDENCE_REQUEST_QUEUE.maxItems",
     "requestedById!==comment.authorId",
@@ -2261,6 +2471,7 @@ function hasClientMissingProofRequestQueueEvidence(
   ]
   return (
     contractMarkers.every((marker) => contract.includes(marker)) &&
+    [directQuery, pagedQuery].some((query) => query.every((marker) => queue.includes(marker))) &&
     queueMarkers.every((marker) => queue.includes(marker)) &&
     writer.includes('from"./missing-close-evidence-request-queue-contracts"') &&
     writer.includes("visibility:MISSING_CLOSE_EVIDENCE_VISIBILITY") &&
@@ -2399,13 +2610,22 @@ function hasClientMissingProofResponseStateProjectionEvidence(
     "invalidRequestEvidence:number",
     "invalidResponseEvidence:number",
   ]
+  // Paged work reads a bounded candidate set, then verifies the evidence
+  // discriminator and current recipient in the service before projection.
+  const directQuery = [
+    "visibility:MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY",
+    'path:["responseType"],equals:MISSING_CLOSE_EVIDENCE_RESPONSE_TYPE',
+  ]
+  const pagedQuery = [
+    'visibility:{in:[MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY,"ACCOUNTANT_RESPONSE_ACCEPTED"]}',
+    "responseType!==MISSING_CLOSE_EVIDENCE_RESPONSE_TYPE",
+    "blockers.push(invalidResponseEvidenceBlocker(finding.id,requestId))",
+  ]
   const queueMarkers = [
     "constAWAITING_RESPONSE_FINDING_STATUSES=newSet<CloseFindingStatus>",
     "CLIENT_MISSING_CLOSE_EVIDENCE_REQUEST_QUEUE.maxItems*2",
     "constresponseCandidates:MissingCloseEvidenceResponseRecord[]",
     "organizationId,findingId:{in:visibleFindings.map((finding)=>finding.id)}",
-    "visibility:MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY",
-    'path:["responseType"],equals:MISSING_CLOSE_EVIDENCE_RESPONSE_TYPE',
     "take:MAX_RESPONSE_CANDIDATES+1",
     "responseCandidates.length>MAX_RESPONSE_CANDIDATES",
     "responseCandidatesForFinding.length>1",
@@ -2441,6 +2661,7 @@ function hasClientMissingProofResponseStateProjectionEvidence(
 
   return (
     contractMarkers.every((marker) => contract.includes(marker)) &&
+    [directQuery, pagedQuery].some((query) => query.every((marker) => queue.includes(marker))) &&
     queueMarkers.every((marker) => queue.includes(marker)) &&
     writer.includes('from"./missing-close-evidence-request-queue-contracts"') &&
     writer.includes("visibility:MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY") &&
@@ -2512,8 +2733,25 @@ function hasAccountantMissingProofReviewQueueEvidence(
     "rawMetadataExposed:false",
     "failClosedOnTruncation:true",
   ]
-  const serviceMarkers = [
+  // Paged work reads a bounded candidate set, then verifies the evidence
+  // discriminator and current recipient in the service before projection.
+  const directQuery = [
     "exporttypeGetAccountantMissingCloseEvidenceReviewQueueInput=Readonly<{homeOrganizationId:stringclientOrganizationId?:string|nullactorId:stringactorPermissions:readonlystring[]}>",
+    "organizationId,visibility:MISSING_CLOSE_EVIDENCE_VISIBILITY,metadata:{path:[\"requestType\"],equals:MISSING_CLOSE_EVIDENCE_REQUEST_TYPE",
+    "organizationId,visibility:MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY,metadata:{path:[\"responseType\"],equals:MISSING_CLOSE_EVIDENCE_RESPONSE_TYPE",
+    "organizationId,status:CloseFindingStatus.IN_REVIEW,comments:{some:requestMatcher}",
+  ]
+  const pagedQuery = [
+    "exporttypeGetAccountantMissingCloseEvidenceReviewQueueInput=Readonly<{homeOrganizationId:stringclientOrganizationId?:string|nullactorId:stringactorPermissions:readonlystring[]page?:{periodId?:stringcursor?:string}requestId?:string}>",
+    "constrequestMatcher:Prisma.AccountantCommentWhereInput={organizationId,visibility:MISSING_CLOSE_EVIDENCE_VISIBILITY,}",
+    'constresponseMatcher:Prisma.AccountantCommentWhereInput={organizationId,visibility:{in:[MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY,"ACCOUNTANT_RESPONSE_ACCEPTED"]},}',
+    "organizationId,status:CloseFindingStatus.IN_REVIEW,...(input.page?{...(input.page.periodId?{periodId:input.page.periodId}:{}),...closeEvidenceAfter(cursor)}:{})",
+    "comments:{some:{...requestMatcher,...(input.requestId?{id:input.requestId}:{})}}",
+    "requestedFromId=(awaitreadCloseEvidenceRecipient(tx,request)).recipientId",
+    "requestType!==MISSING_CLOSE_EVIDENCE_REQUEST_TYPE",
+    "responseType!==MISSING_CLOSE_EVIDENCE_RESPONSE_TYPE",
+  ]
+  const serviceMarkers = [
     "ACCOUNTANT_MISSING_CLOSE_EVIDENCE_REVIEW_QUEUE.maxItems*ACCOUNTANT_MISSING_CLOSE_EVIDENCE_REVIEW_QUEUE.candidateMultiplier",
     "hasRbacPermission(input.actorPermissions,ACCOUNTANT_MISSING_CLOSE_EVIDENCE_REVIEW_QUEUE.readPermission",
     "input.clientOrganizationId?.trim()||null",
@@ -2522,9 +2760,6 @@ function hasAccountantMissingProofReviewQueueEvidence(
     "id:actorId,organizationId:homeOrganizationId,isActive:true",
     "homeOrganizationId,clientOrganizationId,accountantUserId:actorId,capability:\"REVIEW\",now:generatedAt,client:tx",
     "constorganizationId=access.organizationId",
-    "organizationId,visibility:MISSING_CLOSE_EVIDENCE_VISIBILITY,metadata:{path:[\"requestType\"],equals:MISSING_CLOSE_EVIDENCE_REQUEST_TYPE",
-    "organizationId,visibility:MISSING_CLOSE_EVIDENCE_RESPONSE_VISIBILITY,metadata:{path:[\"responseType\"],equals:MISSING_CLOSE_EVIDENCE_RESPONSE_TYPE",
-    "organizationId,status:CloseFindingStatus.IN_REVIEW,comments:{some:requestMatcher}",
     "take:ACCOUNTANT_MISSING_CLOSE_EVIDENCE_REVIEW_QUEUE.maxItems+1",
     "constfindingsTruncated=findings.length>ACCOUNTANT_MISSING_CLOSE_EVIDENCE_REVIEW_QUEUE.maxItems",
     "constvisibleFindings=findings.slice(0,ACCOUNTANT_MISSING_CLOSE_EVIDENCE_REVIEW_QUEUE.maxItems",
@@ -2565,6 +2800,7 @@ function hasAccountantMissingProofReviewQueueEvidence(
 
   return (
     contractMarkers.every((marker) => contract.includes(marker)) &&
+    [directQuery, pagedQuery].some((query) => query.every((marker) => service.includes(marker))) &&
     serviceMarkers.every((marker) => service.includes(marker)) &&
     access.includes(
       'input.capability==="REVIEW"&&grant.role===AccountantAccessRole.READ_ONLY',
@@ -2584,8 +2820,9 @@ function hasAccountantMissingProofReviewQueueEvidence(
 function hasCustomerLedgerServiceOwnedBalanceKernel(
   customerLedgerSource,
   posSource,
+  deliveryCreditSource,
 ) {
-  const service = customerLedgerSource.replace(/\s+/g, "")
+  const service = stripExecutableComments(customerLedgerSource).replace(/\s+/g, "")
   const pos = posSource.replace(/\s+/g, "")
   const requiredServiceEvidence = [
     "enforceCreditLimit?:boolean",
@@ -2594,11 +2831,9 @@ function hasCustomerLedgerServiceOwnedBalanceKernel(
     "validateTypePolarity(input.type,debit,credit)",
     "if(type===LedgerEntryType.PURCHASE)",
     "if(type===LedgerEntryType.ADJUSTMENT)return",
-    "constcustomer=awaittx.customer.findFirst({where:{id:customerId,organizationId,deletedAt:null",
     "select:{id:true,currentBalance:true,creditLimit:true",
     "constbalanceAfter=currentBalance.plus(debit).minus(credit).toDecimalPlaces(2)",
     "if(balanceAfter.lt(0))",
-    "input.enforceCreditLimit&&customer.creditLimit!=null&&balanceAfter.gt(toMoney(customer.creditLimit))",
     "constbalanceClaim=awaittx.customer.updateMany({where:{id:customerId,organizationId,deletedAt:null,currentBalance",
     "data:{currentBalance:balanceAfter}",
     "if(balanceClaim.count!==1)",
@@ -2609,11 +2844,25 @@ function hasCustomerLedgerServiceOwnedBalanceKernel(
     "constbalanceClaim=awaittx.customer.updateMany(",
   )
   const appendIndex = service.indexOf("returntx.customerLedgerEntry.create(")
+  const beforeClaim = service.slice(0, claimIndex)
+  const lookup = "awaittx.customer.findFirst({where:{id:customerId,organizationId,deletedAt:null"
+  const directCreditCheck =
+    beforeClaim.includes("constcustomer=" + lookup) &&
+    beforeClaim.includes("input.enforceCreditLimit&&customer.creditLimit!=null&&balanceAfter.gt(toMoney(customer.creditLimit))")
+  const delivery = stripExecutableComments(deliveryCreditSource).replace(/\s+/g, "")
+  const exposureScope = 'WHEREe."organizationId"=${organizationId}ANDe."customerId"=${customerId}'
+  const reservedCreditCheck =
+    beforeClaim.includes("constcheckCredit=input.enforceCreditLimit&&debit.gt(0)constcustomer=checkCredit?awaitlockCustomerCreditInTx(tx,organizationId,customerId):" + lookup) &&
+    beforeClaim.includes("if(checkCredit){const{exposure,mixedCurrency}=awaitactiveDeliveryCreditInTx(tx,organizationId,customerId)if(mixedCurrency)thrownewBusinessRuleError(") &&
+    beforeClaim.includes("if(customer.creditLimit!==null&&balanceAfter.plus(exposure).gt(toMoney(customer.creditLimit))){thrownewBusinessRuleError(") &&
+    delivery.includes('WHEREc."organizationId"=${organizationId}ANDc.id=${customerId}ANDc."deletedAt"ISNULLFORUPDATEOFc') &&
+    delivery.split(exposureScope).length === 3
   const customerLedgerCalls =
     pos.match(/createCustomerLedgerEntry\(tx,\{/g) ?? []
 
   return (
     requiredServiceEvidence.every((evidence) => service.includes(evidence)) &&
+    (directCreditCheck || reservedCreditCheck) &&
     !service.includes("balanceAfter:CustomerLedgerAmount") &&
     claimIndex >= 0 &&
     appendIndex > claimIndex &&
@@ -2632,6 +2881,33 @@ function hasCustomerLedgerServiceOwnedBalanceKernel(
       "where:{id:sale.customer.id},data:{currentBalance:nextBalance}",
     )
   )
+}
+
+// A receipt may now cover both invoices and an approved unapplied credit.
+// Require conservation and a separate liability posting when credit is present.
+function hasSettlementAllocationEvidence(source) {
+  const service = stripExecutableComments(source).replace(/\s+/g, "")
+  if (service.includes("constreceivableBySalesOrder=newMap<")) {
+    return service.includes("if(!allocatedTotal.eq(amount))")
+  }
+  return [
+    "if(!allocatedTotal.plus(receiptCredit?.amount??0).eq(amount)){thrownewBusinessRuleError(",
+    "receiptCredit:command.receiptCredit",
+    "if(input.receiptCredit){constcredit=input.receiptCredit",
+    "!ar.credit.eq(input.amount)||!input.providerAuthority||postingLines.length!==2||!credit.amount.gt(0)||!credit.amount.lt(input.amount)){thrownewBusinessRuleError(",
+    "ar.credit=ar.credit.minus(credit.amount)postingLines.push({accountId:credit.liabilityAccountId",
+    'credit:credit.amount,side:PostingRuleLineSide.CREDIT,mappingKey:"CUSTOMER_UNAPPLIED_CREDIT"',
+    "constreceivableByAllocation=newMap<",
+    "allocation.salesOrderId?awaitensurePostedCustomerReceivableDocumentInTx(tx,{organizationId,customerId:customer.id,salesOrderId:allocation.salesOrderId",
+    ":awaitloadAllocatableInvoiceInTx(tx,organizationId,customer.id,allocation.customerReceivableDocumentId!,command.settlementDate,)",
+    "awaitloadCustomerReceivableWithLatestState(tx,organizationId,documentId)",
+    'if(document.customerId!==customerId||!["ISSUED","PARTIALLY_PAID"].includes(latestState.status)){thrownewBusinessRuleError(',
+    "if(receivable.document.currency!==currency){thrownewBusinessRuleError(",
+    "if(resolvedDocuments.has(receivable.document.id)){thrownewBusinessRuleError(",
+    "resolvedDocuments.add(receivable.document.id)",
+    "receivableByAllocation.set(allocationIdentity(allocation),receivable)",
+    "constreceivable=receivableByAllocation.get(allocationIdentity(allocation))if(!receivable){thrownewConflictError(",
+  ].every((marker) => service.includes(marker))
 }
 
 function hasCustomerSettlementSourceFoundation(
@@ -2711,10 +2987,8 @@ function hasCustomerSettlementSourceFoundation(
     "organizationId,idempotencyKey:command.parsed.idempotencyKey",
     "if(allocations.some((allocation)=>allocation.amount.lte(0)))",
     "if(allocationIds.length!==newSet(allocationIds).size)",
-    "if(!allocatedTotal.eq(amount))",
     "organizationId,customerId:customer.id,deletedAt:null",
     "ensurePostedCustomerReceivableDocumentInTx(tx,{",
-    "constreceivableBySalesOrder=newMap<",
     "referenceType:CUSTOMER_RECEIVABLE_REFERENCE_TYPE",
     "if(allocation.amount.gt(openAmount))",
     "constsettlement=awaittx.customerSettlement.create({",
@@ -2793,6 +3067,7 @@ function hasCustomerSettlementSourceFoundation(
     sensitiveAction.includes('|"customer.settlement.collect"') &&
     sensitiveActionMarkers.every((marker) =>
       collectionPolicy.includes(marker)) &&
+    hasSettlementAllocationEvidence(serviceSource) &&
     settlementCreateIndex >= 0 &&
     customerLedgerIndex > settlementCreateIndex &&
     settlementAllocationIndex > customerLedgerIndex &&
@@ -2992,6 +3267,7 @@ function hasPostedCustomerReceivableFoundation(
   posServiceSource,
   arOpenItemSource,
   testSource,
+  openingMigration,
 ) {
   const schema = schemaSource.replace(/\s+/g, "")
   const documentService = documentServiceSource.replace(/\s+/g, "")
@@ -3002,10 +3278,21 @@ function hasPostedCustomerReceivableFoundation(
   const posService = posServiceSource.replace(/\s+/g, "")
   const arOpenItem = arOpenItemSource.replace(/\s+/g, "")
 
+  const receivable = extractFunctionBlock(schema, "modelCustomerReceivableDocument")
+  const orderRelation = "@relation(fields:[sourceSalesOrderId],references:[id],onDelete:Restrict)"
+  const explicitOrigin =
+    receivable.includes("sourceSalesOrderSalesOrder" + orderRelation) ||
+    (receivable.includes("sourceSalesOrderIdString?sourceSalesOrderSalesOrder?" + orderRelation) &&
+      receivable.includes("openingRevisionFinancialOpeningRevision?@relation(fields:[organizationId,openingRevisionId],references:[organizationId,id],onDelete:Restrict)") &&
+      receivable.includes("@@unique([organizationId,openingRevisionId,openingSourceId])") &&
+      openingMigration.replace(/--.*$/gm, "").replace(/\s+/g, "").includes(
+        'ALTERTABLEcustomer_receivable_documentsADDCONSTRAINTopening_receivable_originCHECK((' +
+        '"sourceSalesOrderId"ISNOTNULLAND"openingRevisionId"ISNULLAND"openingSourceId"ISNULL)' +
+        'OR("sourceSalesOrderId"ISNULLAND"openingRevisionId"ISNOTNULLAND"openingSourceId"ISNOTNULLANDlength("openingSourceId")>0));',
+      ))
   const schemaMarkers = [
     "enumCustomerReceivableDocumentStatus{",
     "modelCustomerReceivableDocument{",
-    "sourceSalesOrderSalesOrder@relation(fields:[sourceSalesOrderId],references:[id],onDelete:Restrict)",
     "organizationSnapshotJson",
     "customerSnapshotJson",
     "sourceSnapshotJson",
@@ -3073,7 +3360,6 @@ function hasPostedCustomerReceivableFoundation(
   ]
   const settlementMarkers = [
     "ensurePostedCustomerReceivableDocumentInTx(tx,{",
-    "constreceivableBySalesOrder=newMap<",
     "referenceType:CUSTOMER_RECEIVABLE_REFERENCE_TYPE",
     "customerReceivableDocumentId:receivable.document.id",
     "recordCustomerReceivableSettlementAppliedInTx(tx,{",
@@ -3119,10 +3405,12 @@ function hasPostedCustomerReceivableFoundation(
   return (
     schemaMarkers.every((marker) => schema.includes(marker)) &&
     migrationMarkers.every((marker) => migrationSource.includes(marker)) &&
+    explicitOrigin &&
     documentMarkers.every((marker) => documentService.includes(marker)) &&
     lifecycleMarkers.every((marker) => lifecycleService.includes(marker)) &&
     backfillMarkers.every((marker) => backfillService.includes(marker)) &&
     settlementMarkers.every((marker) => settlementService.includes(marker)) &&
+    hasSettlementAllocationEvidence(settlementServiceSource) &&
     reversalMarkers.every((marker) => reversalService.includes(marker)) &&
     posMarkers.every((marker) => posService.includes(marker)) &&
     arMarkers.every((marker) => arOpenItem.includes(marker)) &&
@@ -3759,8 +4047,6 @@ function hasProtectedCustomerSettlementReversalActionBoundary(
     "assuranceOrganizationId:freshAuth.claims.assuranceOrganizationId",
     "assuranceLevel:freshAuth.claims.assuranceLevel",
     "lastAuthAt:freshAuth.claims.lastAuthAt",
-    'revalidatePath("/dashboard/finance/receivables","page")',
-    'revalidatePath("/dashboard/accounting","page")',
   ]
   const freshAuthDenialGuard = [
     "if(!freshAuth",
@@ -3844,8 +4130,15 @@ function hasProtectedCustomerSettlementReversalActionBoundary(
     authIndex >= 0 &&
     parseIndex > authIndex &&
     serviceIndex > parseIndex &&
-    financeRevalidationIndex > serviceIndex &&
-    accountingRevalidationIndex > financeRevalidationIndex
+    ((financeRevalidationIndex > serviceIndex &&
+      accountingRevalidationIndex > financeRevalidationIndex) ||
+      (protectedAction.indexOf("revalidateSettlementSurfaces()returnresult") > serviceIndex &&
+        extractFunctionBlock(action, "functionrevalidateSettlementSurfaces()") === [
+          "functionrevalidateSettlementSurfaces(){",
+          'revalidatePath("/[locale]/dashboard/finance/receivables","page")',
+          'revalidatePath("/[locale]/dashboard/finance/receivables/history","page")',
+          'revalidatePath("/[locale]/dashboard/accounting","layout")}',
+        ].join("")))
   )
 }
 
@@ -3885,6 +4178,7 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
     "actions/accounting/accountant-access.actions.ts",
   )
   const accountantAccessSchema = read(root, "prisma/schema.prisma")
+  const managedAccessService = read(root, "services/accounting/managed-accountant-access.service.ts")
   const accountantAccessManager = read(
     root,
     "components/accounting/AccountantAccessManager.tsx",
@@ -3893,6 +4187,12 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
     root,
     "services/accounting/close-assurance-pack.service.ts",
   )
+  const controls = {
+    ...verifiedCloseControls(read(root, "services/accounting/close-evidence-acceptance-context.ts")),
+    authority: read(root, "services/accounting/close-evidence-acceptance-authority.service.ts"),
+    replacement: read(root, "services/accounting/close-evidence-replacement.service.ts"),
+    order: read(root, "services/accounting/close-assessment-order.service.ts"),
+  }
   const closePackActions = read(
     root,
     "actions/accounting/close-assurance.actions.ts",
@@ -3929,6 +4229,7 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
     root,
     "services/manager-action-center/manager-action-center.service.ts",
   )
+  const managerCopy = stripExecutableComments(read(root, "components/accounting/accountantAccessCopy.ts"))
   const accountantPortfolioSurface = [
     "components/accounting/AccountantPortfolio.tsx",
     "components/accounting/AccountantAccessManager.tsx",
@@ -4260,34 +4561,36 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
         hasHonestAccountantAccessTemporalSemantics(
           accountantAccessService,
           accountantAccessManager,
+          managerCopy,
         ) &&
         hasProtectedAccountantAccessCommandBoundary(accountantAccessActions),
     },
     {
       id: "cross_client_access_is_server_resolved",
-      ready: hasServerResolvedAccountantAccessBoundary(accountantAccessService),
+      ready: hasServerResolvedAccountantAccessBoundary(accountantAccessService, managedAccessService),
     },
     {
       id: "delegated_export_honors_grant_role",
       ready:
-        hasServerResolvedAccountantAccessBoundary(accountantAccessService) &&
+        hasServerResolvedAccountantAccessBoundary(accountantAccessService, managedAccessService) &&
         dataTrustActions.includes('permission: "accounting.exports.create"') &&
         dataTrustActions.includes('capability: "EXPORT"') &&
         hasProtectedAccountantAccessCommandBoundary(accountantAccessActions),
     },
     {
       id: "accountant_trust_pack_verified_fresh_auth_evidence",
-      ready: hasVerifiedAccountantTrustPackFreshAuthEvidence(dataTrustActions),
+      ready: hasVerifiedAccountantTrustPackFreshAuthEvidence(dataTrustActions, controls),
     },
     {
       id: "certified_close_pack_verified_fresh_auth_evidence",
-      ready: hasVerifiedCertifiedClosePackFreshAuthEvidence(closePackActions),
+      ready: hasVerifiedCertifiedClosePackFreshAuthEvidence(closePackActions, controls),
     },
     {
       id: "close_waiver_service_owned_verified_fresh_auth_evidence",
       ready: hasServiceOwnedVerifiedCloseWaiverFreshAuthEvidence(
         closePackActions,
         closeAssuranceService,
+        controls,
       ),
     },
     {
@@ -4296,6 +4599,7 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
         closePackActions,
         closeAssuranceService,
         accountantAccessService,
+        controls,
       ),
     },
     {
@@ -4303,6 +4607,7 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
       ready: hasMissingProofResponseCommandEvidence(
         closePackActions,
         closeAssuranceService,
+        controls,
       ),
     },
     {
@@ -4345,6 +4650,7 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
         closeAssuranceService,
         missingProofResponseAcceptanceContracts,
         accountantAccessService,
+        controls,
       ),
     },
     {
@@ -4352,7 +4658,13 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
       ready:
         accountantAccessService.includes("getAccountantPortfolio") &&
         accountantPortfolioSurface.includes("Accountant Client Portfolio") &&
-        accountantPortfolioSurface.includes("Signed consent evidence hash") &&
+        (accountantPortfolioSurface.includes("Signed consent evidence hash") ||
+          (managerCopy.includes('consent: "Signed consent evidence hash"') &&
+            accountantAccessManager.includes("const t = accountantAccessCopy[locale]") &&
+            accountantAccessManager.includes("{t.consent}") &&
+            accountantAccessManager.includes('name="consentEvidenceHash"') &&
+            accountantAccessManager.includes('consentEvidenceHash: formData.get("consentEvidenceHash")') &&
+            accountantPortfolioSurface.includes("new URLSearchParams({ clientOrganizationId: client.organizationId })"))) &&
         accountantPortfolioSurface.includes("clientOrganizationId="),
     },
     {
@@ -4380,6 +4692,7 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
       ready: hasCustomerLedgerServiceOwnedBalanceKernel(
         customerLedgerService,
         posService,
+        read(root, "services/order-to-cash/delivery-credit.service.ts"),
       ),
     },
     {
@@ -4422,6 +4735,7 @@ function buildReportTrustExportReadiness(root = process.cwd(), options = {}) {
         posService,
         arOpenItemService,
         customerReceivableTests,
+        read(root, "prisma/migrations/20261020160000_controlled_opening_cutover/migration.sql"),
       ),
     },
     {

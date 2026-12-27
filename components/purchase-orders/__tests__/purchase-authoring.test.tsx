@@ -17,9 +17,9 @@ beforeEach(() => {
   mock(actions.preparePurchaseAuthoringAction).mockResolvedValue({ ok: true, data: saved({ revision: 2, status: "PREPARED" }) })
   mock(actions.createPurchaseOrderFromAuthoringAction).mockResolvedValue({ ok: true, data: saved({ revision: 3, status: "CREATED", receipt }) })
 })
-async function mount() {
+async function mount(storageKey?: string) {
   const restore = jest.fn(), getContent = jest.fn(() => emptyPurchaseAuthoring())
-  const hook = renderHook(() => usePurchaseAuthoring(getContent, restore))
+  const hook = renderHook(() => usePurchaseAuthoring(getContent, restore, storageKey))
   await waitFor(() => expect(hook.result.current.canSave).toBe(true))
   return { ...hook, restore, getContent }
 }
@@ -66,6 +66,31 @@ it("recovers a committed response without a second create", async () => {
   await act(() => result.current.check())
   expect(result.current.current?.receipt).toEqual(receipt)
   expect(actions.createPurchaseOrderFromAuthoringAction).toHaveBeenCalledTimes(1)
+})
+it("restores a pending creation from the retained draft identity after remount", async () => {
+  const key = "purchase-authoring-pending-test"
+  const { result, unmount } = await mount(key)
+  mock(actions.createPurchaseOrderFromAuthoringAction).mockRejectedValueOnce(new Error("lost response"))
+  await act(() => result.current.create())
+  expect(sessionStorage.getItem(key)).toBe(id)
+  unmount()
+
+  mock(actions.getPurchaseAuthoringAction).mockResolvedValue({ ok: true, data: saved({ revision: 3, status: "CREATED", receipt }) })
+  const recovered = renderHook(() => usePurchaseAuthoring(emptyPurchaseAuthoring, jest.fn(), key))
+  await waitFor(() => expect(recovered.result.current.current?.receipt).toEqual(receipt))
+  expect(sessionStorage.getItem(key)).toBeNull()
+  expect(actions.createPurchaseOrderFromAuthoringAction).toHaveBeenCalledTimes(1)
+})
+it("uses the prepared server draft when browser storage denies the optional marker", async () => {
+  const { result } = await mount("purchase-authoring-unavailable-storage-test")
+  const setItem = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("storage denied") })
+  try {
+    await act(() => result.current.create())
+    expect(actions.createPurchaseOrderFromAuthoringAction).toHaveBeenCalledWith({ id, expectedRevision: 2 })
+    expect(result.current.current?.receipt).toEqual(receipt)
+  } finally {
+    setItem.mockRestore()
+  }
 })
 it("does not continue creating when the form unmounts after saving", async () => {
   const { result, unmount } = await mount()

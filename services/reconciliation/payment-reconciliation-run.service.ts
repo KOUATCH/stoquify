@@ -27,6 +27,7 @@ import { lockReconciliationCloseCatalogInTx, lockReconciliationClosePeriodsInTx,
 
 import { assertProviderAccountReconciliationReady } from "./payment-reconciliation-evidence.service"
 import { publishPaymentReconciliationNotification } from "./payment-reconciliation-notifications"
+import { isFinalProviderSuccess } from "./payment-provider-outcome"
 import { lockReconciliationProviderInTx, lockReconciliationPaymentSourcesInTx } from "./reconciliation-source-locks"
 import { accountingPeriodReconciliationScope, isUtcDayAlignedAccountingPeriod } from "./reconciliation-period-scope"
 
@@ -75,6 +76,10 @@ function sameAmount(
 
 function key(value: string | null | undefined) {
   return value?.trim().toUpperCase() || null
+}
+
+function conflictingKeys(...values: Array<string | null | undefined>) {
+  return new Set(values.map(key).filter(value => value !== null)).size > 1
 }
 
 function mapByKey<T>(records: T[], pick: (record: T) => string | null | undefined) {
@@ -257,7 +262,7 @@ async function createExceptionAndSuspense(
 // are checked before any new disposition is created; callers own the transaction.
 export async function reconcileUnallocatedSourcesInTx(tx: Prisma.TransactionClient, input: {
   organizationId: string
-  providerAccount: { id: string }
+  providerAccount: { id: string; providerCode: string }
   run: { id: string }
   transactions: Prisma.PaymentTransactionGetPayload<{}>[]
   providerEvents: Prisma.ProviderEventGetPayload<{}>[]
@@ -272,18 +277,39 @@ export async function reconcileUnallocatedSourcesInTx(tx: Prisma.TransactionClie
     [key(source.providerTransactionId), key(source.providerReference)].some(value => value !== null && reserved.has(value))
   const eventByTransactionId = mapByKey(providerEvents, (event) => event.providerTransactionId)
   const eventByReference = mapByKey(providerEvents, (event) => event.providerReference)
-  const lineByTransactionId = mapByKey(statementLines, (line) => line.providerTransactionId)
-  const lineByReference = mapByKey(statementLines, (line) => line.providerReference)
+  const marked = statementLines.filter(line => line.direction === "CREDIT" && line.metadata && typeof line.metadata === "object"
+    && !Array.isArray(line.metadata) && line.metadata.bankReturn && typeof line.metadata.bankReturn === "object" && !Array.isArray(line.metadata.bankReturn))
+  const bankFiles = marked.length ? await tx.statementFile.findMany({ where: { organizationId: input.organizationId,
+    providerAccountId: providerAccount.id, sourceType: "BANK_STATEMENT", id: { in: [...new Set(marked.map(line => line.statementFileId))] } },
+    select: { id: true } }) : []
+  const fileIds = new Set(bankFiles.map(file => file.id))
+  const returned = new Set(marked.filter(line => fileIds.has(line.statementFileId)).map(line => line.id))
+  const ordinaryLines = statementLines.filter(line => !returned.has(line.id))
+  const lineByTransactionId = mapByKey(ordinaryLines, (line) => line.providerTransactionId)
+  const lineByReference = mapByKey(ordinaryLines, (line) => line.providerReference)
   const matchedEventIds = new Set<string>()
   const matchedLineIds = new Set<string>()
   const matchedTransactionIds = new Set<string>()
   // Resolve all claims before choosing a match: query order must not decide
   // which internal payment receives shared external evidence.
-  const candidates = transactions.map(transaction => ({
-    transaction,
-    events: candidatesFor(eventByTransactionId, eventByReference, transaction),
-    lines: candidatesFor(lineByTransactionId, lineByReference, transaction),
-  }))
+  const candidates = transactions.map(transaction => {
+    const directEvents = candidatesFor(eventByTransactionId, eventByReference, transaction)
+    const directLines = candidatesFor(lineByTransactionId, lineByReference, transaction)
+    // A payment with just one identifier can miss a competing claim on its
+    // candidate's other identifier. Discover those rows for review only.
+    const id = key(transaction.providerTransactionId)
+    const reference = key(transaction.providerReference)
+    if ((id && reference) || directEvents.length > 1 || directLines.length > 1 || (!directEvents.length && !directLines.length)) {
+      return { transaction, events: directEvents, lines: directLines, indirect: false }
+    }
+    const identity = {
+      providerTransactionId: id ?? key(directEvents[0]?.providerTransactionId) ?? key(directLines[0]?.providerTransactionId),
+      providerReference: reference ?? key(directEvents[0]?.providerReference) ?? key(directLines[0]?.providerReference),
+    }
+    const events = candidatesFor(eventByTransactionId, eventByReference, identity)
+    const lines = candidatesFor(lineByTransactionId, lineByReference, identity)
+    return { transaction, events, lines, indirect: events.length > directEvents.length || lines.length > directLines.length }
+  })
   const eventClaims = new Map<string, number>()
   const lineClaims = new Map<string, number>()
   for (const candidate of candidates) {
@@ -314,7 +340,7 @@ export async function reconcileUnallocatedSourcesInTx(tx: Prisma.TransactionClie
   let suspenseCount = 0
   let suspenseAmount = new Prisma.Decimal(0)
 
-  for (const { transaction, events, lines } of candidates) {
+  for (const { transaction, events, lines, indirect } of candidates) {
     const event = events.length === 1 ? events[0] : undefined
     const line = lines.length === 1 ? lines[0] : undefined
     const ambiguous = touchesRetained(transaction) || events.some(touchesRetained) || lines.some(touchesRetained)
@@ -324,8 +350,17 @@ export async function reconcileUnallocatedSourcesInTx(tx: Prisma.TransactionClie
 
     const externalAmount = event?.amount ?? line?.amount
     const externalCurrency = event?.currencyCode ?? line?.currencyCode ?? transaction.currencyCode
+    // A shared reference is a fallback when an ID is absent. It cannot
+    // override a contradiction, including one between the two external rows.
+    const conflictingId = conflictingKeys(transaction.providerTransactionId, event?.providerTransactionId, line?.providerTransactionId)
+    const conflictingReference = conflictingKeys(transaction.providerReference, event?.providerReference, line?.providerReference)
+    const unconfirmedOutcome = event && !isFinalProviderSuccess(providerAccount.providerCode, event.eventType)
     const mismatchReasons = [
       ambiguous ? "AMBIGUOUS_EXTERNAL_EVIDENCE" : null,
+      indirect ? "INDIRECT_EXTERNAL_EVIDENCE" : null,
+      conflictingId ? "PROVIDER_TRANSACTION_ID_CONFLICT" : null,
+      conflictingReference ? "PROVIDER_REFERENCE_CONFLICT" : null,
+      unconfirmedOutcome ? "PROVIDER_EVENT_OUTCOME" : null,
       event?.amount !== null && event?.amount !== undefined && !sameAmount(transaction.amount, event.amount)
         ? "PROVIDER_EVENT_AMOUNT"
         : null,
@@ -352,7 +387,7 @@ export async function reconcileUnallocatedSourcesInTx(tx: Prisma.TransactionClie
     if (mismatchReasons.length > 0) {
       const exceptionType = ambiguous ? PaymentExceptionType.DUPLICATE_PROVIDER_REFERENCE
         : mismatchReasons.includes("PROVIDER_EVENT_SIGNATURE") ? PaymentExceptionType.SIGNATURE_FAILURE
-        : mismatchReasons.some(reason => reason.endsWith("_DIRECTION"))
+        : indirect || conflictingId || conflictingReference || unconfirmedOutcome || mismatchReasons.some(reason => reason.endsWith("_DIRECTION"))
           ? PaymentExceptionType.MANUAL_REVIEW_REQUIRED : PaymentExceptionType.AMOUNT_MISMATCH
       await createExceptionAndSuspense(tx, {
         organizationId: input.organizationId,
@@ -492,7 +527,7 @@ export async function reconcileUnallocatedSourcesInTx(tx: Prisma.TransactionClie
       providerAccountId: providerAccount.id,
       reconciliationRunId: run.id,
       statementLineId: line.id,
-      type: touchesRetained(line) ? PaymentExceptionType.MANUAL_REVIEW_REQUIRED : PaymentExceptionType.MISSING_INTERNAL_PAYMENT,
+      type: returned.has(line.id) || touchesRetained(line) ? PaymentExceptionType.MANUAL_REVIEW_REQUIRED : PaymentExceptionType.MISSING_INTERNAL_PAYMENT,
       severity: ExceptionSeverity.HIGH,
       amount: line.amount,
       currencyCode: line.currencyCode,
@@ -502,7 +537,7 @@ export async function reconcileUnallocatedSourcesInTx(tx: Prisma.TransactionClie
         providerTransactionId: line.providerTransactionId,
         providerReference: line.providerReference,
         fingerprint: line.fingerprint,
-        rule: touchesRetained(line) ? "ADDITIONAL_EVIDENCE_FOR_RETAINED_SOURCE" : "ORPHAN_STATEMENT_LINE",
+        rule: returned.has(line.id) ? "BANK_RETURN_FINANCE_REVIEW" : touchesRetained(line) ? "ADDITIONAL_EVIDENCE_FOR_RETAINED_SOURCE" : "ORPHAN_STATEMENT_LINE",
       },
       correlationId,
       now,
@@ -569,11 +604,12 @@ export async function runPaymentReconciliation(
         select: {
           id: true,
           paymentRailId: true,
+          providerCode: true,
           currencyCode: true,
           status: true,
           settlementLedgerAccountId: true,
           suspenseLedgerAccountId: true,
-          paymentRail: { select: { id: true, isActive: true } },
+          paymentRail: { select: { id: true, isActive: true, type: true } },
           settlementAccounts: {
             where: {
               approvalStatus: SettlementAccountApprovalStatus.APPROVED,
@@ -705,7 +741,11 @@ export async function runPaymentReconciliation(
       })
 
       await recordCloseCertificationInvalidationsForSourceInTx(tx, input.organizationId, {
-        sourceCode: "PAYMENT_RECONCILIATION_CREATED", sourceId: run.id, periodIds: affectedPeriodIds, correlationId,
+        sourceCode: "PAYMENT_RECONCILIATION_CREATED", sourceId: run.id, correlationId,
+        ...(providerAccount.paymentRail.type === "BANK_TRANSFER"
+          ? { periodId: input.accountingPeriodId ?? undefined, periodStart,
+            ...(exceptionCount || suspenseCount ? {} : { periodEnd: new Date(+periodEnd - 1) }) }
+          : { periodIds: affectedPeriodIds }),
         staleReason: "A reconciliation run was created; assess its source evidence and review status again.",
       }, { actorId: input.runById, now })
 

@@ -1,3 +1,5 @@
+import { purchasePermissions } from "@/config/permissions"
+import { ROLE_TEMPLATES } from "@/lib/permissions"
 import {
   derivePurchaseOrderCapabilities,
   derivePurchaseOrderCreateCapability,
@@ -25,6 +27,32 @@ function order(
 }
 
 describe("purchase-order server capability projection", () => {
+  it.each(["ADMIN", "SUPER_ADMIN"] as const)("gives the %s template explicit purchasing grants and the matching actions", (role) => {
+    const { permissions } = ROLE_TEMPLATES[role]
+    const actor = { userId: "reviewer", permissions }
+
+    expect(permissions).toEqual(expect.arrayContaining([...purchasePermissions]))
+    expect(derivePurchaseOrderCreateCapability(permissions).allowed).toBe(true)
+    expect(derivePurchaseOrderCapabilities(order("DRAFT"), actor)).toMatchObject({
+      edit: { allowed: true },
+      submit: { allowed: true },
+      cancel: { allowed: true },
+      archive: { allowed: true },
+      clone: { allowed: true },
+    })
+    expect(derivePurchaseOrderCapabilities(order("SUBMITTED"), actor).approve.allowed).toBe(true)
+    expect(derivePurchaseOrderCapabilities(order("APPROVED"), actor).receive.allowed).toBe(true)
+  })
+
+  it("projects the server's legacy grant and wildcard rules", () => {
+    const wildcardActor = { userId: "reviewer", permissions: ["*"] }
+
+    expect(derivePurchaseOrderCreateCapability(["CREATE_PURCHASE_ORDERS"]).allowed).toBe(true)
+    expect(derivePurchaseOrderCreateCapability(wildcardActor.permissions).allowed).toBe(false)
+    expect(derivePurchaseOrderCapabilities(order("SUBMITTED"), wildcardActor).approve.allowed).toBe(false)
+    expect(derivePurchaseOrderCapabilities(order("APPROVED"), wildcardActor).receive.allowed).toBe(true)
+  })
+
   it("does not offer approval when the requester is unknown", () => {
     expect(derivePurchaseOrderCapabilities(order("SUBMITTED", { createdById: null }), { userId: "checker", permissions: allMutationPermissions }).approve.allowed).toBe(false)
   })

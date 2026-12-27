@@ -1,5 +1,6 @@
 export const statementPortalCopy = {
   en: {
+    openInvoices: "Open invoice balance", availableCredit: "Available customer credit", netBalance: "Net customer balance",
     title: "Customer statement", language: "Language", loading: "Loading your statement…", unavailable: "Link unavailable",
     missing: "This statement link is incomplete. Ask the sender for the complete link.",
     denied: "This link is invalid, expired or revoked. Ask the sender for a new link.",
@@ -27,6 +28,7 @@ export const statementPortalCopy = {
     statuses: { open: "Open", current: "Current", overdue: "Overdue", partial: "Partially paid", settled: "Settled", cancelled: "Cancelled", voided: "Voided", OPEN: "Awaiting review", ACKNOWLEDGED: "Acknowledged", RESOLVED: "Resolved", REJECTED: "Rejected", CANCELLED: "Cancelled" } as Record<string, string>,
   },
   fr: {
+    openInvoices: "Solde des factures", availableCredit: "Crédit client disponible", netBalance: "Solde client net",
     title: "Relevé client", language: "Langue", loading: "Chargement du relevé…", unavailable: "Lien indisponible",
     missing: "Ce lien est incomplet. Demandez le lien complet à l’expéditeur.",
     denied: "Ce lien est invalide, expiré ou révoqué. Demandez un nouveau lien à l’expéditeur.",

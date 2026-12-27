@@ -13,10 +13,9 @@ import { observeModuleAccess } from "@/services/modules/module-entitlement.servi
 import { apHistoryFiltersSchema } from "@/services/purchasing/ap-history.schemas";
 import {
   readAPHistory,
-  type APHistoryResult,
 } from "@/services/purchasing/ap-history.service";
 
-export type { APHistoryResult };
+export type APHistoryResult = import("@/services/purchasing/ap-history.service").APHistoryResult;
 
 const historyReadActionSchema = z
   .object({ filters: apHistoryFiltersSchema.optional() })

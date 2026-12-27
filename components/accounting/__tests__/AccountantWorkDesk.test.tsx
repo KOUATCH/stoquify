@@ -9,6 +9,8 @@ import { accountantWorkDeskCopy as copy } from "../accountant-work-desk-copy"
 jest.mock("@/actions/accounting/accountant-work-desk.actions", () => ({ getAccountantWorkDeskAction: jest.fn(), getAccountantWorkDetailAction: jest.fn(), acceptAccountantWorkItemAction: jest.fn() }))
 jest.mock("@/actions/security/step-up-auth.actions", () => ({ stepUpWithPasswordAction: jest.fn() }))
 jest.mock("../DelegatedEvidenceDesk", () => ({ DelegatedEvidenceDesk: () => <div>Delegated request composer</div> }))
+jest.mock("../ObligationRegister", () => ({ ObligationRegister: () => null }))
+jest.mock("../AccountantNotificationHistory", () => ({ AccountantNotificationHistory: () => null }))
 jest.mock("next/link", () => ({ __esModule: true, default: ({ children, href, ...props }: any) => <a href={href} {...props}>{children}</a> }))
 const list = getAccountantWorkDeskAction as jest.Mock
 const detail = getAccountantWorkDetailAction as jest.Mock
@@ -42,6 +44,21 @@ beforeEach(() => {
   Object.defineProperty(global.crypto, "randomUUID", { configurable: true, value: jest.fn(() => "stable-command-id") })
   list.mockResolvedValue(result)
   detail.mockResolvedValue({ success: true, data: detailData })
+})
+
+it.each(["en", "fr"] as const)("returns %s close focus to the review button that opened the evidence", async locale => {
+  render(<AccountantWorkDesk locale={locale} />)
+  const review = await screen.findByRole("button", { name: `${copy[locale].review}: Client A, September` })
+  review.focus()
+  fireEvent.click(review)
+  expect(await screen.findByRole("heading", { name: `${copy[locale].review} — September` })).toHaveFocus()
+
+  const close = screen.getByRole("button", { name: copy[locale].close })
+  close.focus()
+  fireEvent.click(close)
+
+  expect(screen.queryByText("Statement supplied")).not.toBeInTheDocument()
+  expect(review).toHaveFocus()
 })
 
 it.each(["en", "fr"] as const)("retains %s refresh focus and prevents duplicate loads while pending", async locale => {
@@ -123,6 +140,8 @@ it("confirms identity in place without automatically resubmitting or changing th
   expect(screen.getByRole("button", { name: "Accept evidence response" })).toHaveFocus()
   fireEvent.click(screen.getByRole("button", { name: "Accept evidence response" }))
   expect(await screen.findByText(/Evidence response accepted/)).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: /Review response: Client A/ })).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: copy.en.refresh })).toHaveFocus()
   expect(accept.mock.calls[0][0]).toEqual(accept.mock.calls[1][0])
 })
 it("shows unanswered requests and processed notification uncertainty without an acceptance button", async () => {

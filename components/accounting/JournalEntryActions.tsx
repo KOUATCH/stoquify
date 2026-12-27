@@ -70,7 +70,8 @@ function JournalEntryTrigger(props: Props) {
   const key = commandKey(props)
   const copy = getJournalWorkflowCopy(props.locale).actions
   const label = props.operation === "reverse" ? copy.reverse : copy.post
-  const register = useCallback((element: HTMLButtonElement | null) => workflow.registerTrigger(key, element), [workflow.registerTrigger, key])
+  const { registerTrigger } = workflow
+  const register = useCallback((element: HTMLButtonElement | null) => registerTrigger(key, element), [registerTrigger, key])
   return <div className="min-w-0" data-journal-entry-action={props.entryId}>
     <Button ref={register} type="button" variant="outline" size="sm" disabled={!ready || workflow.completed.has(key)} aria-busy={!ready}
       className="dashboard-button-secondary min-h-9 whitespace-normal" aria-label={`${label} — ${props.entryNumber}`}

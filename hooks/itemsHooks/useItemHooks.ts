@@ -3,7 +3,7 @@
 import { createItemAction } from '@/actions/item/items';
 // import { createItemAction } from '@/actions/item/createItem';
 import { deleteItemAction, getItemAction, updateItemBasicInfoAction, updateItemDetailsAction, updateItemPricingAction, updateItemRelationsAction, updateItemStockAction, updateItemTrackingAction } from '@/actions/item/items';
-import { listItemsAction, PaginatedItems } from '@/actions/item/listItemsAction';
+import { listItemsAction, type PaginatedItems } from '@/actions/item/listItemsAction';
 // import type { ItemWithRelations, PaginatedItems } from '@/actions/item'
 // import {
 //   createItemAction,
@@ -18,7 +18,7 @@ import { listItemsAction, PaginatedItems } from '@/actions/item/listItemsAction'
 //   updateItemTrackingAction,
 // } from '@/actions/item'
 import { itemKeys } from '@/lib/item/itemKeys';
-import { ItemWithRelations } from '@/lib/item/schemas';
+import type { ItemWithRelations } from '@/lib/item/schemas';
 import { useMutation, useQuery, useQueryClient, type UseMutationOptions, type UseQueryOptions } from '@tanstack/react-query';
 
 // Shared action result shape from server actions

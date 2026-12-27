@@ -2,7 +2,9 @@ import type { ReactNode } from "react"
 
 import { DashboardRouteState, type DashboardRouteStateKind } from "@/components/dashboard/DashboardRouteState"
 import { localizePath, pickLocale } from "@/i18n/routing"
+import { navigationLabel } from "@/lib/dashboard/presentation"
 import { RbacError, requireAllPermissions, requireAnyPermission, requirePermission } from "@/lib/security/rbac"
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
 import { observeModuleAccess } from "@/services/modules/module-entitlement.service"
 import type { RbacContext } from "@/lib/security/rbac"
 import type { Locale } from "@/types/bilingual"
@@ -28,6 +30,7 @@ type PurchaseOrdersRouteAccessResult =
       node: ReactNode
       reason: DashboardRouteStateKind
       locale: Locale
+      hasModuleRecovery?: boolean
     }
   | {
       kind: "allowed"
@@ -122,16 +125,28 @@ async function evaluatePurchaseOrdersRouteAccess(
     })
 
     if (moduleMode === "enforce" && !decision.allowed) {
+      const hasModuleRecovery = moduleRequirement.moduleSlug === "purchasing" &&
+        hasRbacPermission(context.permissions, "MANAGE_SYSTEM_SETTINGS")
+      const message = hasModuleRecovery
+        ? locale === "fr"
+          ? "Vérifiez la configuration du module Achats de votre organisation."
+          : "Review the Purchasing module settings for your organization."
+        : locale === "fr"
+          ? "L’accès actuel de votre organisation ne permet pas de consulter les commandes fournisseurs. Demandez à votre administrateur de vérifier la configuration."
+          : "Your organization’s current access does not allow purchase-order reads. Ask your administrator to review the configuration."
+
       return {
         kind: "blocked",
         reason: "locked_module",
         locale,
+        hasModuleRecovery,
         node: (
           <DashboardRouteState
             kind="locked_module"
             title={moduleRequirement.moduleLockedTitle ?? (locale === "fr" ? "Les achats sont indisponibles" : "Purchasing is not available")}
-            message={moduleRequirement.moduleLockedMessage ?? (locale === "fr" ? "L’accès actuel de votre organisation ne permet pas de consulter les commandes fournisseurs. Demandez à votre administrateur de vérifier la configuration." : "Your organization’s current access does not allow purchase-order reads. Ask your administrator to review the configuration.")}
-            primaryHref={localizePath("/dashboard", locale)}
+            message={moduleRequirement.moduleLockedMessage ?? message}
+            primaryHref={localizePath(hasModuleRecovery ? "/dashboard/settings/modules?module=purchasing" : "/dashboard", locale)}
+            primaryLabel={hasModuleRecovery ? navigationLabel("Review Purchasing Access", locale) : undefined}
           />
         ),
       }
@@ -161,7 +176,7 @@ export async function withPurchaseOrdersSurfaceAccess({
   const state = await evaluatePurchaseOrdersRouteAccess(surface, params, permissionOptions)
 
   if (state.kind === "blocked") {
-    return onBlocked ? onBlocked(state.reason, state.locale) : state.node
+    return onBlocked && !state.hasModuleRecovery ? onBlocked(state.reason, state.locale) : state.node
   }
 
   return onAllowed(state.context, state.locale)

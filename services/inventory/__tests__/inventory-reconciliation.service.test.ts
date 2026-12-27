@@ -11,6 +11,8 @@ import { reconcileInventoryClass3 } from "../inventory-reconciliation.service";
 
 jest.mock("@/prisma/db", () => ({
   db: {
+    $transaction: jest.fn(),
+    $queryRaw: jest.fn(),
     accountingPeriod: { findFirst: jest.fn() },
     inventoryLevel: { count: jest.fn(), findMany: jest.fn() },
     journalEntryLine: {
@@ -31,6 +33,8 @@ jest.mock("@/prisma/db", () => ({
 }));
 
 const mockedDb = db as unknown as {
+  $transaction: jest.Mock;
+  $queryRaw: jest.Mock;
   accountingPeriod: { findFirst: jest.Mock };
   inventoryLevel: { count: jest.Mock; findMany: jest.Mock };
   journalEntryLine: {
@@ -104,6 +108,8 @@ function configurePassingPopulation() {
 describe("reconcileInventoryClass3", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockedDb.$transaction.mockImplementation(operation => operation({ ...db }));
+    mockedDb.$queryRaw.mockResolvedValue([{ installed: false }]);
     mockedDb.accountingPeriod.findFirst.mockResolvedValue({
       id: "period-1",
       startDate: periodStart,

@@ -123,10 +123,10 @@ export default function EnhancedLoginForm() {
   };
 
   return (
-    <AuthFormCard className="flex flex-col">
+    <AuthFormCard className="flex flex-col lg:[&>form]:my-auto">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-[#111a20] dark:text-white">{copy.title}</h1>
-        <p className="mt-2 text-sm leading-6 text-[#58707a] dark:text-[#9fb4bb]">{copy.subtitle}</p>
+        <h1 className="text-balance text-2xl font-semibold leading-tight tracking-tight text-[var(--auth-text)] sm:text-3xl">{copy.title}</h1>
+        <p className="mt-2 text-sm leading-6 text-[var(--auth-text-muted)]">{copy.subtitle}</p>
       </div>
 
       <form method="post" onSubmit={handleSubmit(onSubmit)}>
@@ -208,7 +208,7 @@ export default function EnhancedLoginForm() {
           ) : null}
         </div>
 
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-[#58707a] dark:text-[#9fb4bb]">
             <input
               type="checkbox"

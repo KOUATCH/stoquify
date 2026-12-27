@@ -11,6 +11,7 @@ import {
 } from "@prisma/client"
 
 import { db } from "@/prisma/db"
+import { assertStockReservationFloor } from "./stock-reservation-floor"
 import {
   ApplicationError,
   BusinessRuleError,
@@ -215,6 +216,7 @@ async function buildReversalPlans(
       })
     }
 
+    assertStockReservationFloor(level)
     const currentQuantityOnHand = decimal3(level.quantityOnHand)
     const currentQuantityAvailable = decimal3(level.quantityAvailable)
     const currentTotalValue = money(level.totalValue)
@@ -399,9 +401,18 @@ export async function reverseStockAdjustment(
       },
       include: {
         reversedByAdjustment: { select: { id: true } },
+        transferShortage: { select: { id: true } },
       },
     })
     if (!original) throw new NotFoundError("Stock adjustment not found.")
+    if (original.transferShortage) throw new BusinessRuleError("This transit write-off belongs to its transfer investigation. It cannot restore on-hand stock.")
+    if (original.type === "WRITE_OFF") {
+      // A generic reversal cannot restore agent custody, serial status or the charge balance.
+      const owner = { where: { organizationId: parsed.organizationId, adjustmentId: original.id }, select: { id: true } }
+      if (await tx.commercialAgentShortage.findUnique(owner) || await tx.commercialAgentChange.findUnique(owner)) {
+        throw new BusinessRuleError("This write-off belongs to a commercial agent decision. Review the stock and financial evidence together.")
+      }
+    }
     if (original.status !== AdjustmentStatus.COMPLETED) {
       throw new BusinessRuleError("Only completed stock adjustments can be reversed.")
     }

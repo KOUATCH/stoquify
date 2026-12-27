@@ -1,5 +1,5 @@
 "use client"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { stepUpWithPasswordAction } from "@/actions/security/step-up-auth.actions"
 import { listAdvisoryEngagementsAction } from "@/actions/accounting/advisory-outcomes.actions"
@@ -48,14 +48,15 @@ function PracticeForm({ clientOrganizationId, periodId, locale = "en" }: Props) 
   const [minutes, setMinutes] = useState(""), [workDate, setWorkDate] = useState(""), [amount, setAmount] = useState(""), [currency, setCurrency] = useState("XAF")
   const [reason, setReason] = useState(""), [advisory, setAdvisory] = useState(""), [rework, setRework] = useState("")
   const cohort = desk?.cohorts[0]
-  const resetForm = () => { setEditing(null); setKind("EFFORT"); setMinutes(""); setWorkDate(""); setAmount(""); setReason(""); setAdvisory(""); setRework(""); setAssigneeId("") }
-  const clear = () => { setDesk(null); setPending(null); setFresh(false); setPassword(""); resetForm() }
+  const resetForm = useCallback(() => { setEditing(null); setKind("EFFORT"); setMinutes(""); setWorkDate(""); setAmount(""); setReason(""); setAdvisory(""); setRework(""); setAssigneeId("") }, [])
+  const clear = useCallback(() => { setDesk(null); setPending(null); setFresh(false); setPassword(""); resetForm() }, [resetForm])
   useEffect(() => {
-    const hide = () => { if (document.hidden) { epoch.current++; clear(); setEngagements(null); setBusy(false); setMessage("") } }
-    const leave = () => { epoch.current++; clear(); setEngagements(null); setBusy(false); setMessage("") }
+    const invalidate = () => { epoch.current++ }
+    const leave = () => { invalidate(); clear(); setEngagements(null); setBusy(false); setMessage("") }
+    const hide = () => { if (document.hidden) leave() }
     document.addEventListener("visibilitychange", hide); window.addEventListener("pagehide", leave)
-    return () => { epoch.current++; document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", leave) }
-  }, [])
+    return () => { invalidate(); document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", leave) }
+  }, [clear])
   async function load(id?: string, nextMode = mode, includeEconomics = false) {
     const generation = ++epoch.current; clear(); setBusy(true); setMessage(""); setEconomics(includeEconomics); setMode(nextMode)
     try {

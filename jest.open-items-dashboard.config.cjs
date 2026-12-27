@@ -9,7 +9,7 @@ module.exports = {
   testMatch: [
     '**/APHistoryWorkbench.test.tsx', '**/AROpenItemsHistoryWorkbench.test.tsx',
     '**/open-items-navigation.test.ts', '**/ar-history.actions.test.ts', '**/ar-open-item-export.service.test.ts', '**/ap-history.service.test.ts', '**/ap-history-export.service.test.ts', '**/ap-history-export.actions.test.ts',
-    '**/open-items-dashboard.test.ts',
+    '**/open-items-dashboard.test.ts', '**/ar-portfolio-aging.test.ts',
     '**/open-items-dashboard.actions.test.ts',
     '**/finance-dashboard.actions.test.ts',
     '**/ap-history-financial.test.ts',
@@ -17,6 +17,7 @@ module.exports = {
     '**/OpenItemsDashboard.test.tsx',
     '**/PayablesPaymentActivity.test.tsx',
     '**/useOpenItemsDashboard.test.tsx',
+    '**/open-items-document-hydration.test.tsx',
     '**/useARHistoryScope.test.tsx',
     '**/open-items-collections.test.ts',
     '**/payables-workflow-dashboard.test.ts',

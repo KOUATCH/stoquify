@@ -42,3 +42,14 @@ it("preserves a separate valid activity period in safe return navigation", () =>
   expect(safeOpenItemsReturn(href, "en")).toContain("activityStart=2026-09-01&activityEnd=2026-10-12")
   expect(parseOpenItemsActivity(new URLSearchParams("activityStart=2026-02-31&activityEnd=2026-03-15"))).toBeUndefined()
 })
+
+it("restores both AR cutoffs and the forward cursor when returning from invoice history", () => {
+  const revision = "b".repeat(64)
+  const scope = { view: "receivables" as const, page: 2, revision, search: "clinic",
+    asOf: "2026-10-01T08:00:00.000Z", recordedThrough: "2026-10-05T12:30:00.000Z",
+    after: { dueDate: "2026-09-01T00:00:00.000Z", id: "invoice-3", page: 2, revision } }
+  const url = new URL(openItemsHistoryHref("en", scope, row), "https://local")
+  const back = safeOpenItemsReturn(url.searchParams.get("returnTo"), "en")!
+  expect(parseOpenItemsScope(new URL(back, "https://local").searchParams, "receivables")).toMatchObject(scope)
+  expect(openItemsHref("en", { ...scope, view: "payables" })).not.toMatch(/asOf|recordedThrough|after=/)
+})

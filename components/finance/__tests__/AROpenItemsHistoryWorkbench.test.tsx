@@ -1,7 +1,13 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom"
+jest.mock("@/actions/finance/collections-followup.actions", () => ({ listCollectionsFollowupsAction: jest.fn(), readCollectionsFollowupAction: jest.fn(), saveCollectionsFollowupAction: jest.fn() }))
+jest.mock("@/actions/security/step-up-auth.actions", () => ({ stepUpWithPasswordAction: jest.fn() }))
 jest.mock("@/components/finance/OpenItemsReturnLink", () => ({ OpenItemsReturnLink: () => null }))
 jest.mock("@/components/finance/CustomerSettlementControls", () => ({ CustomerSettlementControls: jest.fn(() => <div>Controlled current payments</div>) }))
+jest.mock("@/actions/finance/customer-receipt-credit.actions", () => ({
+  readCustomerReceiptCreditAction: jest.fn(async scope => ({ success: true, data: { ...scope, view: { enabled: false, canPropose: false, credits: [] } } })),
+  listPendingCustomerReceiptCreditsAction: jest.fn(), saveCustomerReceiptCreditAction: jest.fn(),
+}))
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { AROpenItemsHistoryWorkbench } from "../AROpenItemsHistoryWorkbench"
 import type { AROpenItem } from "@/services/accounting/ar-open-item.service"
@@ -41,9 +47,24 @@ const mockWorkbench = {
 
 afterEach(() => {
   items[0].evidenceGrade = "operational"
+  items[0].orderNumber = null
+  items[1].orderNumber = null
   mockWorkbench.selectedRowId = null
   mockWorkbench.isError = false
   mockWorkbench.filters.dateTo = undefined
+})
+
+it("opens the selected invoice by its own number when two invoices share an order", () => {
+  items[0].orderNumber = items[1].orderNumber = "DO-7"
+  mockWorkbench.selectedRowId = items[1].referenceId
+  const { container } = render(<AROpenItemsHistoryWorkbench />)
+  const cards = container.querySelectorAll<HTMLElement>("[data-table-mobile-row]")
+  expect(within(cards[0]).getByText("INV-0")).toBeInTheDocument()
+  expect(within(cards[1]).getByText("INV-1")).toBeInTheDocument()
+  const drawer = within(screen.getByRole("dialog"))
+  expect(drawer.getByRole("heading", { name: "INV-1" })).toBeInTheDocument()
+  expect(drawer.getByText(/DO-7/)).toBeInTheDocument()
+  expect(jest.requireMock("@/components/finance/CustomerSettlementControls").CustomerSettlementControls.mock.lastCall[0].referenceId).toBe(items[1].referenceId)
 })
 
 it.each([
@@ -80,6 +101,27 @@ it("does not show stale rows when the history read fails", () => {
   render(<AROpenItemsHistoryWorkbench />)
   expect(screen.getByText("states.errorTitle")).toBeInTheDocument()
   expect(screen.queryByRole("table")).not.toBeInTheDocument()
+})
+
+it("distinguishes applied and undone customer credit from cash and merchandise credits in a historical invoice", () => {
+  const previous = items[0]
+  const date = "2026-09-01T12:00:00Z"
+  items[0] = { ...previous, paidAmount: "4.00", creditedAmount: "2.00", appliedCustomerCreditAmount: "10.00",
+    allocations: ["APPLY","UNDO"].map((operation, index) => ({
+      ledgerEntryId: String(index), type: "PAYMENT", amount: "10.00", entryDate: date, recordedAt: date,
+      description: "Credit movement", receiptCreditOperation: operation as "APPLY" | "UNDO",
+    })) }
+  mockWorkbench.selectedRowId = items[0].referenceId
+  mockWorkbench.filters.dateTo = "2026-09-02"
+  try {
+    render(<AROpenItemsHistoryWorkbench/>)
+    const drawer = within(screen.getByRole("dialog"))
+    expect(drawer.getByText("Cash collected")).toBeInTheDocument()
+    expect(drawer.getByText("Customer credits")).toBeInTheDocument()
+    expect(drawer.getAllByText("Applied customer credit")).toHaveLength(2)
+    expect(drawer.getByText("Credit application undone")).toBeInTheDocument()
+    expect(drawer.queryByText("allocationTypes.PAYMENT")).not.toBeInTheDocument()
+  } finally { items[0] = previous }
 })
 
 it("offers current payment controls in invoice details but keeps as-of history read-only", () => {

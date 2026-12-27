@@ -20,6 +20,13 @@ function item(levels: { quantity: number; value: number; reserved?: number; reor
 }
 
 describe("inventory list summaries", () => {
+  it("includes held carrying cost while valuing potential profit on saleable stock only", () => {
+    const row = item([{ quantity: 1, value: 8 }])
+    const expected = { stock: 1, available: 1, value: 108, potentialProfit: 4 }
+    expect(getItemInventorySummary({ ...row, inventoryLevels: [{ ...row.inventoryLevels[0], quarantinedValue: 100 }] })).toMatchObject(expected)
+    expect(getItemInventorySummary({ ...row, siteStockSummary: { stock: 1, available: 1, reserved: 0, value: 108,
+      quarantinedValue: 100, normalCount: 1, lowStockCount: 0, outOfStockCount: 0, siteCount: 1 } })).toMatchObject(expected)
+  })
   it("includes every location and values stock from its actual valuation rather than catalog price", () => {
     const summary = getItemInventorySummary(item([
       { quantity: 99, value: 495, reserved: 3 },
@@ -60,4 +67,12 @@ describe("inventory list summaries", () => {
     })
     expect(summarizeInventoryItems([])).toEqual({ totalValue: 0, totalProfit: 0, lowStockCount: 0, outOfStockCount: 0 })
   })
+})
+
+it("uses the server totals when a site's inventory preview is paginated", () => {
+  const preview = item([{quantity: 1, value: 100}])
+  const summary = getItemInventorySummary({ ...preview, siteStockSummary: {
+    stock: 111, available: 99, reserved: 12, value: 1000, normalCount: 103, lowStockCount: 2, outOfStockCount: 1, siteCount: 106,
+  } })
+  expect(summary).toMatchObject({stock: 111, available: 99, reserved: 12, value: 1000})
 })

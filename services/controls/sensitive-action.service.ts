@@ -27,6 +27,7 @@ export type SensitiveActionId =
   | "inventory.history.export"
   | "customers.export"
   | "supplier.bank-change.approve"
+  | "supplier.bank-change.reject"
   | "supplier.payment.approve"
   | "supplier.payment.release"
   | "customer.settlement.collect"
@@ -280,6 +281,16 @@ export const SENSITIVE_ACTION_POLICIES: Record<SensitiveActionId, SensitiveActio
       "self_approval_attempt",
       "payment_after_bank_change",
     ],
+  },
+  "supplier.bank-change.reject": {
+    action: "supplier.bank-change.reject",
+    permission: "purchasing.supplier.bank.approve",
+    riskTier: "critical",
+    requiredAssurance: "L1",
+    freshAuthMaxAgeSeconds: 300,
+    blockSelfApproval: true,
+    auditAction: "SUPPLIER_BANK_CHANGE_REJECT_CONTROL",
+    detectorSignals: ["supplier_bank_change_rejection", "self_approval_attempt"],
   },
   "supplier.payment.approve": {
     action: "supplier.payment.approve",

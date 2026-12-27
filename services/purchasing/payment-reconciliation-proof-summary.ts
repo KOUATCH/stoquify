@@ -28,12 +28,12 @@ export async function readSupplierPaymentReconciliationProofsInTx(
   if (closeScope && closeScope.organizationId !== organizationId) throw new ConflictError("Supplier payment close scope belongs to another organization.")
   const [terminal, confirmed] = await Promise.all([
     tx.paymentException.findMany({
-      where: { ...(closeScope ? closeExceptionWhere(closeScope) : {}), organizationId, sourceType: "SUPPLIER_PAYMENT", type: "MISSING_STATEMENT_LINE", status: { in: ["RESOLVED", "DISMISSED"] } },
+      where: { ...(closeScope ? closeExceptionWhere(closeScope) : {}), organizationId, sourceType: "SUPPLIER_PAYMENT", AND:[{ OR:[{type:"MISSING_STATEMENT_LINE"},{type:"MANUAL_REVIEW_REQUIRED",metadata:{path:["reconciliationStatus"],equals:"AWAITING_CASH_VOUCHER"}}] }], status: { in: ["RESOLVED", "DISMISSED"] } },
       select: { id: true, sourceId: true, paymentTransactionId: true }, orderBy: { id: "asc" },
     }),
     tx.paymentTransaction.findMany({
       where: { ...(closeScope ? closePaymentWhere(closeScope) : {}), organizationId, sourceType: "SUPPLIER_PAYMENT", state: { in: ["CONFIRMED", "SETTLED"] } },
-      select: { id: true, sourceId: true, paymentExceptions: { select: { id: true, organizationId: true, sourceType: true, sourceId: true, type: true, status: true } } },
+      select: { id: true, sourceId: true, paymentExceptions: { select: { id: true, organizationId: true, sourceType: true, sourceId: true, type: true, metadata:true, status: true } } },
       orderBy: { id: "asc" },
     }),
   ])
@@ -44,7 +44,7 @@ export async function readSupplierPaymentReconciliationProofsInTx(
   }
   for (const payment of confirmed) {
     const obligations = payment.paymentExceptions.filter(row => row.organizationId === organizationId
-      && row.sourceType === "SUPPLIER_PAYMENT" && row.sourceId === payment.sourceId && row.type === "MISSING_STATEMENT_LINE")
+      && row.sourceType === "SUPPLIER_PAYMENT" && row.sourceId === payment.sourceId && (row.type === "MISSING_STATEMENT_LINE" || row.type==="MANUAL_REVIEW_REQUIRED" && row.metadata && typeof row.metadata==="object" && !Array.isArray(row.metadata) && row.metadata.reconciliationStatus==="AWAITING_CASH_VOUCHER"))
     if (!payment.sourceId || obligations.length !== 1 || payment.paymentExceptions.some(row => row.organizationId !== organizationId)) {
       throw new ConflictError("Confirmed supplier payment is missing its original reconciliation obligation.")
     }

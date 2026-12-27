@@ -85,6 +85,8 @@ const EXPLICIT_PERMISSION_RISKS = {
   "payments.reconciliation.certificate.export": "crit",
   "payments.export": "crit",
   "purchasing.ap.invoice.post": "high",
+  "purchasing.ap.invoice.prepare": "high",
+  "purchasing.ap.invoice.approve": "high",
   "purchasing.returns.post": "high",
   "purchasing.ap.credit.post": "crit",
   "purchasing.ap.match.review": "high",
@@ -124,6 +126,7 @@ const EXPLICIT_PERMISSION_RISKS = {
   "controls.audit.read": "high",
   "fraud.cases.manage": "crit",
   "inventory.adjust.approve": "crit",
+  "inventory.replenishment.manage": "high",
   "inventory.transfer.approve": "crit",
   "pos.cash.adjust": "crit",
   "pos.sale.refund": "crit",
@@ -463,6 +466,15 @@ export function permissionCandidates(permission: string): string[] {
   const canonicalAliases = reverseAliases[permission] ?? []
   for (const alias of canonicalAliases) {
     candidates.add(alias)
+  }
+
+  // Existing invoice-post grants historically allowed both operations. New
+  // granular grants never imply that broader grant or its recovery authority.
+  if (permission === "purchasing.ap.invoice.prepare" || permission === "purchasing.ap.invoice.approve") {
+    candidates.add("purchasing.ap.invoice.post")
+    for (const alias of PERMISSION_ALIASES["purchasing.ap.invoice.post"]) candidates.add(alias)
+    candidates.add("POST_INVOICE")
+    return [...candidates]
   }
 
   const generated = uppercaseCandidate(permission)

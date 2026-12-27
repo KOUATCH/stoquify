@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client"
 import { BusinessRuleError, ConflictError } from "@/services/_shared/action-errors"
 import { loadReconciliationExceptionLinkSourceInTx } from "./payment-exception-source-evidence"
+import { isFinalProviderSuccess } from "./payment-provider-outcome"
 import { loadAdditionalSourcesReceiptInTx } from "./reconciliation-run-preparation-evidence"
 import { suspenseEvidenceHash, suspenseMetadata } from "./payment-suspense-evidence"
 
@@ -28,8 +29,13 @@ export async function loadCorroboratingSourceInTx(tx: Tx, organizationId: string
 
   async function external(eventId: string | null, lineId: string | null) {
     if (eventId) {
-      const event = await tx.providerEvent.findFirst({ where: { ...scope, id: eventId } })
-      if (!event || !event.signatureValid || !["VERIFIED", "PROCESSED"].includes(event.status) || !event.rawPayloadHash
+      const evidence = await tx.providerEvent.findFirst({ where: { ...scope, id: eventId, providerAccount: { organizationId } },
+        include: { providerAccount: { select: { providerCode: true } } } })
+      if (!evidence) throw reviewRequired()
+      // Keep the historical source hash bound to the original event fields.
+      const { providerAccount, ...event } = evidence
+      if (!isFinalProviderSuccess(providerAccount.providerCode, event.eventType)
+        || !event.signatureValid || !["VERIFIED", "PROCESSED"].includes(event.status) || !event.rawPayloadHash
         || !event.occurredAt || event.occurredAt < run.periodStart || event.occurredAt >= run.periodEnd) throw reviewRequired()
       return { row: event, file: null, direction: event.direction }
     }
@@ -49,11 +55,13 @@ export async function loadCorroboratingSourceInTx(tx: Tx, organizationId: string
   const payment = payments[0]
   if (!["CONFIRMED", "SETTLED"].includes(payment.state) || payment.amount.lte(0) || !payment.occurredAt
     || payment.occurredAt < run.periodStart || payment.occurredAt >= run.periodEnd) throw reviewRequired()
+  const references = new Set([normalized(payment.providerReference)].filter(Boolean))
   function assertAgrees(value: typeof source) {
+    const reference = normalized(value.row.providerReference)
+    if (reference) references.add(reference)
     if (normalized(value.row.providerTransactionId) !== transactionId || !value.row.amount?.eq(payment.amount)
       || normalized(value.row.currencyCode) !== normalized(payment.currencyCode) || value.direction !== payment.direction
-      || (normalized(value.row.providerReference) !== null && normalized(payment.providerReference) !== null
-        && normalized(value.row.providerReference) !== normalized(payment.providerReference))) throw reviewRequired()
+      || references.size > 1) throw reviewRequired()
   }
   assertAgrees(source)
   const matches = await tx.matchRecord.findMany({ where: { ...scope, paymentTransactionId: payment.id } })

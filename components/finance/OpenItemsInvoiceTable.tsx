@@ -1,11 +1,11 @@
 "use client"
 
-import { getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { getCoreRowModel, useReactTable, type PaginationState } from "@tanstack/react-table"
 import { DataTablePagination } from "@/components/DataTableComponents/DataTablePagination"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import type { OpenItemsDashboard, OpenItemsScope } from "@/services/finance/open-items-dashboard.contract"
 import { formatSalesDecimal } from "@/lib/analytics/sales-performance-scope"
-import { openItemsHistoryHref, openItemsWorkflowLinks, type OpenItemsActivityPeriod } from "@/lib/finance/open-items-navigation"
+import { openItemsHref, openItemsHistoryHref, openItemsWorkflowLinks, type OpenItemsActivityPeriod } from "@/lib/finance/open-items-navigation"
 import { OpenItemDetails } from "./OpenItemsExplorer"
 
 export function OpenItemsInvoiceTable({ report, scope, locale, pending, onChange, canHistory, permissions, period }: {
@@ -16,6 +16,14 @@ export function OpenItemsInvoiceTable({ report, scope, locale, pending, onChange
   const title = fr ? "Factures restant à régler" : "Outstanding invoices"
   const unavailable = fr ? "Indisponible" : "Unavailable"
   const pagination = { pageIndex: report.records.page - 1, pageSize: report.records.pageSize }
+  function scopeForPage(next: PaginationState): OpenItemsScope {
+    const resized = next.pageSize !== pagination.pageSize
+    const { after: _oldCursor, ...pageScope } = scope
+    const cursor = !resized && next.pageIndex === pagination.pageIndex + 1 ? report.records.nextCursor : undefined
+    return { ...pageScope, ...(cursor ? { after: cursor } : {}), page: resized ? 1 : next.pageIndex + 1,
+      ...(resized ? { pageSize: next.pageSize as 10 | 25 | 50 } : {}),
+      revision: resized ? undefined : report.revision }
+  }
   const table = useReactTable({
     data: report.records.rows, columns: [], getRowId: row => row.id, getCoreRowModel: getCoreRowModel(),
     manualPagination: true, autoResetPageIndex: false,
@@ -24,12 +32,12 @@ export function OpenItemsInvoiceTable({ report, scope, locale, pending, onChange
     onPaginationChange: updater => {
       if (pending) return
       const next = typeof updater === "function" ? updater(pagination) : updater
-      const resized = next.pageSize !== pagination.pageSize
-      onChange({ ...scope, page: resized ? 1 : next.pageIndex + 1,
-        ...(resized ? { pageSize: next.pageSize as 10 | 25 | 50 } : {}),
-        revision: resized ? undefined : report.revision })
+      onChange(scopeForPage(next))
     },
   })
+  const nextPageLink = scope.view === "receivables" && table.getCanNextPage()
+    ? { href: openItemsHref(locale, scopeForPage({ ...pagination, pageIndex: pagination.pageIndex + 1 }), period), enhance: !pending }
+    : undefined
   const buckets = fr
     ? { current: "Sans retard", "1-30": "1–30 jours", "31-60": "31–60 jours", "61-90": "61–90 jours", "90+": "90+ jours", unknown: "Échéance indisponible" }
     : { current: "Not overdue", "1-30": "1–30 days", "31-60": "31–60 days", "61-90": "61–90 days", "90+": "90+ days", unknown: "Due date unavailable" }
@@ -54,7 +62,7 @@ export function OpenItemsInvoiceTable({ report, scope, locale, pending, onChange
     </div>
     <p className="text-sm text-[var(--dash-text-soft)]" aria-live="polite">{report.records.total} {fr ? "factures correspondantes" : "matching invoices"}</p>
     <nav aria-label={`${title} — pagination`}><fieldset disabled={pending} className="min-w-0">
-      <DataTablePagination table={table} variant="landing" locale={locale} showSelectionCount={false} pageSizeOptions={[10, 25, 50]} />
+      <DataTablePagination table={table} variant="landing" locale={locale} showSelectionCount={false} pageSizeOptions={[10, 25, 50]} nextPageLink={nextPageLink} />
     </fieldset></nav>
   </div>
 }

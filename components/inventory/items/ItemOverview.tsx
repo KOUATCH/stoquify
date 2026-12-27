@@ -3,16 +3,25 @@ import { ArrowLeft, ArrowLeftRight, ArrowRight, Clock3, Info, LockKeyhole, MapPi
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { ItemOverview as ItemOverviewData } from "@/services/item/item-overview.service"
+import { SiteSupplyProjection } from "./SiteSupplyProjection"
+import { SiteReorderPointEditor } from "./SiteReorderPointEditor"
 import type { Locale } from "@/types/bilingual"
 
-export function ItemOverview({ item, locale, canEdit, canViewSuppliers, canViewMovements }: {
+export function ItemOverview({ item, locale, canEdit, canViewSuppliers, canViewMovements, organizationId, showProjectedSupply = false }: {
   item: ItemOverviewData
   locale: Locale
+  organizationId?: string
+  showProjectedSupply?: boolean
   canEdit: boolean
   canViewSuppliers: boolean
   canViewMovements: boolean
 }) {
   const fr = locale === "fr"
+  const status = fr ? { NORMAL: "Normal", LOW: "Stock faible", STOCKOUT: "Rupture de stock" }
+    : { NORMAL: "Normal", LOW: "Low stock", STOCKOUT: "Stockout" }
+  const thresholdSource = fr
+    ? { ITEM_DEFAULT: "Seuil de l’article", SITE_OVERRIDE: "Seuil du site", LEGACY_SITE: "Ancien seuil du site", LEGACY_ZERO: "Ancien seuil à zéro, origine non confirmée" }
+    : { ITEM_DEFAULT: "Item default", SITE_OVERRIDE: "Site override", LEGACY_SITE: "Previous site threshold", LEGACY_ZERO: "Historical zero, origin unconfirmed" }
   const date = (value: string) => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(value)) + " UTC"
   const quantity = (value: string | null) => value === null ? (fr ? "Inconnu" : "Unknown") : new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }).format(Number(value))
   const stateLabels = fr
@@ -105,6 +114,13 @@ export function ItemOverview({ item, locale, canEdit, canViewSuppliers, canViewM
                   {metric.value !== null && item.unit && <dd className="break-words text-xs text-[var(--dash-text-faint)]">{item.unit}</dd>}
                 </div>)}
               </dl>
+              {location.shortage && <div className="border-t border-[var(--dash-border-subtle)] px-5 py-4">
+                <p className="font-medium">{status[location.shortage.status]}</p>
+                <p className="text-sm text-[var(--dash-text-soft)]">{fr ? "Seuil de réapprovisionnement" : "Reorder threshold"} · {quantity(String(location.shortage.threshold))} · {thresholdSource[location.shortage.source]}</p>
+                {organizationId && item.stock.canManageReorderPoint && item.status === "active" && location.levelId && location.policyRevision != null &&
+                  <SiteReorderPointEditor organizationId={organizationId} levelId={location.levelId} revision={location.policyRevision} shortage={location.shortage} locale={locale} />}
+              </div>}
+              {showProjectedSupply && organizationId && <SiteSupplyProjection key={JSON.stringify([organizationId,item.id,location.id])} organizationId={organizationId} itemId={item.id} locationId={location.id} locale={locale} unit={item.unit} canReview={item.stock.canManageReorderPoint === true} />}
               {location.updatedAt && <p className="border-t border-[var(--dash-border-subtle)] px-5 py-3 text-xs leading-5 text-[var(--dash-text-soft)]">{fr ? "Stock mis à jour : " : "Stock updated: "}<time dateTime={location.updatedAt}>{date(location.updatedAt)}</time></p>}
             </li>)}
           </ul>

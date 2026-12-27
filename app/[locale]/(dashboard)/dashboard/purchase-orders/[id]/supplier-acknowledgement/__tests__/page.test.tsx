@@ -32,6 +32,15 @@ it("localizes missing organization and module denial without an empty history", 
   permission.mockRejectedValueOnce(new RbacError("no organization", "NO_ACTIVE_ORG", 403)); const view = render(await Page({ params: Promise.resolve({ locale: "fr", id: "po" }) })); expect(screen.getByRole("heading", { name: fr.supplierPoAcknowledgement.buyerWorkbench.organizationTitle })).toBeVisible(); view.unmount()
   moduleAccess.mockResolvedValue({ allowed: false }); render(await Page({ params: Promise.resolve({ locale: "fr", id: "po" }) })); expect(screen.getByRole("heading", { name: fr.supplierPoAcknowledgement.buyerWorkbench.moduleTitle })).toBeVisible(); expect(read).not.toHaveBeenCalled()
 })
+it("offers Purchasing settings to an authorized module manager when the order is locked", async () => {
+  permission.mockResolvedValue({ orgId: "current-org", userId: "manager", permissions: ["purchases.orders.read", "MANAGE_SYSTEM_SETTINGS"] })
+  moduleAccess.mockResolvedValue({ allowed: false })
+
+  render(await Page({ params: Promise.resolve({ locale: "fr", id: "po" }) }))
+
+  expect(screen.getByRole("link", { name: "Vérifier l’accès aux achats" })).toHaveAttribute("href", "/fr/dashboard/settings/modules?module=purchasing")
+  expect(read).not.toHaveBeenCalled()
+})
 it.each([[new ForbiddenError(), "deniedTitle"], [new NotFoundError(), "missingTitle"]] as const)("handles a changed boundary between page guard and service", async (error, key) => {
   read.mockRejectedValue(error); render(await Page({ params: Promise.resolve({ locale: "fr", id: "po" }) })); expect(screen.getByRole("heading", { name: fr.supplierPoAcknowledgement.buyerWorkbench[key] })).toBeVisible(); expect(screen.queryByTestId("allowed-workbench")).not.toBeInTheDocument()
 })

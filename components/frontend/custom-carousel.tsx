@@ -1,5 +1,6 @@
 "use client";
 import { ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
+import Image from "next/image";
 import { useEffect, useState } from "react";
 
 const carouselItems = [
@@ -59,7 +60,10 @@ export default function CustomCarousel() {
               index === currentSlide ? "opacity-100" : "opacity-0"
             }`}
           >
-            <img
+            <Image
+              unoptimized
+              fill
+              loading="eager"
               src={item.image}
               alt={item.title}
               className="h-full w-full object-cover"

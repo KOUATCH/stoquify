@@ -205,6 +205,30 @@ function readinessSummaryIsReleaseReady(summary) {
   );
 }
 
+// Review the complete npm command chain as a unit. In particular, a pre/post
+// hook or migration hidden behind a compile alias must not pass the release check.
+// This checks wiring only. Promotion still verifies the artifact, digest and target.
+const SPLIT_RELEASE_COMMANDS = Object.freeze({
+  "build": "npm run release:secrets:preflight && npm run build:linted",
+  "build:linted": "npm run lint && npm run build:app",
+  "build:app": "node scripts/build-app-safe.js",
+  "build:app:next": "next build",
+  "lint": "eslint app actions components config hooks lib services --ext .js,.jsx,.ts,.tsx",
+  "release:secrets:preflight": "node scripts/release-secret-preflight.js --mode fail --release auto --out what-next/release-secret-preflight.md --json-out what-next/release-secret-preflight.json",
+  "release:artifact": "node scripts/release-artifact.cjs prepare",
+  "release:artifact:verify": "node scripts/release-artifact.cjs verify",
+  "release:schema:promote": "node scripts/promote-release-schema.cjs",
+  "prisma:migrate:deploy:safe": "node scripts/prisma-production-migration-gate.js --mode execute --environment auto --out what-next/prisma-migration-deployment-readiness.md --json-out what-next/prisma-migration-deployment-readiness.json"
+});
+
+function hasSeparateSchemaPromotion(scripts) {
+  return Object.entries(SPLIT_RELEASE_COMMANDS).every(([name, expected]) =>
+    scripts?.[name] === expected &&
+    !Object.hasOwn(scripts, "pre" + name) &&
+    !Object.hasOwn(scripts, "post" + name)
+  );
+}
+
 function buildReleaseEvidence(root = process.cwd(), options = {}) {
   const environment = options.environment || process.env;
   const releaseEnforced = releaseEnabled(
@@ -352,9 +376,7 @@ function buildReleaseEvidence(root = process.cwd(), options = {}) {
         packageSource.includes('"prisma:migration:safety:gate"') &&
         packageSource.includes('"prisma:migration:release:preflight"') &&
         packageSource.includes('"prisma:migrate:deploy:safe"') &&
-        String(packageJson.scripts?.build || "").includes(
-          "prisma:migrate:deploy:safe",
-        ) &&
+        hasSeparateSchemaPromotion(packageJson.scripts) &&
         policySource.includes("npm run prisma:migration:safety:gate") &&
         verifyReleaseSource.includes("prisma:migration:release:preflight"),
     },

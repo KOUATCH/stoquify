@@ -13,7 +13,9 @@ jest.mock("@/actions/pos/pos-activity-access", () => ({
 jest.mock("@/lib/security/rbac", () => ({ canUsePermission: jest.fn() }))
 jest.mock("@/prisma/db", () => ({ db: { pOSStation: { findFirst: jest.fn() } } }))
 jest.mock("@/actions/pos/sync.actions", () => ({ getOfflineSyncDashboardAction: jest.fn() }))
-jest.mock("@/services/pos/pos-activity-attention.service", () => ({ readPOSActivityAttention: jest.fn() }))
+jest.mock("@/services/pos/pos-activity-attention.service", () => ({
+  ...jest.requireActual("@/services/pos/pos-activity-attention.service"), readPOSActivityAttention: jest.fn(),
+}))
 
 const requireActivity = requirePOSActivity as jest.Mock
 const hasPermission = canUsePermission as jest.Mock
@@ -42,6 +44,12 @@ it("returns historical exceptions without attempting unauthorized offline access
   await expect(getPOSActivityAttentionAction(input)).resolves.toMatchObject({ success: true, data: { offline: null } })
   expect(loadAttention).toHaveBeenCalledWith({ organizationId: "organization", userId: "actor" }, input)
   expect(findRegister).not.toHaveBeenCalled()
+  expect(loadOffline).not.toHaveBeenCalled()
+})
+
+it("does not look up offline evidence when the register is outside the requested location", async () => {
+  findRegister.mockResolvedValue(null)
+  await expect(getPOSActivityAttentionAction(input)).resolves.toMatchObject({ success: true, data: { offline: { state: "unavailable" } } })
   expect(loadOffline).not.toHaveBeenCalled()
 })
 

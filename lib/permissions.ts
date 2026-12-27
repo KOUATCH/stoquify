@@ -1,3 +1,4 @@
+import { getAllPermissions as getCanonicalPermissions, purchasePermissions } from "../config/permissions";
 import {
     hasAllRbacPermissions,
     hasAnyRbacPermission,
@@ -336,7 +337,7 @@ export const ROLE_TEMPLATES = {
     name: 'Super Administrator',
     code: 'super_admin',
     description: 'Full system access with all permissions',
-    permissions: ['*', ...Object.values(PERMISSIONS)], // Wildcard + all individual permissions
+    permissions: [...new Set(['*', ...Object.values(PERMISSIONS), ...getCanonicalPermissions()])],
     hierarchy: 1,
   },
 
@@ -373,6 +374,7 @@ export const ROLE_TEMPLATES = {
       PERMISSIONS.UPDATE_PURCHASE_ORDERS,
       PERMISSIONS.APPROVE_PURCHASE_ORDERS,
       PERMISSIONS.VIEW_PURCHASE_REPORTS,
+      ...purchasePermissions,
       PERMISSIONS.CREATE_SALES_ORDERS,
       PERMISSIONS.READ_SALES_ORDERS,
       PERMISSIONS.UPDATE_SALES_ORDERS,

@@ -67,7 +67,8 @@ export function PurchaseReturnDialog({ organizationId, actorId, orderId, receipt
       const parsed = raw && raw.length <= 30000 ? purchaseReturnWorkbenchCommandSchema.safeParse(JSON.parse(raw)) : null
       if (parsed?.success && parsed.data.purchaseOrderId === orderId && parsed.data.goodsReceiptId === receiptId) setPending(parsed.data)
     } catch { /* Submitting requires available storage before mutation. */ }
-    return () => { generation.current++ }
+    const invalidate = () => { generation.current++ }
+    return invalidate
   }, [key, orderId, receiptId])
 
   async function show() {

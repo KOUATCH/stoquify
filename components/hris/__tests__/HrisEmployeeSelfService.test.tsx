@@ -126,9 +126,37 @@ describe("HrisEmployeeSelfService", () => {
       "/en/dashboard/payroll/payslips",
     )
     expect(screen.getByText("Leave request")).toBeInTheDocument()
+    expect(screen.getByText("Awaiting approval")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "How to request a change" })).toHaveAttribute(
+      "href",
+      "#payment-destination-change",
+    )
+    expect(screen.getByText(/Contact your organization’s payroll team/)).toBeInTheDocument()
 
     expect(document.body.textContent).not.toMatch(/other-employee-id|private-actor-id/)
     expect(document.body.textContent).not.toMatch(/1234567890121234/)
     expect(document.body.textContent).not.toMatch(/sha256:private-document-proof/)
+  })
+
+  it("explains the safe payroll handoff in French without representing approval as applied", () => {
+    const employee = model()
+    employee.paymentDestination.latestChange.status = "APPROVED"
+    employee.capabilities.paymentDestinationRequest.canRequest = false
+
+    render(
+      <HrisEmployeeSelfService
+        model={employee}
+        payslipsHref="/fr/dashboard/payroll/payslips"
+        locale="fr"
+      />,
+    )
+
+    expect(screen.getByText("Approuvée, en attente d’application")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Comment demander une modification" })).toHaveAttribute(
+      "href",
+      "#payment-destination-change",
+    )
+    expect(screen.getByText(/Utilisez le canal sécurisé/)).toBeInTheDocument()
+    expect(screen.queryByText("1234567890121234")).not.toBeInTheDocument()
   })
 })

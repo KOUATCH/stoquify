@@ -8,6 +8,7 @@ import CreatePurchaseOrderPage from "../page"
 import { getAuthenticatedUser } from "@/config/useAuth"
 import { createPurchaseOrder } from "@/actions/purchaseOrderWorkflow/purchaseOrderSystemAction"
 import { localizedRedirect } from "@/i18n/server-routing"
+import { purchaseOrderCreateRequestKey } from "@/components/purchase-orders/purchase-order-create-request-storage"
 let mockFormAction: (formData: FormData) => Promise<unknown>
 jest.mock("@/components/purchase-orders/DurableCreatePurchaseOrderForm", () => ({
   DurableCreatePurchaseOrderForm: ({ actorId, organizationId, locale, canReadOrders }: { actorId: string; organizationId: string; locale: string; canReadOrders: boolean }) => <div data-testid="durable" data-actor={actorId} data-org={organizationId} data-locale={locale} data-read={String(canReadOrders)}>Durable authoring</div>,
@@ -16,6 +17,7 @@ jest.mock("@/components/purchase-orders/DurableCreatePurchaseOrderForm", () => (
 jest.mock("next-intl/server", () => ({
   getLocale: jest.fn(),
 }))
+jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 
 jest.mock("@/lib/security/rbac", () => {
   class MockRbacError extends Error {
@@ -124,6 +126,15 @@ describe("CreatePurchaseOrderPage", () => {
     expect(screen.getByTestId("durable")).toHaveAttribute("data-read", "false")
     expect(screen.queryByText("Purchase order create form rendered")).not.toBeInTheDocument()
   })
+  it.each([
+    ["true", "form", "Purchase order create form rendered"],
+    ["false", "authoring", "Durable authoring"],
+  ] as const)("reopens a pending %s flag handoff through the retained %s form", async (flag, kind, rendered) => {
+    process.env.PURCHASE_ORDER_AUTHORING_UI_ENABLED = flag
+    sessionStorage.setItem(purchaseOrderCreateRequestKey("org-1", "user-1", kind), "pending-request")
+    render(await CreatePurchaseOrderPage())
+    expect(screen.getByText(rendered)).toBeInTheDocument()
+  })
   it("returns a stopped-work failure to the form instead of throwing or redirecting", async () => {
     ;(getAuthenticatedUser as jest.Mock).mockResolvedValue({ organizationId: "org-1" })
     ;(createPurchaseOrder as jest.Mock).mockResolvedValue({ success: false, data: null, code: "FORBIDDEN", reason: "MODULE_NEW_WORK_STOPPED", error: "New work is stopped" })
@@ -135,6 +146,7 @@ describe("CreatePurchaseOrderPage", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    sessionStorage.clear()
     getLocale.mockResolvedValue("en")
     mockRequirePermission.mockResolvedValue({
       orgId: "org-1",

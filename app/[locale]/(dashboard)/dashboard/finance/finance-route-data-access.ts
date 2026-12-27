@@ -51,6 +51,17 @@ const financeSurfaceCatalog: FinanceRouteSurface[] = [
     permissions: ["finance.receivables.read", "finance.read"],
   },
   {
+    key: "finance-collections-batch-review",
+    route: "/dashboard/finance/receivables/batch-review",
+    title: "Collections batch review",
+    resource: "CollectionsBatchPreview",
+    permissions: ["finance.receivables.update"],
+    modules: [
+      { moduleSlug: "finance", surface: "finance.collections.batch-preview", accessIntent: "read" },
+      { moduleSlug: "accounting", surface: "finance.collections.batch-preview", accessIntent: "export" },
+    ],
+  },
+  {
     key: "finance-payables",
     route: "/dashboard/finance/payables",
     title: "Finance payables",

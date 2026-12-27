@@ -79,9 +79,9 @@ export function FinancialStatementLinesTable({
   locale?: "en" | "fr"
 }) {
   const locale: "en" | "fr" = localeProp
-  const copy = locale === "fr"
+  const copy = useMemo(() => locale === "fr"
     ? { account: "Compte", classification: "Classification", amount: "Montant", evidence: "Preuve", posted: "Grand livre poste", sort: "Trier par", page: "Page", previous: "Precedent", next: "Suivant" }
-    : { account: "Account", classification: "Classification", amount: "Amount", evidence: "Evidence", posted: "Posted ledger", sort: "Sort by", page: "Page", previous: "Previous", next: "Next" }
+    : { account: "Account", classification: "Classification", amount: "Amount", evidence: "Evidence", posted: "Posted ledger", sort: "Sort by", page: "Page", previous: "Previous", next: "Next" }, [locale])
   const [sorting, setSorting] = useState<SortingState>([{ id: "code", desc: false }])
   const [search, setSearch] = useState("")
   const filteredLines = useMemo(() => {

@@ -1,7 +1,7 @@
 {
   "title": "Reprendre la comptabilisation d’un paiement fournisseur",
   "back": "Retour à l’enregistrement des paiements",
-  "intro": "Terminez la comptabilisation d’un paiement exécuté et conservé dont l’écriture a échoué. La reprise conserve les montants payés des factures et les soldes fournisseurs ; le rapprochement bancaire reste distinct.",
+  "intro": "Comptabilisez un règlement fournisseur exécuté dont la comptabilisation a échoué. Les montants réglés des factures et les soldes fournisseurs sont conservés.",
   "sources": "Paiements enregistrés et état comptable",
   "search": "Rechercher un paiement ou un fournisseur",
   "refresh": "Actualiser les comptabilisations",
@@ -16,7 +16,7 @@
   "unverified": "Non vérifié — examen requis",
   "independent": "La reprise nécessite un utilisateur autorisé distinct du demandeur et de l’approbateur d’origine.",
   "reviewTitle": "Examiner la comptabilisation du paiement conservé",
-  "effect": "Comptabilisez le paiement conservé dans le grand livre existant. Les montants payés et les soldes fournisseurs sont conservés. L’exception comptable résolue reste dans l’historique ; une obligation de rapprochement avec le relevé reste ouverte.",
+  "effect": "Comptabilisez le règlement conservé dans le grand livre. La régularisation reste dans son historique. La trésorerie examine séparément le justificatif du règlement.",
   "execution": "Référence d’exécution",
   "date": "Date comptable approuvée",
   "period": "Période comptable",
@@ -39,7 +39,7 @@
   "reconciliation": "État actuel du rapprochement",
   "recordedAt": "Repris le",
   "event": "Identifiant de la trace de reprise",
-  "stillUnsettled": "La comptabilisation seule n’établit pas le règlement. Consultez le rapprochement avec le relevé pour connaître son résultat actuel.",
+  "stillUnsettled": "Consultez en trésorerie le rapprochement de ce règlement avec le relevé.",
   "apHistory": "Ouvrir l’historique AP",
   "denied": "Vos droits actuels ne permettent pas cette opération. Reconnectez-vous ou demandez à l’administrateur de vérifier vos autorisations.",
   "freshRequired": "Vérifiez votre mot de passe avant de confirmer la reprise.",
@@ -74,5 +74,6 @@
     "CANCELLED": "Annulé",
     "REFUNDED": "Remboursé",
     "DISPUTED": "Contesté"
-  }
+  },
+  "cashVoucher": "Consultez en trésorerie le reçu d’espèces du bénéficiaire. Un contrôleur indépendant enregistre l’accusé de réception."
 }

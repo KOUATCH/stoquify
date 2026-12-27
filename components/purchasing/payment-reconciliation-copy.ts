@@ -1,11 +1,18 @@
+import paymentRequestEn from "@/messages/payment-request/en.json"
+import paymentRequestFr from "@/messages/payment-request/fr.json"
+
 const en = {
+  paymentTerms: paymentRequestEn, created: "Created",
   retainedDecision: "Retained decision", proofStale: "The retained decision no longer establishes current evidence. Review the source and withdraw its acceptance where appropriate; history is preserved.", supported: "This workspace supports recorded cash payments and bank transfers. Other payment methods require their own source-evidence workflow.",
-  cashMethod: "Cash", bankMethod: "Bank transfer", unavailable: "Unavailable — review required", statementLimit: "Only the first 50 candidate lines were checked. An unavailable line may require review in the reconciliation workspace.",
+  cashMethod: "Cash", bankMethod: "Bank transfer", unavailable: "Unavailable — review required", ambiguousStatement: "Two or more bank debits fit this payment. Treasury must resolve the duplicate before selecting a line.", statementLimit: "Only the first 50 candidate lines were checked. An unavailable line may require review in the reconciliation workspace.",
   title: "Supplier payment evidence", link: "Review reconciliation evidence", back: "Back to payables",
   intro: "Review evidence for an existing recorded payment. This workflow does not send money or post another payment.",
   queue: "Recorded payments", search: "Payment or supplier", refresh: "Refresh", loading: "Loading current records…", empty: "No recorded payments found.", more: "Load more", choose: "Review payment", checked: "Checked at", payment: "Payment", supplier: "Supplier", amount: "Amount", method: "Payment method", destination: "Approved destination", execution: "Execution reference", executedAt: "Executed at", history: "Decision history", noHistory: "No evidence decision has been recorded.",
   country: "Country treatment remains a separate control. Evidence review does not approve tax or withholding treatment.",
   cash: "Internal cash disbursement evidence", cashHelp: "Provide the recipient’s separate acknowledgment of this cash payment. A link and file hash do not authenticate the recipient or prove a bank settlement.",
+  dateReview: "A debit has the expected amount and reference. Ask Treasury to review its bank date and the approved calendar for this paying account.",
+  bankExecutionDate: "Payment date at the bank", bankStatementDate: "Statement date at the bank",
+  bankCalendar: "Bank calendar", bankDaysElapsed: "Business days elapsed",
   bank: "Imported bank statement evidence", bankHelp: "Select a retained statement line that agrees with this payment. Admission alone does not reconcile the payment: complete the existing reconciliation workflow, then return here to verify its result.",
   unsupported: "This payment method requires a supported source-evidence workflow. Ask the payment administrator to review it.",
   statement: "Statement line", selectStatement: "Select imported evidence", noStatements: "No eligible statement lines are available. Import the statement in reconciliation, then refresh this payment.",
@@ -21,13 +28,17 @@ const en = {
   states: { AWAITING_EVIDENCE: "Awaiting evidence", PROPOSED: "Awaiting independent review", ADMITTED: "Bank evidence admitted; reconciliation pending", RECONCILED: "Bank reconciliation verified", CASH_REVIEWED: "Internal cash disbursement evidence reviewed", REJECTED: "Evidence rejected", REOPENED: "Evidence obligation reopened" },
 }
 const fr: typeof en = {
+  paymentTerms: paymentRequestFr, created: "Créé le",
   retainedDecision: "Décision conservée", proofStale: "La décision conservée n’établit plus la validité actuelle des preuves. Examinez la source et retirez l’acceptation si nécessaire ; l’historique est conservé.", supported: "Cet espace prend en charge les paiements enregistrés en espèces et les virements bancaires. Les autres modes nécessitent leur propre parcours de preuve.",
-  cashMethod: "Espèces", bankMethod: "Virement bancaire", unavailable: "Indisponible — examen requis", statementLimit: "Seules les 50 premières lignes candidates ont été vérifiées. Une ligne absente peut nécessiter un examen dans le rapprochement.",
+  cashMethod: "Espèces", bankMethod: "Virement bancaire", unavailable: "Indisponible — examen requis", ambiguousStatement: "Plusieurs débits bancaires correspondent à ce paiement. La trésorerie doit vérifier le doublon avant de sélectionner une ligne.", statementLimit: "Seules les 50 premières lignes candidates ont été vérifiées. Une ligne absente peut nécessiter un examen dans le rapprochement.",
   title: "Preuves de paiement fournisseur", link: "Examiner les preuves de rapprochement", back: "Retour aux dettes fournisseurs",
   intro: "Examinez les preuves d’un paiement déjà enregistré. Ce parcours n’envoie pas d’argent et ne comptabilise pas un nouveau paiement.",
   queue: "Paiements enregistrés", search: "Paiement ou fournisseur", refresh: "Actualiser", loading: "Chargement des enregistrements actuels…", empty: "Aucun paiement enregistré trouvé.", more: "Charger la suite", choose: "Examiner le paiement", checked: "Vérifié le", payment: "Paiement", supplier: "Fournisseur", amount: "Montant", method: "Mode de paiement", destination: "Destination approuvée", execution: "Référence d’exécution", executedAt: "Exécuté le", history: "Historique des décisions", noHistory: "Aucune décision sur les preuves n’a été enregistrée.",
   country: "Le traitement national reste un contrôle distinct. Cet examen ne valide pas le traitement fiscal ni les retenues.",
   cash: "Preuve interne de décaissement en espèces", cashHelp: "Fournissez l’accusé de réception distinct du bénéficiaire pour ce paiement. Un lien et une empreinte n’authentifient pas le bénéficiaire et ne prouvent pas un règlement bancaire.",
+  dateReview: "Un débit présente le montant et la référence attendus. Demandez à la trésorerie de vérifier sa date et le calendrier approuvé pour le compte payeur.",
+  bankExecutionDate: "Date du paiement à la banque", bankStatementDate: "Date du relevé à la banque",
+  bankCalendar: "Calendrier bancaire", bankDaysElapsed: "Jours ouvrés écoulés",
   bank: "Preuve issue d’un relevé bancaire importé", bankHelp: "Sélectionnez une ligne conservée correspondant au paiement. Son admission ne termine pas le rapprochement : effectuez le parcours existant, puis revenez vérifier son résultat.",
   unsupported: "Ce mode de paiement nécessite un parcours de preuve pris en charge. Demandez à l’administrateur des paiements de l’examiner.",
   statement: "Ligne de relevé", selectStatement: "Choisir une preuve importée", noStatements: "Aucune ligne admissible n’est disponible. Importez le relevé dans le rapprochement, puis actualisez ce paiement.",
@@ -43,3 +54,8 @@ const fr: typeof en = {
   states: { AWAITING_EVIDENCE: "En attente de preuves", PROPOSED: "En attente d’un examen indépendant", ADMITTED: "Preuve bancaire admise ; rapprochement en attente", RECONCILED: "Rapprochement bancaire vérifié", CASH_REVIEWED: "Preuve interne de décaissement en espèces examinée", REJECTED: "Preuves rejetées", REOPENED: "Obligation de preuve rouverte" },
 }
 export const paymentReconciliationCopy = (locale: string) => locale === "fr" ? fr : en
+
+export function paymentEligibilityDenial(locale: string, code?: string): string | null {
+  const reasons = paymentReconciliationCopy(locale).paymentTerms.eligibility.reason
+  return code && Object.prototype.hasOwnProperty.call(reasons, code) ? reasons[code as keyof typeof reasons] : null
+}

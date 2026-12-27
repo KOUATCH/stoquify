@@ -65,6 +65,47 @@ describe("payment reconciliation evidence service", () => {
     expect(withCheck).toEqual(historical)
   })
 
+  function manualRun() {
+    const tx = txFixture()
+    const pair = { paymentTransactionId: "p1", statementLineId: "l1", providerEventId: null, providerAccountId: coverageInput.providerAccountId }
+    const source = { amount: new Prisma.Decimal(100), currencyCode: "XAF", occurredAt: coverageInput.periodStart }
+    tx.paymentTransaction.findMany.mockResolvedValue([{ ...source, id: "p1" }])
+    tx.statementLine.findMany.mockResolvedValue([{ ...source, id: "l1" }])
+    tx.paymentException.findMany.mockResolvedValue([{ ...pair, id: "ex1", sourceId: "run-1", sourceType: "ReconciliationRun", status: "OPEN" }])
+    const approval = (id: string, value: number) => {
+      const common = { ...pair, rule: "MANUAL", reconciliationRunId: "run-1", amountMatched: new Prisma.Decimal(value),
+        currencyCode: "XAF", metadata: { exceptionId: "ex1", evidenceRevision: "sha256:" + "a".repeat(64) } }
+      return [{ ...common, id, status: "PROPOSED", matchedById: "maker", correctionOfId: null },
+        { ...common, id: id + "-decision", status: "APPROVED", matchedById: "checker", correctionOfId: id }]
+    }
+    return { tx, approval }
+  }
+
+  it("counts an approved 60 once, holds both sides of the remaining 40 and accepts a second reviewed allocation", async () => {
+    const { tx, approval } = manualRun()
+    const inspect = (requireCompleteCoverage: boolean) => buildReconciliationEvidenceManifestInTx(tx as never, { ...coverageInput, includeAmountSummary: true, requireCompleteCoverage })
+    const first = approval("first", 60)
+    tx.matchRecord.findMany.mockResolvedValue([first[0]])
+    const before = await inspect(false)
+    expect(before.amountSummary?.currencies[0].amounts.matched).toBe("0.00")
+    tx.matchRecord.findMany.mockResolvedValue(first)
+    const partial = await inspect(false)
+    expect(partial.sourceHash).not.toBe(before.sourceHash)
+    expect(partial.amountSummary?.currencies[0].amounts).toMatchObject({ payments: "100.00", statementLines: "100.00", matched: "60.00" })
+    await expect(inspect(true)).rejects.toThrow(/not covered/i)
+    tx.matchRecord.findMany.mockResolvedValue([...first, ...approval("second", 40)])
+    const complete = await inspect(true)
+    expect(complete.amountSummary?.currencies[0].amounts.matched).toBe("100.00")
+    tx.statementLine.findMany.mockResolvedValue([{ id: "l1", occurredAt: coverageInput.periodStart, currencyCode: "XAF", amount: new Prisma.Decimal("100.01") }])
+    await expect(inspect(true)).rejects.toThrow(/not covered/i)
+  })
+  it.each([{ reconciliationRunId: null }, { matchedById: "maker" }, { correctionOfId: "missing" }, { metadata: { exceptionId: "other" } }])("holds invalid manual decision history %j", async change => {
+    const { tx, approval } = manualRun()
+    const [proposal, decision] = approval("proposal", 100)
+    tx.matchRecord.findMany.mockResolvedValue([proposal, { ...decision, ...change }])
+    await expect(buildReconciliationEvidenceManifestInTx(tx as never, coverageInput)).rejects.toThrow(/manual allocation history/i)
+  })
+
   it("accepts source disposition through verified independent exception closure", async () => {
     jest.mocked(exceptionClosureManifestEvidenceInTx).mockResolvedValueOnce({ receiptId: "verified-decision", receiptHash: "hash", proposalId: "proposal", proposalHash: "hash", financialDecisionId: "decision" })
     const tx = txFixture()

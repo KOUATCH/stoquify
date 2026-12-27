@@ -3,14 +3,25 @@ import { hasRbacPermission, hasAnyRbacPermission } from "@/lib/security/rbac-per
 
 const keys = ["locationId", "currency", "search", "bucket", "queue", "counterpartyId", "page", "pageSize", "revision"] as const
 
+const receivablesKeys = [...keys, "asOf", "recordedThrough"] as const
+
 export function parseOpenItemsScope(params: URLSearchParams, view: OpenItemsScope["view"]): OpenItemsScope {
   const input: Record<string, unknown> = { view }
-  for (const key of keys) {
+  for (const key of view === "receivables" ? receivablesKeys : keys) {
     const value = params.get(key)
     if (value) input[key] = key === "page" || key === "pageSize" ? Number(value) : value
   }
+  const cursor = view === "receivables" ? params.get("after") : null
+  if (cursor && cursor.length <= 1024) {
+    try { input.after = JSON.parse(cursor) } catch { /* Use the indexed page and revision when the cursor is unreadable. */ }
+  }
   const parsed = openItemsScopeSchema.safeParse(input)
-  return parsed.success ? parsed.data : { view }
+  if (parsed.success) return parsed.data
+  if (view === "receivables" && (params.has("asOf") || params.has("recordedThrough"))) {
+    // Let the server reject invalid historical requests instead of showing current balances.
+    return { ...input, view } as OpenItemsScope
+  }
+  return { view }
 }
 
 export type OpenItemsActivityPeriod = { start: string; end: string }
@@ -22,7 +33,8 @@ export function parseOpenItemsActivity(params: URLSearchParams): OpenItemsActivi
 
 export function openItemsHref(locale: "en" | "fr", scope: OpenItemsScope, activity?: OpenItemsActivityPeriod) {
   const params = new URLSearchParams()
-  for (const key of keys) if (scope[key] !== undefined && scope[key] !== "") params.set(key, String(scope[key]))
+  for (const key of scope.view === "receivables" ? receivablesKeys : keys) if (scope[key] !== undefined && scope[key] !== "") params.set(key, String(scope[key]))
+  if (scope.view === "receivables" && scope.after) params.set("after", JSON.stringify(scope.after))
   if (activity) { params.set("activityStart", activity.start); params.set("activityEnd", activity.end) }
   return `/${locale}/dashboard/finance/${scope.view}${params.size ? `?${params}` : ""}`
 }
@@ -51,7 +63,7 @@ export function openItemsWorkflowLinks(locale: "en" | "fr", view: OpenItemsScope
   if (view === "receivables") return row && ["customers.read", "accounting.exports.create"].every(p => hasRbacPermission(permissions, p))
     ? [{ label: fr ? "Contestations et promesses du client" : "Customer disputes and promises", href: `/${locale}/dashboard/customers/${encodeURIComponent(row.counterpartyId)}/statement` }] : []
   const candidates: Array<[string, string, string[]]> = [
-    [fr ? "Examiner les factures" : "Review invoices", "/approve", ["purchasing.ap.invoice.post"]],
+    [fr ? "Examiner les factures" : "Review invoices", "/approve", ["purchasing.ap.invoice.approve"]],
     [fr ? "Préparer une demande" : "Prepare payment request", "/payments/request", ["purchasing.ap.payment.request"]],
     [fr ? "Approbation indépendante" : "Independent approval", "/payments/approve", ["purchasing.ap.payment.approve"]],
     [fr ? "Exécution des paiements" : "Payment execution", "/payments/record", ["purchasing.ap.payment.release"]],

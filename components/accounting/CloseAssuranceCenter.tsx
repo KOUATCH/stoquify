@@ -7,6 +7,7 @@ import { CloseReadinessJourneyPanel } from "@/components/accounting/CloseReadine
 import { CloseEvidenceWorkflowPanel } from "@/components/accounting/CloseEvidenceWorkflowPanel"
 
 import { useEffect, useMemo, useRef, useState } from "react"
+import Link from "next/link"
 import { stepUpWithPasswordAction } from "@/actions/security/step-up-auth.actions"
 import { Input } from "@/components/ui/input"
 import {
@@ -17,6 +18,7 @@ import {
   ClipboardCheck,
   Download,
   FileCheck2,
+  FileSearch,
   GitBranch,
   Layers3,
   Link2,
@@ -46,6 +48,7 @@ import {
 import { cn } from "@/lib/utils"
 import { presentSnapshotBlocker } from "@/lib/dashboard/snapshot-blocker-presentation"
 import { usePermissions } from "@/hooks/usePermissions"
+import { localizePath } from "@/i18n/routing"
 import type { Locale } from "@/types/bilingual"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -82,6 +85,7 @@ const copy = {
     running: "Running",
     refresh: "Refresh",
     period: "Period",
+    periodEvidence: "Evidence for this period",
     noPeriod: "No accounting period",
     status: "Status",
     currentProof: "Current close evidence",
@@ -221,6 +225,7 @@ const copy = {
     running: "Evaluation",
     refresh: "Actualiser",
     period: "Periode",
+    periodEvidence: "Justificatifs de cette période",
     noPeriod: "Aucune periode comptable",
     status: "Statut",
     readiness: "Preparation",
@@ -776,13 +781,14 @@ function CloseAssuranceWorkspace({
   }
 
   if (!data) {
+    const unavailableMessage = readError?.message || initialError || t.errorTitle
     return (
-      <Panel title={t.errorTitle} description={initialError || (query.error as Error | null)?.message || t.errorTitle}>
+      <Panel title={t.errorTitle} description={unavailableMessage}>
         <div className="flex min-h-[18rem] items-center justify-center p-8 text-center">
           <div className="max-w-md">
             <ShieldAlert className="mx-auto h-9 w-9 text-[var(--dash-danger)]" />
             <p className="mt-3 text-sm leading-6 text-[var(--dash-text-soft)]">
-              {initialError || (query.error as Error | null)?.message || t.errorTitle}
+              {unavailableMessage}
             </p>
             <Button type="button" onClick={() => query.refetch()} className="dashboard-button-primary mt-5 h-10 rounded-lg">
               <RefreshCw className="h-4 w-4" />
@@ -895,7 +901,7 @@ function CloseAssuranceWorkspace({
           </div>
         </div>
 
-        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <Select value={selectedPeriodId || data.period?.id || ""} onValueChange={setSelectedPeriodId}>
             <SelectTrigger aria-label={t.period} className="h-10 w-full min-w-0 rounded-lg sm:w-64 border-[var(--dash-border-subtle)] bg-[rgba(12,20,24,0.38)] text-[var(--dash-text)]">
               <SelectValue placeholder={t.period} />
@@ -914,6 +920,17 @@ function CloseAssuranceWorkspace({
               )}
             </SelectContent>
           </Select>
+          {data.period?.id && allowed("accounting.audit.read") ? (
+            <Button asChild variant="outline" className="dashboard-button-secondary h-auto min-h-10 rounded-lg whitespace-normal text-center">
+              <Link
+                href={localizePath(`/dashboard/accounting/accountant-portal?${new URLSearchParams({ periodId: data.period.id })}`, locale)}
+                prefetch={false}
+              >
+                <FileSearch className="h-4 w-4" aria-hidden="true" />
+                {t.periodEvidence}
+              </Link>
+            </Button>
+          ) : null}
           <Button
             type="button"
             onClick={handleRun}

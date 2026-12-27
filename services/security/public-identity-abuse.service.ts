@@ -10,6 +10,9 @@ import { ApplicationError, getPrismaKnownRequest } from "@/services/_shared/acti
 export type PublicIdentityOperation =
   | "registration"
   | "invitation_redemption"
+  | "quote_origin"
+  | "quote_recipient"
+  | "quote_merchant"
   | "password_reset_request"
   | "password_reset_completion"
   | "email_otp_verification"
@@ -44,6 +47,9 @@ export type PublicIdentityAbuseDecision = {
 }
 
 const POLICIES: Record<PublicIdentityOperation, AbusePolicy> = {
+  quote_origin: { maxRequests: 20, windowSeconds: 300, blockSeconds: 300 },
+  quote_recipient: { maxRequests: 5, windowSeconds: 300, blockSeconds: 300 },
+  quote_merchant: { maxRequests: 200, windowSeconds: 300, blockSeconds: 300 },
   registration: { maxRequests: 3, windowSeconds: 60 * 60, blockSeconds: 60 * 60 },
   invitation_redemption: { maxRequests: 5, windowSeconds: 15 * 60, blockSeconds: 30 * 60 },
   password_reset_request: { maxRequests: 3, windowSeconds: 15 * 60, blockSeconds: 30 * 60 },

@@ -272,14 +272,14 @@ function reversalOutboxPayload(
   };
 }
 
-function assertAllocationConservation(settlement: PersistedSettlement) {
+function assertAllocationConservation(settlement: PersistedSettlement, unapplied = new Prisma.Decimal(0)) {
   const allocated = settlement.allocations
     .reduce(
       (total, allocation) => total.plus(money(allocation.amount)),
       new Prisma.Decimal(0),
     )
     .toDecimalPlaces(2);
-  if (!allocated.eq(money(settlement.amount))) {
+  if (!allocated.plus(unapplied).eq(money(settlement.amount))) {
     throw new ConflictError(
       "Customer settlement allocation evidence is not conserved",
     );
@@ -850,6 +850,7 @@ async function reverseCustomerSettlementInTx(
   verifiedLastAuthAt: Date | null,
   now: Date,
   freshReader: CustomerSettlementClient,
+  receiptCredit?: { id: string; amount: Prisma.Decimal },
 ) {
   const organizationId = requiredText(control.organizationId, "Organization");
   const actorId = requiredText(control.actorId, "Actor");
@@ -902,7 +903,11 @@ async function reverseCustomerSettlementInTx(
   await auditSensitiveActionDecision(tx, decision);
   if (!decision.allowed) return { denied: decision };
 
-  assertAllocationConservation(settlement);
+  const meta = settlement.metadata as Record<string, unknown> | null;
+  if (meta?.unappliedCustomerCreditId !== receiptCredit?.id) {
+    throw new BusinessRuleError("Reverse this receipt from its customer credit history after undoing its applications.");
+  }
+  assertAllocationConservation(settlement, receiptCredit?.amount);
   if (settlement.status === CustomerSettlementStatus.REVERSED) {
     assertReplayMatches(settlement, command, actorId);
     await validateReplayEvidence(tx, settlement);
@@ -1266,6 +1271,19 @@ async function runSerializable<T>(
   throw new ConflictError(
     "Customer settlement reversal transaction could not be serialized",
   );
+}
+
+/** The governed caller locks the credit and verifies its full balance. */
+export async function reverseApprovedReceiptSettlementInTx(
+  tx: Prisma.TransactionClient, input: ReverseCustomerSettlementInput, control: CustomerSettlementReversalControlContext,
+  credit: { id: string; amount: Prisma.Decimal },
+) {
+  const command = normalizeCommand(input, control.organizationId, control.actorId);
+  const lastAuth = verifiedFreshAuthTime(control, control.organizationId, control.actorId);
+  const result = await reverseCustomerSettlementInTx(tx, command, control, lastAuth, new Date(), db, credit);
+  if (result.denied) throw new BusinessRuleError("Independent Finance approval is required for this receipt reversal.");
+  if (!result.value) throw new ConflictError("The receipt reversal did not produce a posting.");
+  return result.value;
 }
 
 export async function reverseCustomerSettlementWithControls(

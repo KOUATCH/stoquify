@@ -2,7 +2,9 @@ import {
   resolveTenantWideOperatingAuthority,
   type OperatingAccessContext,
 } from "../operating-access-scope-contracts"
-import { resolveOperatingAccessScope } from "../operating-access-scope.service"
+import { getCommandCenterNavigation, resolveOperatingAccessScope } from "../operating-access-scope.service"
+
+jest.mock("@/prisma/db", () => ({ db: {} }))
 
 function context(overrides: Partial<OperatingAccessContext> = {}): OperatingAccessContext {
   return {
@@ -27,6 +29,7 @@ function buildClient(
 ) {
   return {
     location: {
+      findFirst: jest.fn().mockResolvedValue(managedLocations[0] ?? null),
       findMany: jest.fn().mockResolvedValue(managedLocations),
     },
     auditLog: {
@@ -34,6 +37,46 @@ function buildClient(
     },
   }
 }
+
+describe("Command Center navigation authority", () => {
+  it("limits assigned managers to the Manager Action Center using the route's tenant and assignment scope", async () => {
+    const client = buildClient([{ id: "loc-1", name: "Douala", code: "DLA" }])
+
+    await expect(getCommandCenterNavigation(context(), client as any)).resolves.toEqual({
+      managerActionCenter: true,
+      ownerWarRoom: false,
+    })
+    expect(client.location.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: "org-1", managerId: "user-1", isActive: true, deletedAt: null },
+      select: { id: true },
+    })
+    expect(client.auditLog.create).not.toHaveBeenCalled()
+  })
+
+  it("skips location lookup when tenant-wide authority or missing permission resolves both destinations", async () => {
+    const client = buildClient()
+
+    await expect(getCommandCenterNavigation(context({ isSuperUser: true }), client as any)).resolves.toEqual({
+      managerActionCenter: true,
+      ownerWarRoom: true,
+    })
+    await expect(getCommandCenterNavigation(context({ permissions: [] }), client as any)).resolves.toEqual({
+      managerActionCenter: false,
+      ownerWarRoom: false,
+    })
+    expect(client.location.findFirst).not.toHaveBeenCalled()
+  })
+
+  it("keeps an unavailable assignment lookup from blocking the dashboard shell", async () => {
+    const client = buildClient()
+    client.location.findFirst.mockRejectedValueOnce(new Error("Location lookup unavailable"))
+
+    await expect(getCommandCenterNavigation(context(), client as any)).resolves.toEqual({
+      managerActionCenter: false,
+      ownerWarRoom: false,
+    })
+  })
+})
 
 describe("operating access scope service", () => {
   it("exports the normalized tenant-wide authority used by feed gates", () => {

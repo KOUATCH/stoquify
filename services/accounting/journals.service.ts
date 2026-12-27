@@ -305,10 +305,11 @@ export async function createManualJournalEntry(
   organizationId: string,
   input: CreateManualJournalEntryInput,
   actorId?: string | null,
+  transaction?: Prisma.TransactionClient,
 ) {
   const entryDate = new Date(input.entryDate)
 
-  return db.$transaction(async (tx) => {
+  const createDraft = async (tx: Prisma.TransactionClient) => {
     await assertModuleNewWorkInTx(tx, { organizationId, moduleSlug: "accounting", operation: "accounting.manual-journal.create" })
     const journal = await assertJournalIsManualReady(organizationId, input.journalId, tx)
     const period = await getOpenPeriodForDate(organizationId, entryDate, tx)
@@ -409,5 +410,6 @@ export async function createManualJournalEntry(
     })
 
     return saved
-  })
+  }
+  return transaction ? createDraft(transaction) : db.$transaction(createDraft)
 }

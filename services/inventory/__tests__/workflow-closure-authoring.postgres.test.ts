@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { db } from '@/prisma/db'
 import { baseFixture, assertDisposableTarget } from './cross-workflow.phase3.fixture'
 import { createPurchaseOrder as legacyCreate } from '@/services/purchase-order/purchase-order.service'
-import { createPurchaseOrderFromLegacyIntent as create, hasRetainedPurchaseAuthoringIntent, savePurchaseAuthoring, preparePurchaseAuthoring } from '@/services/purchase-order/purchase-order-authoring.service'
+import { createPurchaseOrderFromLegacyIntent as create, savePurchaseAuthoring, preparePurchaseAuthoring } from '@/services/purchase-order/purchase-order-authoring.service'
 
 const evidence: unknown[] = []
 beforeAll(assertDisposableTarget)
@@ -25,13 +25,13 @@ it('reproduces two legacy results and converges concurrent retained submissions 
  expect(old[0].id).not.toBe(old[1].id)
  const command={id:randomUUID(),kind:'create' as const,payload:f.payload}
  const results=await Promise.all([create(f.ctx,command),create(f.ctx,command)])
- expect(results[0].receipt).toEqual(results[1].receipt)
+ expect(results[0]).toEqual(results[1])
  expect(await db.purchaseOrder.count({where:{organizationId:f.organizationId}})).toBe(3)
- expect(await db.businessEvent.count({where:{organizationId:f.organizationId,eventType:'purchase_order.authoring_created'}})).toBe(1)
+ expect(await db.businessEvent.count({where:{organizationId:f.organizationId,eventType:'purchase_order.authoring_intent',schemaVersion:2}})).toBe(1)
  expect(await db.inventoryTransaction.count({where:{organizationId:f.organizationId}})).toBe(0)
  expect(await db.journalEntry.count({where:{organizationId:f.organizationId}})).toBe(0)
  await expect(create(f.ctx,{...command,payload:{...f.payload,notes:'changed'}})).rejects.toThrow()
- evidence.push({scenario:'B5 legacy reproduction / concurrent replay / changed payload',organizationId:f.organizationId,legacyIds:old.map(x=>x.id),receipt:results[0].receipt,orders:3,createdEvents:1,stockMovements:0,journals:0})
+ evidence.push({scenario:'B5 legacy reproduction / concurrent replay / changed payload',organizationId:f.organizationId,legacyIds:old.map(x=>x.id),receipt:results[0],orders:3,createdEvents:1,stockMovements:0,journals:0})
 })
 it('freezes clone source content and recovers its receipt with new writes disabled',async()=>{
  const f=await fixture(),source=await legacyCreate(f.payload),command={id:randomUUID(),kind:'clone' as const,payload:{id:source.id,organizationId:f.organizationId}}
@@ -39,12 +39,11 @@ it('freezes clone source content and recovers its receipt with new writes disabl
  await db.purchaseOrder.update({where:{id:source.id},data:{notes:'source changed after first clone'}})
  process.env.PURCHASE_ORDER_AUTHORING_WRITES_ENABLED='false'
  try {
-  expect(await hasRetainedPurchaseAuthoringIntent(f.organizationId,f.userId,command.id)).toBe(true)
-  expect((await create(f.ctx,command)).receipt).toEqual(first.receipt)
+  expect(await create(f.ctx,command)).toEqual(first)
   await expect(create(f.ctx,{...command,id:randomUUID()})).rejects.toThrow()
  } finally {process.env.PURCHASE_ORDER_AUTHORING_WRITES_ENABLED='true'}
  expect(await db.purchaseOrder.count({where:{organizationId:f.organizationId}})).toBe(2)
- evidence.push({scenario:'B5 frozen clone + flag rollback',receipt:first.receipt,orders:2})
+ evidence.push({scenario:'B5 frozen clone + flag rollback',receipt:first,orders:2})
 })
 it('rechecks stored permissions, live sessions and tenant-owned references',async()=>{
  const f=await fixture(),other=await fixture(),command={id:randomUUID(),kind:'create' as const,payload:f.payload}
@@ -59,15 +58,15 @@ it('rechecks stored permissions, live sessions and tenant-owned references',asyn
 })
 it('recovers an interrupted create transaction without another business result',async()=>{
  const f=await fixture(),command={id:randomUUID(),kind:'create' as const,payload:f.payload}
- // Fail the final audit insert after the PO insert; the trigger is scoped to this synthetic actor.
+ // Fail the receipt insert after the PO insert; the trigger is scoped to this synthetic actor.
  const name='closure_'+randomUUID().replaceAll('-','')
- await db.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."userId" = '${f.userId}' AND NEW.action = 'PO_AUTHORING_CREATED' THEN RAISE EXCEPTION 'closure final-audit fault'; END IF; RETURN NEW; END $$`)
- await db.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION ${name}()`)
+ await db.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."actorId" = '${f.userId}' AND NEW."eventType" = 'purchase_order.authoring_intent' AND NEW."schemaVersion" = 2 THEN RAISE EXCEPTION 'closure receipt fault'; END IF; RETURN NEW; END $$`)
+ await db.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT ON business_events FOR EACH ROW EXECUTE FUNCTION ${name}()`)
  try { await expect(create(f.ctx,command)).rejects.toThrow(); expect(await db.purchaseOrder.count({where:{organizationId:f.organizationId}})).toBe(0) }
- finally { await db.$executeRawUnsafe(`DROP TRIGGER ${name} ON audit_logs`); await db.$executeRawUnsafe(`DROP FUNCTION ${name}()`)}
+ finally { await db.$executeRawUnsafe(`DROP TRIGGER ${name} ON business_events`); await db.$executeRawUnsafe(`DROP FUNCTION ${name}()`)}
  const recovered=await create(f.ctx,command)
  expect(await db.purchaseOrder.count({where:{organizationId:f.organizationId}})).toBe(1)
- evidence.push({scenario:'B5 final transaction rollback and same-key recovery',receipt:recovered.receipt,orders:1})
+ evidence.push({scenario:'B5 final transaction rollback and same-key recovery',receipt:recovered,orders:1})
 })
 it('prepares synthetic saved work for authenticated browser recovery, without creating an order',async()=>{
  const f=JSON.parse(readFileSync(join(process.cwd(),'.codex-tmp/workflow-closure-private.json'),'utf8')).actor

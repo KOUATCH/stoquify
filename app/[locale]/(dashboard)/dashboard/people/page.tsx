@@ -4,7 +4,7 @@ import { HrisEmployeeDirectoryTable } from "@/components/hris/HrisEmployeeDirect
 import { localizePath, pickLocale } from "@/i18n/routing"
 import { ForbiddenError } from "@/services/_shared/action-errors"
 import { getHrisEmployeeDirectory } from "@/services/hris/employee.service"
-import { peopleDirectoryQuerySchema } from "@/services/hris/people-directory-query"
+import { defaultDirectoryPageSize, peopleDirectoryQuerySchema } from "@/services/hris/people-directory-query"
 import { routeByKey, withPeopleSurfaceAccess } from "./people-route-access"
 
 export const metadata = { title: "People | Stoquify" }
@@ -28,7 +28,8 @@ export default async function PeopleWorkspacePage({params, searchParams}: {
   }, onAllowed: async ctx => {
     let directory
     try {
-      directory = await getHrisEmployeeDirectory({organizationId: ctx.orgId, actorId: ctx.userId, actorPermissions: ctx.permissions, limit: 25, ...query})
+      const { pageSize = defaultDirectoryPageSize, ...filters } = query
+      directory = await getHrisEmployeeDirectory({organizationId: ctx.orgId, actorId: ctx.userId, actorPermissions: ctx.permissions, limit: pageSize, ...filters})
     } catch (error) {
       if (error instanceof ForbiddenError) return <DashboardRouteState kind="permission_denied" locale={locale} title={deniedTitle} message={deniedMessage} primaryHref={localizePath("/dashboard",locale)} />
       throw error

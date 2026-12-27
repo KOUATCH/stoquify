@@ -30,17 +30,44 @@ const nextConfig = {
     optimizePackageImports: ['@/components', '@/lib'],
     // Disable worker threads to fix Jest worker issues
     workerThreads: false,
-    webpackBuildWorker: false,
+    // Release the compiler heap before checking types and generating routes.
+    webpackBuildWorker: true,
+    webpackMemoryOptimizations: true,
+    ...(process.platform === 'win32' ? { cpus: 2 } : {}),
   },
   // Keep production output self-contained for deployment.
   output: 'standalone',
   outputFileTracingRoot: process.cwd(),
+  // Tenant media is supplied by the private runtime volume. The authenticated
+  // legacy rewrites below still need the routing policy, never the image bytes.
+  outputFileTracingExcludes: {
+    '**': [
+      './public/uploads/**/*',
+      './.private/**/*',
+      ...privateUploadAliases.map(({ source }) => './' + source),
+      './.env*',
+      './**/*.{pem,key,pfx,p12}',
+    ],
+  },
+  outputFileTracingIncludes: {
+    '/api/purchasing/invoice-captures': [
+      './services/purchasing/invoice-capture-parser-worker.mjs',
+      './node_modules/pdfjs-dist/legacy/build/**/*',
+      './node_modules/pdfjs-dist/package.json',
+      './node_modules/@napi-rs/canvas/**/*',
+      './node_modules/@napi-rs/canvas-*/**/*',
+    ],
+  },
   poweredByHeader: false,
   devIndicators: false,
   webpack: (config, { isServer, dev, webpack }) => {
     // Keep Fast Refresh's cache in this compiler process. Persisted webpack
     // packs must not resurrect an older server/client module graph after restart.
     if (dev) config.cache = { type: 'memory' };
+    // Isolated Windows builds leave a separate pack cache in each output directory.
+    else if (process.platform === 'win32' && nextDistDir !== '.next' && config.cache?.type === 'filesystem') {
+      config.cache = false;
+    }
 
     // Exclude server-only password hashing from client-side bundling
     if (!isServer) {

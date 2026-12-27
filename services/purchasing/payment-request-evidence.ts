@@ -33,5 +33,10 @@ export async function readVerifiedPaymentApproval(tx: Prisma.TransactionClient, 
   const request=await readVerifiedPaymentRequest(tx,organizationId,id)
   const events=await tx.businessEvent.findMany({where:{organizationId,sourceType:"SUPPLIER_PAYMENT",sourceId:id,eventType:PAYMENT_REQUEST_APPROVAL_EVENT}}),event=events[0],payload=record(event?.payload)
   if(events.length!==1||!event||event.schemaVersion!==1||payload.version!==1||event.eventSource!=="INTERNAL"||event.status!=="APPLIED"||!event.processedAt||event.payloadHash!==hashBusinessPayload(event.payload)||!event.actorId||event.actorId!==request.payment.approvedById||event.actorId===request.payment.requestedById||payload.paymentRequestId!==id||payload.requestEventId!==request.event.id||payload.requestHash!==request.event.payloadHash||payload.approverId!==event.actorId||payload.approvedAt!==request.payment.approvedAt?.toISOString()||payload.approvedAt!==event.occurredAt.toISOString())throw new BusinessRuleError("Verified independent approval of the retained request is required.","REVIEW_REQUIRED")
+  // An older request may have no route. Once approved under route-aware controls, its account identity is fixed.
+  const requestedRoute = request.payload.settlementRoute, approvedRoute = payload.settlementRoute
+  if ((requestedRoute !== undefined && hashBusinessPayload(requestedRoute) !== hashBusinessPayload(approvedRoute ?? null)) ||
+      (approvedRoute !== undefined && hashBusinessPayload(approvedRoute) !== hashBusinessPayload(record(request.payment.metadata).settlementRoute ?? null)))
+    throw new BusinessRuleError("The payment settlement route differs from its retained approval evidence.", "REVIEW_REQUIRED")
   return {...request,approvalEvent:event,approvalPayload:payload}
 }

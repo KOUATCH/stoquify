@@ -46,7 +46,7 @@ jest.mock("@/prisma/db", () => ({
     providerEvent: { findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
     statementLine: { findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
     matchRecord: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
-    paymentException: { create: jest.fn(), update: jest.fn() },
+    paymentException: { create: jest.fn(), update: jest.fn(), findMany: jest.fn() },
     suspenseItem: { create: jest.fn() },
     paymentReconciliationInboxItem: { upsert: jest.fn(), createMany: jest.fn() },
   },
@@ -61,7 +61,7 @@ const mockedDb = db as unknown as {
   providerEvent: { findMany: jest.Mock; findFirst: jest.Mock; update: jest.Mock }
   statementLine: { findMany: jest.Mock; findFirst: jest.Mock; update: jest.Mock }
   matchRecord: { create: jest.Mock; findFirst: jest.Mock; findMany: jest.Mock }
-  paymentException: { create: jest.Mock; update: jest.Mock }
+  paymentException: { create: jest.Mock; update: jest.Mock; findMany: jest.Mock }
   suspenseItem: { create: jest.Mock }
   paymentReconciliationInboxItem: { upsert: jest.Mock; createMany: jest.Mock }
 }
@@ -79,6 +79,7 @@ describe("durable payment reconciliation run service", () => {
     mockedDb.$transaction.mockImplementation(async (callback) => callback(mockedDb))
     mockedDb.providerAccount.findFirst.mockResolvedValue({
       id: "provider-account-1",
+      providerCode: "mtn-momo",
       paymentRailId: "rail-1",
       currencyCode: "XAF",
       status: ProviderAccountStatus.ACTIVE,
@@ -189,7 +190,7 @@ describe("durable payment reconciliation run service", () => {
     ;(assertModuleNewWorkInTx as jest.Mock).mockImplementation(actualAdmission.assertModuleNewWorkInTx)
     mockedDb.$queryRaw.mockImplementation(async (query: { sql: string }) => query.sql.includes('"organizations"') ? [{ id: "org-1" }] : [{ newWorkStoppedModules: ["accounting"], newWorkStoppedAt: { accounting: "2026-09-05T12:00:00.000Z" } }])
     mockedDb.paymentTransaction.findMany.mockResolvedValue([{ id: "payment-transaction-1", amount: amount(10000), currencyCode: "XAF", providerTransactionId: "txn-1", providerReference: "ref-1", direction: PaymentDirection.INBOUND, state: PaymentTransactionState.CONFIRMED }])
-    mockedDb.providerEvent.findMany.mockResolvedValue([{ id: "provider-event-1", providerEventId: "evt-1", providerTransactionId: "txn-1", providerReference: "ref-1", amount: amount(10000), currencyCode: "XAF", direction: PaymentDirection.INBOUND, status: ProviderEventStatus.VERIFIED, signatureValid: true }])
+    mockedDb.providerEvent.findMany.mockResolvedValue([{ id: "provider-event-1", providerEventId: "evt-1", eventType: "PAYMENT_SUCCEEDED", providerTransactionId: "txn-1", providerReference: "ref-1", amount: amount(10000), currencyCode: "XAF", direction: PaymentDirection.INBOUND, status: ProviderEventStatus.VERIFIED, signatureValid: true }])
     mockedDb.statementLine.findMany.mockResolvedValue([])
     await expect(runPaymentReconciliation({ organizationId: "org-1", providerAccountId: "provider-account-1", businessDate: new Date("2026-09-05"), runById: "maker-1" })).resolves.toMatchObject({ runId: "run-1", status: ReconciliationRunStatus.READY_FOR_SIGNOFF, matchCount: 1, exceptionCount: 0 })
     expect(mockedDb.$queryRaw).toHaveBeenCalledTimes(4)
@@ -212,6 +213,7 @@ describe("durable payment reconciliation run service", () => {
       {
         id: "provider-event-1",
         providerEventId: "evt-1",
+        eventType: "PAYMENT_SUCCEEDED",
         providerTransactionId: "txn-1",
         providerReference: "ref-1",
         amount: amount(10000),
@@ -380,6 +382,7 @@ describe("durable payment reconciliation run service", () => {
       {
         id: "provider-event-1",
         providerEventId: "evt-1",
+        eventType: "PAYMENT_SUCCEEDED",
         providerTransactionId: "txn-1",
         providerReference: "ref-1",
         amount: amount(9000),
@@ -558,6 +561,7 @@ describe("durable payment reconciliation run service", () => {
       {
         id: "provider-event-1",
         providerEventId: "evt-1",
+        eventType: "PAYMENT_SUCCEEDED",
         providerTransactionId: "txn-1",
         providerReference: "ref-1",
         amount: amount(10000),
@@ -595,6 +599,11 @@ describe("durable payment reconciliation run service", () => {
   })
 
   it("requires maker-checker separation for manual match approval", async () => {
+    const occurredAt = new Date("2026-06-14T08:00:00Z")
+    mockedDb.paymentException.findMany.mockResolvedValue([{ id: "exception-1", sourceId: "run-1", reconciliationRunId: "run-1", updatedAt: occurredAt,
+      reconciliationRun: { id: "run-1", providerAccountId: "provider-account-1", periodStart: new Date("2026-06-14"), periodEnd: new Date("2026-06-15"), updatedAt: occurredAt } }])
+    mockedDb.paymentTransaction.findFirst.mockResolvedValue({ id: "payment-transaction-1", occurredAt, amount: amount(10000), currencyCode: "XAF", state: "CONFIRMED", direction: "INBOUND" })
+    mockedDb.statementLine.findFirst.mockResolvedValue({ id: "statement-line-1", occurredAt, amount: amount(10000), currencyCode: "XAF", status: "UNMATCHED", direction: "CREDIT" })
     mockedDb.matchRecord.create.mockImplementationOnce(({ data }: { data: object }) => ({ ...data, id: "proposed-match-1" }))
 
     const proposed = await proposeManualMatch({
@@ -620,7 +629,7 @@ describe("durable payment reconciliation run service", () => {
       paymentTransactionId: "payment-transaction-1",
       providerEventId: null,
       statementLineId: "statement-line-1",
-      reconciliationRunId: null,
+      reconciliationRunId: "run-1",
       ledgerPostingBatchId: null,
       confidence: amount(75),
       amountMatched: amount(10000),

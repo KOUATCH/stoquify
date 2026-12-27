@@ -2,6 +2,7 @@ jest.mock("server-only", () => ({}))
 
 jest.mock("@/prisma/db", () => ({
   db: {
+    $transaction: jest.fn(),
     fiscalDocument: {
       count: jest.fn(),
       findMany: jest.fn(),
@@ -59,9 +60,10 @@ import type {
   TenantOperatingMetrics,
 } from "@/services/snapshots/snapshot-contracts"
 
-import { getComplianceCenterKernelSnapshot } from "../compliance-center.service"
+import { getComplianceCenterKernelSnapshot, getComplianceSubmissionQueue } from "../compliance-center.service"
 
 const mockDb = db as unknown as {
+  $transaction: jest.Mock
   fiscalDocument: {
     count: jest.Mock
     findMany: jest.Mock
@@ -85,6 +87,7 @@ const generatedAt = "2026-06-20T10:00:00.000Z"
 describe("compliance center service", () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockDb.$transaction.mockImplementation((read) => read(mockDb))
 
     mockDb.fiscalDocument.count.mockResolvedValue(0)
     mockDb.complianceSubmission.count.mockResolvedValue(0)
@@ -115,6 +118,53 @@ describe("compliance center service", () => {
     mockGetInventoryCashSnapshot.mockResolvedValue(inventorySnapshot())
     mockGetCloseReadinessSnapshot.mockResolvedValue(closeSnapshot())
     mockGetTenantOperatingSnapshotFromRelated.mockResolvedValue(tenantSnapshot())
+  })
+
+  it("applies the organization, exception statuses and text before counting or loading a page", async () => {
+    const advancedSubmission = {
+      id: "previously-unloaded",
+      adapterConfigId: null,
+      fiscalDocumentId: "document-73",
+      status: "FAILED",
+      operation: "CERTIFY",
+      authorityChannel: "authority",
+      environment: "SANDBOX",
+      attempts: 2,
+      nextAttemptAt: new Date(generatedAt),
+      errorMessage: "Invalid ref_73%",
+      rejectionReason: null,
+      payloadHash: "hash",
+    }
+    mockDb.complianceSubmission.count.mockResolvedValue(1)
+    mockDb.complianceSubmission.findMany.mockResolvedValue([advancedSubmission])
+
+    const queue = await getComplianceSubmissionQueue({ organizationId: "org-1", status: "exceptions", search: "ref_73%", page: 1 })
+
+    const where = expect.objectContaining({
+      organizationId: "org-1",
+      status: { in: ["REJECTED", "FAILED", "DEAD_LETTER"] },
+      OR: expect.arrayContaining([
+        { fiscalDocumentId: { contains: "ref\\_73\\%", mode: "insensitive" } },
+        { rejectionReason: null, errorMessage: { contains: "ref\\_73\\%", mode: "insensitive" } },
+      ]),
+    })
+    expect(mockDb.complianceSubmission.count).toHaveBeenCalledWith({ where })
+    expect(mockDb.complianceSubmission.findMany).toHaveBeenCalledWith(expect.objectContaining({ where, skip: 0, take: 50 }))
+    expect(mockDb.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "RepeatableRead" })
+    expect(queue).toMatchObject({ organizationId: "org-1", total: 1, page: 1, rows: [{ id: "previously-unloaded" }] })
+  })
+
+  it("loads submissions beyond the first page in stable order and bounds a stale page request", async () => {
+    mockDb.complianceSubmission.count.mockResolvedValue(53)
+    const queue = await getComplianceSubmissionQueue({ organizationId: "org-1", status: "open", search: "", page: 9 })
+
+    expect(queue).toMatchObject({ total: 53, page: 2, pageSize: 50 })
+    expect(mockDb.complianceSubmission.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { organizationId: "org-1", status: { in: ["PENDING", "LEASED", "RETRY_SCHEDULED"] } },
+      orderBy: [{ nextAttemptAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      skip: 50,
+      take: 50,
+    }))
   })
 
   it("redacts adapter credential references from dashboard snapshots", async () => {

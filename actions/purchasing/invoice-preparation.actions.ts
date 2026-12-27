@@ -7,7 +7,7 @@ import { loadInvoicePreparationSources, previewInvoicePreparation, confirmInvoic
 import type { InvoicePreparationCommand, InvoicePreparationDraft, InvoicePreparationQuery } from "@/services/purchasing/invoice-preparation-contracts"
 
 async function scope() {
-  const actor = await requirePermission("purchasing.ap.invoice.post", { resource: "SupplierInvoice", auditAllowed: false })
+  const actor = await requirePermission("purchasing.ap.invoice.prepare", { resource: "SupplierInvoice", auditAllowed: false })
   const { claims } = await requireSession()
   if (claims.userId !== actor.userId || claims.tenantId !== actor.orgId) throw new ForbiddenError("Current invoice preparation identity is required.")
   return { organizationId: actor.orgId, actorId: actor.userId, sessionId: claims.sessionId, sessionToken: claims.sessionToken }

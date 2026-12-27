@@ -1,5 +1,6 @@
 const fs = require("fs")
 const path = require("path")
+const ts = require("typescript")
 
 const SETTINGS_ACTION_PREFIXES = [
   "actions/users/",
@@ -46,10 +47,18 @@ const IDENTITY_BOUNDARIES = {
     moduleDisposition: "identity-outside-module-entitlement",
     recommendedAction: "Preserve OTP verification and expiry checks in the identity service.",
   },
+  "actions/users/resendVerificationCode.ts": {
+    authorizationBoundary: "public-verification-resend",
+    expectedEvidence: ["requestEmailVerificationCodeWorkflow", "getPublicIdentityRequestContext"],
+    status: "allowed-public",
+    permissionDisposition: "reviewed-public-exception",
+    moduleDisposition: "identity-outside-module-entitlement",
+    recommendedAction: "Preserve generic responses, server request context and abuse limits for pending accounts.",
+  },
   "actions/users/updateUserPassword.ts": {
     authorizationBoundary: "mixed-protected-and-token-bound",
     expectedEvidence: [
-      "requireRbacContext",
+      "requireSession",
       "requirePermission",
       "requireFreshAuth",
       "changeUserPasswordWorkflow",
@@ -147,6 +156,183 @@ function isSettingsCandidate(record) {
   return SETTINGS_ACTION_PREFIXES.some((prefix) => record.file.startsWith(prefix))
 }
 
+// Recognize these delegated guards only on the reviewed exports, with their
+// implementations present. An import, comment or a guard on a sibling is insufficient.
+function inspectSource(source) {
+  const file = ts.createSourceFile("surface.ts", source, ts.ScriptTarget.Latest, true)
+  const statements = file.parseDiagnostics.length ? [] : file.statements
+  const compact = (node) => node.getText().replace(/\s+/g, "").replace(/,([})])/g, "$1").replace(/;$/, "")
+  const publicExports = statements.filter((node) =>
+    ts.isExportDeclaration(node) || ts.isExportAssignment(node) ||
+    node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword),
+  )
+  const fn = (name) => statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name)
+  const body = (name) => fn(name)?.body?.statements || []
+  const action = (name) => {
+    const statements = body(name)
+    const offset = name === "updateUserPassword" ? 2 : 0
+    if (statements.length <= offset) return undefined
+    if (offset && (compact(statements[0]) !== "letisSelfChange=false" ||
+      compact(statements[1]) !== "letsignInHref:string|null=null")) return undefined
+    const guard = statements[offset]
+    return guard && ts.isTryStatement(guard) ? guard : undefined
+  }
+  const declarations = new Map()
+  for (const node of statements) {
+    if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const)) continue
+    for (const entry of node.declarationList.declarations) declarations.set(entry.name.getText(), entry.initializer)
+  }
+  return {
+    only: (...names) => publicExports.length === names.length && names.every((name) => publicExports.includes(fn(name))),
+    imports: (name, from) => statements.some((node) => {
+      if (!ts.isImportDeclaration(node) || node.moduleSpecifier.text !== from || node.importClause?.isTypeOnly) return false
+      const bindings = node.importClause?.namedBindings
+      return bindings && ts.isNamedImports(bindings) && bindings.elements.some((item) =>
+        !item.isTypeOnly && !item.propertyName && item.name.text === name,
+      )
+    }),
+    body: (name) => body(name).map(compact),
+    guarded: (name) => action(name)?.tryBlock.statements.map(compact) || [],
+    caught: (name) => action(name)?.catchClause?.block.statements.map(compact) || [],
+    value: (name) => declarations.get(name) && compact(declarations.get(name)),
+    protectedBy: (name, options) => {
+      const call = declarations.get(name)
+      return call && ts.isCallExpression(call) && call.expression.getText() === "protect" &&
+        call.arguments[0]?.getText() === options && call.arguments.length === 2 &&
+        ts.isArrowFunction(call.arguments[1]) && compact(call.arguments[1]).includes("(actor(ctx)")
+    },
+  }
+}
+
+function reviewedEvidence(repo, file, source) {
+  const load = (relative) => {
+    const target = resolveFromRepo(repo, relative)
+    return inspectSource(fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "")
+  }
+  const sessionBacked = (action) => {
+    const session = load("lib/security/auth-session.ts")
+    const statements = session.body("requireSession")
+    return action.imports("requireSession", "@/lib/security/auth-session") &&
+      session.imports("requireRbacContext", "@/lib/security/rbac") &&
+      statements.at(-3) === "constctx=awaitrequireRbacContext()" &&
+      statements.at(-2)?.startsWith("if(ctx.userId!==parts.userId){thrownewRbacError(") &&
+      statements.at(-1) === "return{raw,ctx,claims:buildClaims(ctx,parts,mirror)}"
+  }
+
+  if (file === "actions/roles/getRoleEditor.ts") {
+    const action = inspectSource(source)
+    const [guard, observe, read, ...rest] = action.guarded("getRoleEditor")
+    if (!action.only("getRoleEditor") || !action.imports("requirePermission", "@/lib/security/rbac") ||
+      !action.imports("observeModuleAccess", "@/services/modules/module-entitlement.service") ||
+      !action.imports("getRoleEditorForOrganization", "@/services/roles/role-editor.service") ||
+      guard !== 'constctx=awaitrequirePermission(id?"roles.update":"roles.create",{resource:"Role",resourceId:id})' ||
+      !observe?.startsWith('awaitobserveModuleAccess({moduleSlug:"settings",organizationId:ctx.orgId,userId:ctx.userId,') ||
+      read !== "return{success:trueasconst,data:awaitgetRoleEditorForOrganization(ctx,id),error:null}" || rest.length) return null
+    return { permission: "roles.update|roles.create" }
+  }
+
+  if (file === "actions/storage/photo-upload-actions.ts") {
+    const action = inspectSource(source)
+    const delegated = load("services/media/picture-authorization.ts")
+    const [permission, tenant, moduleAccess, deny, audit, result, ...rest] = delegated.body("requireInventoryPhotoWrite")
+    if (!action.only("uploadPhoto", "deletePhoto") ||
+      !action.imports("requireInventoryPhotoWrite", "@/services/media/picture-authorization") ||
+      !delegated.imports("requireAnyPermission", "@/lib/security/rbac") ||
+      !delegated.imports("assertCanUseOrganization", "@/lib/security/rbac") ||
+      !delegated.imports("observeModuleAccess", "@/services/modules/module-entitlement.service") ||
+      permission !== 'constctx=awaitrequireAnyPermission(["inventory.items.create","inventory.items.update"],{resource:"InventoryItemPhoto"})' ||
+      tenant !== "awaitassertCanUseOrganization(ctx,organizationId)" ||
+      moduleAccess !== 'constaccess=awaitobserveModuleAccess({moduleSlug:"inventory",organizationId:ctx.orgId,userId:ctx.userId,actorPermissions:ctx.permissions,surfaceType,surface,accessIntent:"write",mode:"enforce"})' ||
+      deny !== "if(!access.allowed)thrownewForbiddenError()" || !audit?.startsWith("awaitauditRbacDecision(") ||
+      result !== "returnctx" || rest.length) return null
+    for (const [name, operation] of [
+      ["uploadPhoto", "consturl=awaituploadItemPicture(file,ctx.orgId,ctx.userId)"],
+      ["deletePhoto", "awaitdeleteUnattachedPicture(photoUrl,ctx.orgId,ctx.userId)"],
+    ]) {
+      const [input, guard, effect, reply, ...extra] = action.guarded(name)
+      if (!input?.startsWith("if(!organizationId?.trim())return") ||
+        guard !== 'constctx=awaitrequireInventoryPhotoWrite(organizationId.trim(),"' + file + '#' + name + '")' ||
+        effect !== operation || !reply?.startsWith("return{success:true") || extra.length) return null
+    }
+    return { marker: "requireInventoryPhotoWrite(", permission: "inventory.items.create|inventory.items.update", moduleObserve: true }
+  }
+
+  if (file === "actions/users/self-profile.actions.ts") {
+    const action = inspectSource(source)
+    const scope = action.body("scope")
+    if (!action.only("getSelfProfileAction", "updateSelfProfileAction") || !sessionBacked(action) ||
+      !action.imports("getSelfProfile", "@/services/users/self-profile.service") ||
+      !action.imports("updateSelfProfile", "@/services/users/self-profile.service") ||
+      scope.length !== 2 || scope[0] !== "constverified=awaitrequireSession()" ||
+      scope[1] !== "return{actorId:verified.ctx.userId,organizationId:verified.ctx.orgId,sessionId:verified.claims.sessionId,sessionToken:verified.claims.sessionToken}" ||
+      action.guarded("getSelfProfileAction").join() !== "return{success:trueasconst,data:awaitgetSelfProfile(awaitscope())}" ||
+      action.guarded("updateSelfProfileAction").join() !== "return{success:trueasconst,data:awaitupdateSelfProfile(awaitscope(),input)}") return null
+    return { marker: "requireSession(", selfService: true }
+  }
+
+  if (file === "actions/users/updateUserPassword.ts") {
+    const action = inspectSource(source)
+    const body = action.guarded("updateUserPassword")
+    const session = body.indexOf("constinitial=awaitrequireSession()")
+    if (!action.only("updateUserPassword", "resetUserPassword") || !sessionBacked(action) ||
+      !action.imports("requireFreshAuth", "@/lib/security/auth-session") ||
+      !action.imports("requirePermission", "@/lib/security/rbac") ||
+      !action.imports("stepUpSessionWithPassword", "@/services/security/step-up-auth.service") ||
+      !action.imports("observeModuleAccess", "@/services/modules/module-entitlement.service") ||
+      !action.imports("getPublicIdentityRequestContext", "@/lib/security/public-request-context") ||
+      !action.imports("changeUserPasswordWorkflow", "@/services/users/user-identity.service") ||
+      !action.imports("completePasswordResetWorkflow", "@/services/users/user-identity.service") ||
+      session !== 3 || body[session + 1] !== "isSelfChange=parsed.data.targetUserId===initial.claims.userId" ||
+      !body[session + 2]?.startsWith('constpermissionContext=awaitrequirePermission(isSelfChange?"profile.password.update":"users.password.reset",') ||
+      !body[session + 3]?.startsWith("if(permissionContext.userId!==initial.claims.userId||permissionContext.orgId!==initial.claims.tenantId)return{status:401,") ||
+      !body[session + 4]?.startsWith("if(isSelfChange){constassurance=awaitstepUpSessionWithPassword(") ||
+      !body[session + 4].includes('if(assurance.status!=="verified")return{status:') ||
+      body[session + 5] !== "constverified=awaitrequireFreshAuth(300)" || body[session + 6] !== "constctx=verified.ctx" ||
+      !body[session + 7]?.startsWith("if(ctx.userId!==initial.claims.userId||ctx.orgId!==initial.claims.tenantId)return{status:401,") ||
+      !body[session + 8]?.startsWith('awaitobserveModuleAccess({moduleSlug:"settings",organizationId:ctx.orgId,userId:ctx.userId,') ||
+      !body[session + 9]?.startsWith("constresult=awaitchangeUserPasswordWorkflow({actor:ctx.user,actorPermissions:ctx.permissions,") ||
+      action.guarded("resetUserPassword").join() !== "returnawaitcompletePasswordResetWorkflow(email,token,newPassword,awaitgetPublicIdentityRequestContext())") return null
+    return { marker: "requireSession(" }
+  }
+
+  if (file === "actions/users/resendVerificationCode.ts") {
+    const action = inspectSource(source)
+    const service = load("services/users/user-identity.service.ts")
+    const identity = service.body("requestEmailVerificationCodeWorkflow")
+    if (!service.imports("enforcePublicIdentityAbuseLimits", "@/services/security/public-identity-abuse.service")) return null
+    const limit = identity.indexOf('constabuseDecision=awaitenforcePublicIdentityAbuseLimits({operation:"email_otp_resend",subject:id,requestContext})')
+    if (!action.only("resendVerificationCode") ||
+      !action.imports("requestEmailVerificationCodeWorkflow", "@/services/users/user-identity.service") ||
+      !action.imports("getPublicIdentityRequestContext", "@/lib/security/public-request-context") ||
+      action.guarded("resendVerificationCode").join() !== "returnawaitrequestEmailVerificationCodeWorkflow(userId,email,awaitgetPublicIdentityRequestContext())" ||
+      action.caught("resendVerificationCode").at(-1) !== "return{status:200,error:null,data:null}" ||
+      identity[0] !== "constgenericResponse={status:200,error:null,data:null}" ||
+      limit < 0 || identity[limit + 1] !== "if(!abuseDecision.allowed)returngenericResponse" ||
+      identity[limit + 2] !== 'constpendingIdentity={id,email:{equals:normalizedEmail,mode:"insensitive"asconst},isVerified:false,emailVerified:false,isActive:true,organization:{isActive:true,deletedAt:null}}' ||
+      !identity[limit + 3]?.startsWith("constuser=awaitdb.user.findFirst({where:pendingIdentity,") ||
+      identity[limit + 4] !== "if(!user)returngenericResponse" ||
+      !identity.at(-2)?.startsWith("awaitsendVerificationEmail({email:user.email,") ||
+      identity.at(-1) !== "returngenericResponse") return null
+    return {}
+  }
+
+  if (file === "actions/modules/module-composition.actions.ts") {
+    const action = inspectSource(source)
+    const readers = { getModuleCompositionAction: "read", getModuleCompositionHistoryAction: "history", previewModuleCompositionAction: "preview" }
+    const writers = { saveModuleCompositionDraftAction: "save", reopenModuleCompositionAction: "restore", applyModuleCompositionAction: "commit", resumeModuleCompositionAction: "resume" }
+    if (!action.imports("protect", "@/services/_shared/protect") || !action.only(...Object.keys(readers), ...Object.keys(writers)) ||
+      action.value("actor") !== "(ctx:ProtectedActionContext)=>({organizationId:ctx.orgId,actorId:ctx.userId,actorPermissions:ctx.permissions})" ||
+      action.value("readOptions") !== '{permission:"MANAGE_SYSTEM_SETTINGS",auditResource:"ModuleComposition",auditAllowed:true,tenantGuard:"handler-derived",module:{moduleSlug:"settings",surfaceType:"action",surface:"actions/modules/module-composition.actions.ts",accessIntent:"read",mode:"observe"}}asconst' ||
+      action.value("writeOptions") !== '{...readOptions,module:{...readOptions.module,accessIntent:"write"},freshAuth:{maxAgeSeconds:600}}asconst') return null
+    for (const [name, handler] of Object.entries({ ...readers, ...writers })) {
+      if (action.body(name).join() !== "return" + handler + "(input)" ||
+        !action.protectedBy(handler, name in writers ? "writeOptions" : "readOptions")) return null
+    }
+    return { moduleObserve: true, freshAuth: true }
+  }
+  return {}
+}
+
 function classifyRecord(repo, inventoryRecord) {
   const sourcePath = resolveFromRepo(repo, inventoryRecord.file)
   const sourceExists = fs.existsSync(sourcePath)
@@ -173,8 +359,11 @@ function classifyRecord(repo, inventoryRecord) {
     "getAuthenticatedUser(",
     "getSession(",
   ])
-  const moduleObserve = source.includes("observeModuleAccess(")
-  const freshAuth = source.includes("requireFreshAuth(")
+  const evidence = reviewedEvidence(repo, inventoryRecord.file, source)
+  if (evidence?.marker) guardMarkers.push(evidence.marker)
+  const permission = inventoryRecord.permission || evidence?.permission
+  const moduleObserve = evidence?.moduleObserve ?? source.includes("observeModuleAccess(")
+  const freshAuth = evidence?.freshAuth ?? source.includes("requireFreshAuth(")
   const registeredBoundary = IDENTITY_BOUNDARIES[inventoryRecord.file]
 
   const record = {
@@ -193,6 +382,7 @@ function classifyRecord(repo, inventoryRecord) {
     permissionDisposition: "unresolved",
     moduleDisposition: inventoryRecord.moduleSlug || "unmapped",
     guardMarkers,
+    ...(evidence?.permission ? { verifiedPermission: evidence.permission } : {}),
     tenantMarkers,
     freshAuth: freshAuth ? "present" : "not-detected",
     moduleObserve: moduleObserve ? "present" : "not-detected",
@@ -205,7 +395,11 @@ function classifyRecord(repo, inventoryRecord) {
     return record
   }
 
+  if (evidence === null) findings.push("reviewed-authorization-evidence-missing")
+  if (evidence === null && !hasUseServer(source)) return record
+
   if (isPureReExport(source) || isDelegatingShim(source)) {
+    if (evidence === null) return record
     record.executionBoundary = "delegated-re-export"
     record.authorizationBoundary = "delegated-re-export"
     record.status = "delegated"
@@ -253,14 +447,14 @@ function classifyRecord(repo, inventoryRecord) {
     findings.push("legacy-auth-boundary-requires-canonical-rbac")
     if (!hasManualPermissionEvidence) findings.push("canonical-permission-not-enforced")
     if (!moduleObserve) findings.push("module-observe-not-detected")
-  } else if (guardMarkers.some((marker) => marker !== "requireRbacContext(")) {
+  } else if (!evidence?.selfService && guardMarkers.some((marker) => marker !== "requireRbacContext(")) {
     record.authorizationBoundary = "rbac-protected"
     record.status = "protected"
-    record.permissionDisposition = inventoryRecord.permission ? "required-and-present" : "permission-not-extracted"
+    record.permissionDisposition = permission ? "required-and-present" : "permission-not-extracted"
     record.moduleDisposition = moduleObserve ? "module-observed" : inventoryRecord.moduleSlug || "module-not-detected"
     record.recommendedAction = "Retain the trusted RBAC boundary and verify tenant and module evidence."
-    if (!inventoryRecord.permission) findings.push("canonical-permission-not-extracted")
-  } else if (guardMarkers.includes("requireRbacContext(")) {
+    if (!permission) findings.push("canonical-permission-not-extracted")
+  } else if (evidence?.selfService || guardMarkers.includes("requireRbacContext(")) {
     record.authorizationBoundary = "authenticated-self-service"
     record.status = "protected"
     record.permissionDisposition = "authenticated-context"

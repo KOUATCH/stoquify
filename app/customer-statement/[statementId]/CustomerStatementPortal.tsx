@@ -22,6 +22,7 @@ type PublicStatement = {
     customer?: { name?: string; preferredLocale?: string };
     scope?: { recordedThrough?: string };
     balances?: { opening?: string; periodDebits?: string; periodCredits?: string; closing?: string; overdue?: string };
+    customerCredit?: { closing: string; netCustomerBalance: string };
     lines?: Line[];
   };
   branding: { referralUrl: string | null }
@@ -169,7 +170,7 @@ export function CustomerStatementPortal({ statementId }: { statementId: string }
       <p className={`mt-3 ${muted}`}>{t.statement} {statement.statementNumber} · {t.version} {statement.version}</p>
       <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-3">{[[t.customer, payload.customer?.name || t.unknown], [t.period, `${date(statement.periodStart)} – ${date(statement.periodEnd)}`], [t.recorded, date(payload.scope?.recordedThrough)]].map(([key, value]) => <div key={key}><dt className={muted}>{key}</dt><dd className="mt-1 font-medium">{value}</dd></div>)}</dl>
       <p className={`mt-4 flex items-start gap-2 text-sm ${muted}`}><Info aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{t.snapshot}</p>
-      <dl className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">{[[t.opening, payload.balances?.opening], [t.debits, payload.balances?.periodDebits], [t.credits, payload.balances?.periodCredits], [t.closing, payload.balances?.closing], [t.overdue, payload.balances?.overdue]].map(([label, value]) => <div className="min-w-0 rounded-xl border border-[var(--product-border-subtle)] bg-[var(--product-surface-raised)] p-4" key={label}><dt className={`text-sm ${muted}`}>{label}</dt><dd className="mt-2 text-lg font-semibold tabular-nums">{money(value)}</dd></div>)}</dl>
+      <dl className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">{[[t.opening, payload.balances?.opening], [t.debits, payload.balances?.periodDebits], [t.credits, payload.balances?.periodCredits], [payload.customerCredit ? t.openInvoices : t.closing, payload.balances?.closing], [t.overdue, payload.balances?.overdue], ...(payload.customerCredit ? [[t.availableCredit, payload.customerCredit.closing], [t.netBalance, payload.customerCredit.netCustomerBalance]] : [])].map(([label, value]) => <div className="min-w-0 rounded-xl border border-[var(--product-border-subtle)] bg-[var(--product-surface-raised)] p-4" key={label}><dt className={`text-sm ${muted}`}>{label}</dt><dd className="mt-2 text-lg font-semibold tabular-nums">{money(value)}</dd></div>)}</dl>
     </header>
     {!complete && <p role="alert" className={`${panel} flex items-start gap-2 text-[var(--product-warning)]`}><AlertCircle aria-hidden="true" className="size-5 shrink-0" />{t.partial}</p>}
     <section className={panel} aria-labelledby="statement-documents"><h2 id="statement-documents" className="text-xl font-semibold">{t.documents}</h2><p className={`mt-1 text-sm ${muted}`}>{t.documentsHelp}</p>

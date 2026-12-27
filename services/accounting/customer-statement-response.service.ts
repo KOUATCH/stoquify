@@ -134,6 +134,14 @@ export async function getCustomerStatementResponseHistory(raw: unknown, rawScope
 }
 
 export type CustomerStatementResponse = ReturnType<typeof view>
+/** The caller must authorize the customer/document portfolio before reading this evidence. */
+export async function readVerifiedStatementResponseInTx(tx: Prisma.TransactionClient, organizationId: string, customerId: string, actionId: string) {
+  const row = await tx.customerStatementRecipientAction.findFirst({
+    where: { id: actionId, organizationId, statementSnapshot: { organizationId, customerId } }, select: responseSelect,
+  })
+  if (!row) throw new NotFoundError("Customer response not found")
+  return { ...view(row), documentId: row.customerReceivableDocumentId, sourceHash: row.payloadHash }
+}
 export type CustomerStatementResponses = Awaited<ReturnType<typeof listCustomerStatementResponses>>
 export type CustomerStatementResponseHistory = Awaited<ReturnType<typeof getCustomerStatementResponseHistory>>
 export type StatementResponseReviewReceipt = { requestId: string; actionId: string; stateId: string; status: StatementResponseReview["outcome"]; version: number; stateHash: string; reviewedAt: string; eventId: string; replayed: boolean }

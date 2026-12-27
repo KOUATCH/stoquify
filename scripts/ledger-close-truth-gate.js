@@ -74,9 +74,31 @@ function buildLedgerCloseTruthReadiness(root = process.cwd(), options = {}) {
     },
     {
       id: "manual_reversal_invalidation",
-      ready: manual.includes("originalPeriodId: original.periodId") &&
-        manual.includes("reversalPeriodId: period.id") &&
-        manual.includes("await recordReversedJournalCloseInvalidationsInTx("),
+      ready: markersInOrder(manual, [
+        "export async function reverseJournalEntry(",
+        "const affectedPeriodIds = await lockJournalReversalClosePeriodsInTx(tx, organizationId, {",
+        "originalPeriodId: original.periodId",
+        "reversalPeriodId: period.id",
+        "const reversal = await tx.journalEntry.create(",
+        "await recordOrderedReversedJournalCloseInvalidationsInTx(tx, organizationId, {",
+        "originalJournalEntryId: original.id",
+        "reversalJournalEntryId: reversal.id",
+        "originalPeriodId: original.periodId",
+        "reversalPeriodId: period.id",
+        "affectedPeriodIds,",
+        "correlationId: postedBatch.id",
+      ]) && markersInOrder(helper, [
+        "export async function recordOrderedReversedJournalCloseInvalidationsInTx(",
+        "new Set(input.affectedPeriodIds)].sort()",
+        "[input.originalPeriodId, input.reversalPeriodId].every(id => periodIds.includes(id))",
+        "throw new ConflictError(",
+        "return recordCloseCertificationInvalidationsForSourceInTx(tx, organizationId, {",
+        "sourceCode: \"LEDGER_JOURNAL_REVERSED\"",
+        "sourceId: input.originalJournalEntryId,",
+        "periodIds,",
+        "newEvidenceHash: input.reversalJournalEntryId",
+        "correlationId: input.correlationId",
+      ]),
     },
     {
       id: "pos_sale_invalidation",

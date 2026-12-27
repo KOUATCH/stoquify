@@ -1,3 +1,4 @@
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
 import type { PurchaseOrderStatus } from "./purchase-order.schemas"
 import {
   canArchivePurchaseOrderStatus,
@@ -59,7 +60,7 @@ function numberValue(value: unknown) {
 }
 
 function hasPermission(actor: CapabilityActor, permission: string) {
-  return actor.permissions.includes(permission)
+  return hasRbacPermission(actor.permissions, permission)
 }
 
 function permissionDenied(permission: string) {
@@ -69,7 +70,7 @@ function permissionDenied(permission: string) {
 export function derivePurchaseOrderCreateCapability(
   permissions: readonly string[],
 ): PurchaseOrderActionCapability {
-  return permissions.includes("purchases.orders.create")
+  return hasRbacPermission(permissions, "purchases.orders.create")
     ? allowed()
     : permissionDenied("purchases.orders.create")
 }

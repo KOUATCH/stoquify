@@ -13,7 +13,7 @@ import { evaluateAgentActivationReadiness } from "../agent-release-control.servi
 
 const now = new Date("2026-07-24T10:00:00.000Z");
 
-function releaseFixture() {
+function releaseFixture(): Parameters<typeof evaluateAgentActivationReadiness>[0] {
   return {
     id: "release-1",
     organizationId: "org-1",
@@ -35,6 +35,9 @@ function releaseFixture() {
     activatedAt: null,
     suspendedAt: null,
     suspensionReason: null,
+    retiredAt: null,
+    retiredById: null,
+    retirementReason: null,
     lastReconciledAt: new Date("2026-07-24T09:58:00.000Z"),
     reconciliationState: "PASSED",
     alertTransportReady: true,
@@ -117,19 +120,22 @@ describe("agent release activation readiness", () => {
     });
   });
 
-  it("fails closed for stale reconciliation, unavailable alerting, and missing certification", () => {
+  it.each([
+    ["missing certification", ["RELEASE_CERTIFICATION_INVALID"]],
+    ["stale reconciliation", ["RELEASE_RECONCILIATION_STALE"]],
+    ["unavailable alerting", ["RELEASE_ALERT_TRANSPORT_UNHEALTHY"]],
+    ["all three", ["RELEASE_CERTIFICATION_INVALID", "RELEASE_RECONCILIATION_STALE", "RELEASE_ALERT_TRANSPORT_UNHEALTHY"]],
+  ] as [string, string[]][])("fails closed for %s", (_, expected) => {
     const release = releaseFixture();
-    release.lastReconciledAt = new Date("2026-07-24T09:00:00.000Z");
-    release.alertTransportReady = false;
-    release.certifications = [];
-    expect(evaluateAgentActivationReadiness(release, now)).toEqual({
-      ready: false,
-      blockers: [
-        "RELEASE_CERTIFICATION_INVALID",
-        "RELEASE_RECONCILIATION_STALE",
-        "RELEASE_ALERT_TRANSPORT_UNHEALTHY",
-      ],
-    });
+    if (expected.includes("RELEASE_CERTIFICATION_INVALID")) release.certifications = [];
+    if (expected.includes("RELEASE_RECONCILIATION_STALE")) {
+      release.lastReconciledAt = new Date("2026-07-24T09:00:00.000Z");
+    }
+    if (expected.includes("RELEASE_ALERT_TRANSPORT_UNHEALTHY")) release.alertTransportReady = false;
+
+    const result = evaluateAgentActivationReadiness(release, now);
+    expect(result.ready).toBe(false);
+    expect([...result.blockers].sort()).toEqual([...expected].sort());
   });
 
   it("hashes equivalent replay payloads deterministically, including dates", () => {

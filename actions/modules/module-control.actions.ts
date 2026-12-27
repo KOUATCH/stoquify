@@ -11,13 +11,12 @@ import {
 } from "@/services/modules/module-entitlement.service"
 import {
   isCommercialModuleSlug,
-  type ModuleControlCenterData,
-  type ModuleEntitlementDecision,
   type ModuleSurfaceType,
   type TenantModuleActivationResult,
 } from "@/services/modules/module-control-contracts"
 
-export type { ModuleControlCenterData, ModuleEntitlementDecision }
+export type ModuleControlCenterData = import("@/services/modules/module-control-contracts").ModuleControlCenterData
+export type ModuleEntitlementDecision = import("@/services/modules/module-control-contracts").ModuleEntitlementDecision
 
 const observeInputSchema = z.object({
   moduleSlug: z.string().min(1),

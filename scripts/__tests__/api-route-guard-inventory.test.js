@@ -592,3 +592,46 @@ describe("api route guard inventory", () => {
     })
   })
 })
+
+describe("reviewed API access chains", () => {
+  const repo = path.resolve(__dirname, "../..")
+  const cases = [
+    ["app/api/customer-statements/[statementId]/actions/route.ts", "public-statement-action", null],
+    ["app/api/customer-statements/[statementId]/route.ts", "public-statement", null],
+    ["app/api/hris/documents/route.ts", "tenant-scoped", "payroll"],
+    ["app/api/hris/my-documents/route.ts", "tenant-scoped", "payroll"],
+    ["app/api/internal/agents/reconcile-abandoned/route.ts", "internal-reconciler", null],
+    ["app/api/me/profile/route.ts", "session-self", null],
+    ["app/api/media/[id]/route.ts", "tenant-scoped", "inventory|pos"],
+    ["app/api/media/upload/route.ts", "authenticated-upload", "inventory"],
+    ["app/api/purchasing/invoice-captures/[id]/document/route.ts", "tenant-scoped", "purchasing"],
+    ["app/api/purchasing/invoice-captures/route.ts", "tenant-scoped", "purchasing"],
+    ["app/api/quote-response/route.ts", "public-quote-response", null],
+    ["app/api/referrals/[referralCode]/route.ts", "public-referral", null],
+    ["app/api/supplier-po-envelopes/[envelopeId]/proposals/route.ts", "public-supplier-proposal", null],
+    ["app/api/supplier-po-envelopes/[envelopeId]/route.ts", "public-supplier-envelope", null],
+  ]
+  it.each(cases)("checks the complete access chain for %s", (file, classification, slug) => {
+    const root = makeTempRepo()
+    try {
+      const record = () => buildApiRouteGuardInventory(root).records.find(row => row.file === file)
+      const copy = name => writeFile(root, name, fs.readFileSync(path.join(repo, name), "utf8"))
+      copy(file)
+      expect(record().issues).toContain("reviewed_guard_evidence_changed")
+      const original = buildApiRouteGuardInventory(repo).records.find(row => row.file === file)
+      for (const name of original.guardEvidence) copy(name)
+      expect(record()).toMatchObject({ classification, expectedModuleSlug: slug, issues: [],
+        moduleApplicability: slug ? "required" : expect.stringMatching(/^not_applicable_/),
+        moduleAccess: slug ? "enforced" : "none" })
+      for (const name of original.guardEvidence) {
+        writeFile(root, name, "export const allowEverything = true")
+        expect(record().issues).toContain("reviewed_guard_evidence_changed")
+        copy(name)
+      }
+      fs.appendFileSync(path.join(root, file), "\nexport function DELETE() { return new Response() }")
+      expect(record().issues).toContain("reviewed_guard_evidence_changed")
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

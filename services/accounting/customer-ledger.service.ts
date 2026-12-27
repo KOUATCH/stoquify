@@ -6,6 +6,8 @@ import {
   NotFoundError,
 } from "@/services/_shared/action-errors"
 
+import { activeDeliveryCreditInTx, lockCustomerCreditInTx } from "@/services/order-to-cash/delivery-credit.service"
+
 type CustomerLedgerAmount = Prisma.Decimal | Prisma.Decimal.Value
 
 export type CreateCustomerLedgerEntryInput = {
@@ -101,7 +103,8 @@ export async function createCustomerLedgerEntry(
   }
   validateTypePolarity(input.type, debit, credit)
 
-  const customer = await tx.customer.findFirst({
+  const checkCredit = input.enforceCreditLimit && debit.gt(0)
+  const customer = checkCredit ? await lockCustomerCreditInTx(tx, organizationId, customerId) : await tx.customer.findFirst({
     where: {
       id: customerId,
       organizationId,
@@ -125,12 +128,12 @@ export async function createCustomerLedgerEntry(
       "Customer balance cannot become negative from this ledger entry",
     )
   }
-  if (
-    input.enforceCreditLimit &&
-    customer.creditLimit != null &&
-    balanceAfter.gt(toMoney(customer.creditLimit))
-  ) {
-    throw new BusinessRuleError("Customer credit limit would be exceeded")
+  if (checkCredit) {
+    const { exposure, mixedCurrency } = await activeDeliveryCreditInTx(tx, organizationId, customerId)
+    if (mixedCurrency) throw new BusinessRuleError("A delivery commitment uses a different currency. Review it before posting customer credit.")
+    if (customer.creditLimit !== null && balanceAfter.plus(exposure).gt(toMoney(customer.creditLimit))) {
+      throw new BusinessRuleError("Customer credit limit would be exceeded after outstanding delivery reservations.")
+    }
   }
 
   const balanceClaim = await tx.customer.updateMany({

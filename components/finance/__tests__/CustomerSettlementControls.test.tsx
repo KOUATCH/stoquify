@@ -41,6 +41,7 @@ const failure = (code: string) => ({ success: false, data: null, error: "SQL sec
 
 beforeEach(() => {
   jest.clearAllMocks()
+  sessionStorage.clear()
   mockAuth.user.id = "collector"
   mockAuth.organizationId = "org-one"
   mockPermissions.organizationId = "org-one"
@@ -54,7 +55,7 @@ beforeEach(() => {
 })
 
 async function openCollection(locale = "en") {
-  render(<CustomerSettlementControls {...props} locale={locale} />)
+  await act(async () => { render(<CustomerSettlementControls {...props} locale={locale} />) })
   fireEvent.click(await screen.findByRole("button", { name: locale === "fr" ? "Enregistrer un paiement client" : "Record customer payment" }))
 }
 
@@ -80,6 +81,52 @@ function providerReceipt() {
 function withProviderReceipt() {
   mockRead.mockResolvedValueOnce(ok({ ...workbench(), providerReceipts: [providerReceipt()] }))
 }
+
+it("searches for an older receipt and keeps the chosen evidence attached while browsing", async () => {
+  const cursor = { id: "cursor-50", occurredAt: "2026-10-16T00:00:00.000Z" }
+  mockRead.mockResolvedValueOnce(ok({ ...workbench(), nextReceiptPage: cursor }))
+  await openCollection()
+  mockRead.mockResolvedValueOnce(ok({ ...workbench(), providerReceipts: [providerReceipt()] }))
+  fireEvent.click(screen.getByRole("button", { name: "Older receipts" }))
+  await screen.findByRole("option", { name: /CONFIRMED-BANK-1/ })
+  expect(mockRead).toHaveBeenLastCalledWith({ customerId: props.customerId, referenceId: props.referenceId, receiptLookup: { after: cursor } })
+  fireEvent.change(screen.getByLabelText("Confirmed provider receipt (optional)"), { target: { value: providerReceipt().id } })
+  fireEvent.change(screen.getByLabelText("Bank or provider reference"), { target: { value: "other" } })
+  fireEvent.keyDown(screen.getByLabelText("Bank or provider reference"), { key: "Enter" })
+  await waitFor(() => expect(mockRead).toHaveBeenLastCalledWith({ customerId: props.customerId, referenceId: props.referenceId, receiptLookup: { search: "other" } }))
+  expect(await screen.findByRole("option", { name: /Previously selected confirmation/ })).toHaveValue(providerReceipt().id)
+  expect(mockCollect).not.toHaveBeenCalled()
+})
+
+it("reviews the remainder and posts the verified receipt against both selected invoice IDs", async () => {
+  const bankReceipt = { ...providerReceipt(), amount: "90.00" }
+  mockRead.mockImplementation(async (input: any) => ok({
+    ...workbench(), document: { ...workbench().document, openAmount: "60.00" },
+    providerReceipts: input.receiptLookup?.wholeReceipt ? [bankReceipt] : [],
+  }))
+  await act(async () => { render(<CustomerSettlementControls {...props} otherInvoices={[
+    { referenceId: "invoice-two", documentNumber: "INV-2", openAmount: "45.00" },
+  ]}/>) })
+  fireEvent.click(await screen.findByRole("button", { name: "Record customer payment" }))
+  fireEvent.click(screen.getByRole("button", { name: "Allocate across invoices" }))
+  await screen.findByRole("option", { name: /CONFIRMED-BANK-1/ })
+  fireEvent.change(screen.getByLabelText("Confirmed provider receipt (optional)"), { target: { value: bankReceipt.id } })
+  fireEvent.change(screen.getByLabelText("Add an invoice"), { target: { value: "invoice-two" } })
+  fireEvent.change(screen.getByLabelText("INV-2", { exact: true }), { target: { value: "20.00" } })
+  expect(screen.getByText("Remaining to allocate · 10.00 XAF")).toBeInTheDocument()
+  evidence(); submitCollection()
+  expect(await screen.findByRole("alert")).toHaveTextContent("allocate the full receipt")
+  expect(mockCollect).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText("INV-2", { exact: true }), { target: { value: "30.00" } })
+  expect(screen.getByText("Remaining to allocate · 0.00 XAF")).toBeInTheDocument()
+  submitCollection()
+  await waitFor(() => expect(mockCollect).toHaveBeenCalledWith(expect.objectContaining({
+    paymentTransactionId: bankReceipt.id, amount: "90.00", allocations: [
+      { customerReceivableDocumentId: "invoice-one", amount: "60.00" },
+      { customerReceivableDocumentId: "invoice-two", amount: "30.00" },
+    ],
+  })))
+})
 
 it("does not show amounts or commands when the current read is denied or crosses scope", async () => {
   mockRead.mockResolvedValueOnce(failure("FORBIDDEN"))
@@ -166,7 +213,7 @@ it("confirms identity without automatically executing payment and retries the ex
   expect(await screen.findByText(/Customer payment recorded/)).toBeInTheDocument()
   expect(mockCollect).toHaveBeenCalledTimes(2)
   expect(mockCollect.mock.calls[0][0]).toEqual(mockCollect.mock.calls[1][0])
-  expect(mockCollect.mock.calls[0][0]).toMatchObject({ customerId: "customer-one", amount: "4.00", method: "BANK_TRANSFER", externalReference: "BANK-RECEIPT-1", allocations: [{ salesOrderId: "sale-one", amount: "4.00" }], documentHash: "0".repeat(64), evidenceHash: "0".repeat(64) })
+  expect(mockCollect.mock.calls[0][0]).toMatchObject({ customerId: "customer-one", amount: "4.00", method: "BANK_TRANSFER", externalReference: "BANK-RECEIPT-1", allocations: [{ customerReceivableDocumentId: "invoice-one", amount: "4.00" }], documentHash: "0".repeat(64), evidenceHash: "0".repeat(64) })
   expect(onChanged).toHaveBeenCalledTimes(1)
   expect(mockRead).toHaveBeenCalledTimes(2)
 })
@@ -188,16 +235,51 @@ it("keeps the exact command after an uncertain response and prevents repeated in
   expect(mockCollect.mock.calls[0][0]).toEqual(mockCollect.mock.calls[1][0])
 })
 
-it("submits a reviewed independent reversal without reconstructing the sale", async () => {
-  mockRead.mockResolvedValueOnce(ok({ ...workbench(), canCollect: false, settlements: [{ id: "settlement-one", settlementNumber: "PAY-1", method: "BANK_TRANSFER", amount: "4.00", allocatedAmount: "4.00", currency: "XAF", settlementDate: "2026-11-08T00:00:00.000Z", status: "POSTED", externalReference: "BANK-1", canReverse: true }] }))
+it.each([
+  [true, "CUSTOMER_PAYMENTS_PROCESS", true],
+  [false, "CUSTOMER_PAYMENTS_PROCESS", false],
+  [true, "*", false],
+] as const)("checks the live grant %s and local grant %s before recovering a settled payment", async (collect, permission, allowed) => {
+  mockCollect.mockRejectedValueOnce(new Error("Lost response after commit"))
+  const initial = render(<CustomerSettlementControls {...props} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Record customer payment" }))
+  fillCollection(); submitCollection()
+  await screen.findByText(/could not be confirmed/)
+  const original = mockCollect.mock.calls[0][0]
+  expect(sessionStorage.length).toBe(1)
+  initial.unmount()
+  mockPermissions.permissions = [permission]
+  mockRead.mockResolvedValueOnce(ok({ ...workbench(), canCollect: false, retryPermissions: { collect, reverse: false },
+    document: { ...workbench().document, status: "PAID", openAmount: "0.00" } }))
+  render(<CustomerSettlementControls {...props} />)
+  await screen.findByText(/Current amount due/)
+  if (allowed) {
+    fireEvent.click(await screen.findByRole("button", { name: "Retry the same payment" }))
+    await screen.findByText(/Customer payment recorded/)
+    expect(mockCollect.mock.calls.map(([input]) => input)).toEqual([original, original])
+    expect(sessionStorage.length).toBe(0)
+  } else {
+    expect(screen.queryByRole("button", { name: "Retry the same payment" })).toBeNull()
+    expect(screen.queryByDisplayValue("BANK-RECEIPT-1")).toBeNull()
+    expect(mockCollect).toHaveBeenCalledTimes(1)
+  }
+})
+
+it.each([
+  ["2026-11-08", "2026-11-08T14:06:15.243Z"],
+  ["2026-11-09", "2026-11-09T00:00:00.000Z"],
+  ["2026-11-07", "2026-11-07T00:00:00.000Z"],
+])("submits the independent reversal on its chosen accounting date %s", async (day, expectedDate) => {
+  mockRead.mockResolvedValueOnce(ok({ ...workbench(), canCollect: false, settlements: [{ id: "settlement-one", settlementNumber: "PAY-1", method: "BANK_TRANSFER", amount: "4.00", allocatedAmount: "4.00", currency: "XAF", settlementDate: "2026-11-08T14:06:15.243Z", status: "POSTED", externalReference: "BANK-1", canReverse: true }] }))
   render(<CustomerSettlementControls {...props} />)
   fireEvent.click(await screen.findByRole("button", { name: "Review reversal" }))
+  fireEvent.change(screen.getByLabelText("Reversal date"), { target: { value: day } })
   fireEvent.change(screen.getByLabelText("Reason for reversal"), { target: { value: "Incorrect bank receipt" } })
   evidence()
   fireEvent.click(screen.getByRole("checkbox", { name: /I confirm this payment/ }))
   fireEvent.submit(screen.getByRole("form", { name: "Reverse customer payment" }))
   expect(await screen.findByText(/Customer payment reversed/)).toBeInTheDocument()
-  expect(mockReverse).toHaveBeenCalledWith(expect.objectContaining({ customerSettlementId: "settlement-one", reason: "Incorrect bank receipt" }))
+  expect(mockReverse).toHaveBeenCalledWith(expect.objectContaining({ customerSettlementId: "settlement-one", reversalDate: expectedDate, reason: "Incorrect bank receipt" }))
   expect(mockCollect).not.toHaveBeenCalled()
 })
 
@@ -301,7 +383,7 @@ it("drops selected and pending native evidence when a new read revokes collectio
   fireEvent.change(password, { target: { value: "Synthetic password" } })
   fireEvent.submit(screen.getByRole("form", { name: "Confirm your identity" }))
   await screen.findByText(/Identity verified/)
-  mockRead.mockResolvedValueOnce(ok({ ...workbench(), canCollect: false, providerReceipts: [] }))
+  mockRead.mockResolvedValueOnce(ok({ ...workbench(), canCollect: false, retryPermissions: { collect: false, reverse: false }, providerReceipts: [] }))
   fireEvent.click(screen.getByRole("button", { name: "Refresh payments" }))
   await screen.findByText(/read-only for your current permissions/)
   expect(screen.queryByLabelText("Confirmed provider receipt (optional)")).not.toBeInTheDocument()

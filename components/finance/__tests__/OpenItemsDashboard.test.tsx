@@ -71,10 +71,10 @@ it("restores the URL search after browser navigation without retaining an unrela
 })
 it("pins pagination to the evidence revision and resets it on a location change", () => {
   render(<OpenItemsDashboard view="receivables" />)
-  fireEvent.click(screen.getByRole("button", { name: "Go to next page" }))
-  expect(useOpenItemsDashboard).toHaveBeenLastCalledWith({ view: "receivables", page: 2, revision: "a".repeat(64) })
+  fireEvent.click(screen.getByRole("link", { name: "Go to next page" }))
+  expect((useOpenItemsDashboard as jest.Mock).mock.lastCall[0]).toEqual({ view: "receivables", page: 2, revision: "a".repeat(64) })
   fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "branch" } })
-  expect(useOpenItemsDashboard).toHaveBeenLastCalledWith({ view: "receivables", locationId: "branch" })
+  expect((useOpenItemsDashboard as jest.Mock).mock.lastCall[0]).toEqual({ view: "receivables", locationId: "branch" })
 })
 it.each(["en", "fr"])("localizes a draft invoice with unverified evidence in %s", locale => {
   ;(useLocale as jest.Mock).mockReturnValue(locale)
@@ -92,7 +92,7 @@ it("applies a review queue without reinterpreting balance cards, and opens invoi
   ;(useOpenItemsDashboard as jest.Mock).mockReturnValue({ data: { ...report(), queueCounts: { all: 26, overdue: 3, due7: 2, due30: 4, unknown: 1, unverified: 1 } }, identity: { enabled: true, permissionKey: "finance.receivables.read|finance.payables.read|purchasing.ap.invoice.view" }, refetch: jest.fn() })
   render(<OpenItemsDashboard view="receivables" />)
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Overdue (3)" }), { button: 0, ctrlKey: false })
-  expect(useOpenItemsDashboard).toHaveBeenLastCalledWith(expect.objectContaining({ queue: "overdue", page: 1, revision: undefined }))
+  expect((useOpenItemsDashboard as jest.Mock).mock.lastCall[0]).toEqual(expect.objectContaining({ queue: "overdue", page: 1, revision: undefined }))
   fireEvent.click(screen.getByRole("button", { name: "Invoice detail: INV-1" }))
   expect(screen.getByRole("dialog")).toHaveTextContent("Original amount")
   expect(screen.getByRole("dialog")).toHaveTextContent("100.00 XAF")
@@ -210,5 +210,63 @@ it("resets the evidence revision and page when the shared page-size control chan
     expect(setScope).toHaveBeenLastCalledWith({ ...scope, page: 1, pageSize: 50, revision: undefined })
   } finally {
     HTMLElement.prototype.scrollIntoView = scrollIntoView
+  }
+})
+
+it("keeps the effective and recorded cutoffs when paging, drops a stale cursor on search and can return to live balances", () => {
+  const boundary = { asOf: "2026-10-01T08:00:00.000Z", recordedThrough: "2026-10-05T12:30:00.000Z" }
+  const data = report()
+  const cursor = { dueDate: boundary.asOf, id: "last-on-first-page", page: 2, revision: data.revision }
+  ;(useOpenItemsDashboard as jest.Mock).mockReturnValue({ data: { ...data, boundary, records: { ...data.records, nextCursor: cursor } } })
+  render(<OpenItemsDashboard view="receivables" />)
+  fireEvent.click(screen.getByRole("link", { name: "Go to next page" }))
+  expect((useOpenItemsDashboard as jest.Mock).mock.lastCall[0]).toEqual(expect.objectContaining({ ...boundary, page: 2, after: cursor, revision: data.revision }))
+  fireEvent.change(screen.getByRole("textbox", { name: "Invoice or customer / supplier" }), { target: { value: "clinic" } })
+  fireEvent.click(screen.getByRole("button", { name: /^Search$/ }))
+  expect((useOpenItemsDashboard as jest.Mock).mock.lastCall[0]).toEqual(expect.objectContaining({ ...boundary, page: 1, search: "clinic", revision: undefined }))
+  expect((useOpenItemsDashboard as jest.Mock).mock.lastCall[0].after).toBeUndefined()
+  fireEvent.click(screen.getByText("Receivables snapshot dates"))
+  fireEvent.change(screen.getByLabelText("Entries recorded through (UTC)"), { target: { value: "2026-10-06T12:00" } })
+  fireEvent.click(screen.getByRole("button", { name: "Show this snapshot" }))
+  expect((useOpenItemsDashboard as jest.Mock).mock.lastCall[0]).toEqual(expect.objectContaining({ asOf: boundary.asOf, recordedThrough: "2026-10-06T12:00:00.000Z", page: 1 }))
+  fireEvent.click(screen.getByText("Receivables snapshot dates"))
+  fireEvent.click(screen.getByRole("button", { name: "Return to current balances" }))
+  expect((useOpenItemsDashboard as jest.Mock).mock.lastCall[0].recordedThrough).toBeUndefined()
+})
+
+it("preserves the native snapshot destination for a pending or modified Next click", () => {
+  const data = report()
+  const boundary = { asOf: "2026-10-01T08:00:00.000Z", recordedThrough: "2026-10-05T12:30:00.000Z" }
+  const cursor = { dueDate: boundary.asOf, id: "last-on-first-page", page: 2, revision: data.revision }
+  const period = { start: "2026-09-01", end: "2026-09-30" }
+  const scope = { view: "receivables", locationId: "branch", currency: "XAF", ...boundary }
+  const setScope = jest.fn()
+  const query = { data: { ...data, boundary, records: { ...data.records, nextCursor: cursor } }, identity: { enabled: true, permissionKey: "finance.receivables.read" } }
+  ;(useOpenItemsScope as jest.Mock).mockReturnValue([scope, setScope, { period }])
+  ;(useOpenItemsDashboard as jest.Mock).mockReturnValue({ ...query, isFetching: true })
+  const dashboard = render(<OpenItemsDashboard view="receivables" />)
+  const link = screen.getByRole("link", { name: "Go to next page" })
+  const url = new URL(link.getAttribute("href")!, "https://example.invalid")
+  expect(url.pathname).toBe("/en/dashboard/finance/receivables")
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    locationId: "branch", currency: "XAF", ...boundary, page: "2", revision: data.revision,
+    after: JSON.stringify(cursor), activityStart: period.start, activityEnd: period.end,
+  })
+  link.focus()
+  expect(link).toHaveFocus()
+  const handled: boolean[] = []
+  function observeNavigation(event: MouseEvent) { handled.push(event.defaultPrevented); event.preventDefault() }
+  document.addEventListener("click", observeNavigation)
+  try {
+    fireEvent.click(link)
+    ;(useOpenItemsDashboard as jest.Mock).mockReturnValue({ ...query, isFetching: false })
+    dashboard.rerender(<OpenItemsDashboard view="receivables" />)
+    fireEvent.click(link, { ctrlKey: true })
+    expect(setScope).not.toHaveBeenCalled()
+    fireEvent.click(link)
+    expect(handled).toEqual([false, false, true])
+    expect(setScope).toHaveBeenCalledWith({ ...scope, after: cursor, page: 2, revision: data.revision })
+  } finally {
+    document.removeEventListener("click", observeNavigation)
   }
 })

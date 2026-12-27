@@ -99,6 +99,7 @@ it("exposes stale proof honestly and permits deliberate cash withdrawal without 
   expect(events.map(event => event.payload.status)).toEqual(["PROPOSED", "CASH_REVIEWED", "REOPENED"])
 })
 it("never turns a failed queue query into zero records", async () => {
+  tx.$queryRaw.mockResolvedValueOnce([{id:"payment",requiresBinding:false}])
   tx.supplierPayment.findMany.mockRejectedValue(new Error("database unavailable"))
   await expect(loadPaymentReconciliationSources({}, scope)).rejects.toThrow("database unavailable")
 })

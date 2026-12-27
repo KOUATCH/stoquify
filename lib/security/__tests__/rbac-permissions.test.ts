@@ -1,3 +1,4 @@
+import { getAllPermissions } from "@/config/permissions"
 import { PERMISSION_GROUPS, ROLE_TEMPLATES } from "@/lib/permissions"
 import {
   PERMISSION_ALIASES,
@@ -45,6 +46,25 @@ describe("rbac permission compatibility", () => {
     expect(effective).not.toContain("MANAGE_FINANCIAL_CONTROLS")
     expect(expandPermissions(effective)).toEqual(effective)
   })
+
+  it("keeps new invoice preparation and approval grants separate from each other and from legacy posting", () => {
+    const prepare = "purchasing.ap.invoice.prepare"
+    const approve = "purchasing.ap.invoice.approve"
+    const post = "purchasing.ap.invoice.post"
+    for (const [granted, sibling] of [[prepare, approve], [approve, prepare]]) {
+      expect(isKnownPermission(granted)).toBe(true)
+      expect(hasRbacPermission([granted], granted)).toBe(true)
+      expect(hasRbacPermission([granted], sibling)).toBe(false)
+      expect(hasRbacPermission([granted], post)).toBe(false)
+      expect(hasRbacPermission(["*"], granted)).toBe(false)
+      expect(hasRbacPermission([post], granted)).toBe(true)
+      for (const legacy of [...PERMISSION_ALIASES[post], "POST_INVOICE"]) {
+        expect(hasRbacPermission([legacy], granted)).toBe(true)
+      }
+    }
+    expect(hasRbacPermission([prepare, approve], post)).toBe(false)
+  })
+
   it("recognizes explicit transfer-read grants without granting transfer operations", () => {
     expect(isKnownPermission("TRANSFERS_READ")).toBe(true)
     expect(isKnownPermission("inventory.transfers.read")).toBe(true)
@@ -88,6 +108,21 @@ describe("rbac permission compatibility", () => {
     expect(hasRbacPermission(["*", "roles.permissions.assign"], "roles.permissions.assign")).toBe(true)
     expect(hasRbacPermission(["*", "branch.daily-close.sign"], "branch.daily-close.sign")).toBe(true)
     expect(hasRbacPermission(["*", "pos.receipts.revoke"], "pos.receipts.revoke")).toBe(true)
+  })
+
+  it("stores canonical grants explicitly for the full tenant Super Admin template", () => {
+    const { permissions } = ROLE_TEMPLATES.SUPER_ADMIN
+
+    expect(permissions).toEqual(expect.arrayContaining([...getAllPermissions()]))
+    expect(hasAllRbacPermissions(permissions.filter(permission => permission !== "*"), [
+      "purchases.orders.create",
+      "purchases.orders.approve",
+      "purchases.orders.receive",
+      "COMMERCIAL_AGENTS_CREATE",
+      "commercial-agents.finance.post",
+      "commercial-agents.finance.reconcile",
+      "agent.release.security.approve",
+    ])).toBe(true)
   })
 
   it("registers branch daily-close sign-off as canonical critical authority", () => {

@@ -1,3 +1,4 @@
+import "server-only"
 import {
   ExceptionSeverity,
   PaymentExceptionStatus,
@@ -15,6 +16,7 @@ import { logger } from "@/lib/logger"
 import { db } from "@/prisma/db"
 import { recordCloseCertificationInvalidationsForSourceInTx } from "@/services/accounting/close-assurance-pack.service"
 import { recordBusinessEventInTx } from "@/services/events/business-event.service"
+import { isTransformationEnabledInTx } from "@/services/modules/transformation-access.service"
 import { lockReconciliationCloseCatalogInTx, lockReconciliationClosePeriodsInTx } from "@/services/reconciliation/reconciliation-close-order.service"
 
 import type { ParsedProviderEvent, PaymentProviderAdapter, ProviderWebhookHeaders } from "./payment-ingestion.types"
@@ -100,10 +102,26 @@ async function emitIngestionAlert(input: {
   })
 }
 
-export async function captureProviderEvent(input: CaptureProviderEventInput): Promise<CaptureProviderEventResult> {
-  const correlationId = input.correlationId ?? randomUUID()
+const scopedReceipt = "payment.provider_event.scoped_receipt"
+
+export function captureProviderEvent(input: CaptureProviderEventInput): Promise<CaptureProviderEventResult> {
+  return capture(input, null)
+}
+
+/** The server chooses the route, adapter and credential. The signed JSON must
+ * independently agree with that route. No provider request may select a tenant. */
+export async function captureScopedProviderEvent(
+  input: CaptureProviderEventInput & { locationId: string; providerAccountId: string },
+): Promise<CaptureProviderEventResult> {
+  if (!input.locationId?.trim() || !input.providerAccountId?.trim() || !input.secret?.trim()) {
+    throw new PaymentIngestionError("INVALID_PAYLOAD", "Provider route is unavailable.")
+  }
+  return capture(input, input.locationId)
+}
+
+async function capture(input: CaptureProviderEventInput, locationId: string | null): Promise<CaptureProviderEventResult> {
+  const correlationId = input.correlationId?.trim() || randomUUID()
   const receivedAt = input.receivedAt ?? new Date()
-  const now = input.now ?? receivedAt
 
   if (payloadSize(input.rawBody) > input.adapter.maxPayloadBytes) {
     throw new PaymentIngestionError("PAYLOAD_TOO_LARGE", "Provider payload exceeds the allowed size.", {
@@ -113,11 +131,34 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
   }
 
   const parsed = input.adapter.parseEvent(input.rawBody, input.headers)
+  if (locationId) {
+    let body: Record<string, unknown>
+    try {
+      body = JSON.parse(input.rawBody)
+    } catch {
+      throw new PaymentIngestionError("INVALID_PAYLOAD", "Provider route requires a signed JSON object.")
+    }
+    if (body?.locationId !== locationId || body.providerAccountId !== input.providerAccountId ||
+      body.providerCode !== input.adapter.providerCode || (input.providerCode !== undefined && input.providerCode !== body.providerCode) ||
+      (body.organizationId !== undefined && body.organizationId !== input.organizationId)) {
+      throw new PaymentIngestionError("INVALID_PAYLOAD", "Provider evidence does not match its route.")
+    }
+  }
   const canonicalPayload = input.adapter.canonicalPayload(input.rawBody)
   const rawPayloadHash = sha256(canonicalPayload)
   const headersHash = sha256(JSON.stringify(input.headers))
+  const evidence = parsed.rawPayload
+  if (!locationId && typeof evidence === "object" && evidence && !Array.isArray(evidence) &&
+      "locationId" in evidence && "providerAccountId" in evidence && "providerCode" in evidence) {
+    // A scoped envelope cannot fall back to the legacy tenant-wide queue.
+    return { status: "REJECTED", providerEventId: parsed.providerEventId, rawPayloadHash, correlationId }
+  }
 
   return db.$transaction(async (tx) => {
+    if (locationId && !await isTransformationEnabledInTx(tx, {
+      organizationId: input.organizationId, locationId, capability: "external_commands",
+    })) throw new PaymentIngestionError("PROVIDER_ACCOUNT_INACTIVE", "Provider route is unavailable.")
+
     const providerAccount = await tx.providerAccount.findFirst({
       where: {
         organizationId: input.organizationId,
@@ -145,29 +186,70 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
     await lockReconciliationCloseCatalogInTx(tx, input.organizationId)
     const affectedPeriodIds = await lockReconciliationClosePeriodsInTx(tx, input.organizationId)
     await tx.$queryRaw`SELECT id FROM provider_accounts WHERE id = ${providerAccount.id} AND "organizationId" = ${input.organizationId} FOR UPDATE`
-    const currentProvider = await tx.providerAccount.findFirst({ where: { id: providerAccount.id, organizationId: input.organizationId }, select: { status: true } })
+    const currentProvider = await tx.providerAccount.findFirst({
+      where: { id: providerAccount.id, organizationId: input.organizationId },
+      select: { status: true, providerCode: true, archivedAt: true, currencyCode: true },
+    })
     if (currentProvider?.status !== ProviderAccountStatus.ACTIVE) {
       throw new PaymentIngestionError("PROVIDER_ACCOUNT_INACTIVE", "Provider account is not active for ingestion.", { correlationId, providerAccountId: providerAccount.id })
     }
 
-    const existing = await tx.providerEvent.findFirst({
-      where: {
-        organizationId: input.organizationId,
-        providerAccountId: providerAccount.id,
-        providerEventId: parsed.providerEventId,
-      },
-      select: { id: true, rawPayloadHash: true },
-    })
-
-    const inboxIdempotencyKey = sha256(`${providerAccount.id}|${parsed.providerEventId}|${rawPayloadHash}`)
+    if (locationId && (currentProvider.providerCode !== input.adapter.providerCode ||
+      currentProvider.archivedAt || currentProvider.currencyCode !== (parsed.currencyCode ?? "XAF"))) {
+      throw new PaymentIngestionError("INVALID_PAYLOAD", "Provider evidence does not match the active account.")
+    }
+    const now = input.now ?? (locationId ? new Date() : receivedAt)
     const signatureValid = input.adapter.verifySignature({
       rawBody: input.rawBody,
       headers: input.headers,
       secret: input.secret,
       now,
     })
+    if (locationId && !signatureValid) {
+      throw new PaymentIngestionError(signatureFailureReason(input.headers, input.adapter.timestampToleranceSeconds, now),
+        "Provider signature could not be verified.")
+    }
+    const existing = await tx.providerEvent.findFirst({
+      where: {
+        organizationId: input.organizationId,
+        providerAccountId: providerAccount.id,
+        providerEventId: parsed.providerEventId,
+      },
+      select: { id: true, rawPayloadHash: true, correlationId: true, signatureValid: true, status: true },
+    })
 
+    const inboxIdempotencyKey = sha256(`${providerAccount.id}|${parsed.providerEventId}|${rawPayloadHash}`)
     if (existing?.rawPayloadHash === rawPayloadHash) {
+      if (!signatureValid || !existing.signatureValid ||
+          (existing.status !== ProviderEventStatus.VERIFIED && existing.status !== ProviderEventStatus.PROCESSED)) {
+        return { status: "REJECTED", providerEventId: parsed.providerEventId, rawPayloadHash, correlationId }
+      }
+      const originalCorrelation = existing.correlationId ?? correlationId
+      if (locationId) {
+        // A duplicate is a read. In particular it must not touch a lease, spend
+        // the worker retry budget or silently adopt a legacy unscoped receipt.
+        const inbox = await tx.paymentReconciliationInboxItem.findFirst({
+          where: { organizationId: input.organizationId, providerAccountId: providerAccount.id,
+            source: PaymentReconciliationInboxSource.PROVIDER_EVENT, idempotencyKey: inboxIdempotencyKey,
+            externalId: parsed.providerEventId, payloadHash: rawPayloadHash, correlationId: originalCorrelation },
+          select: { id: true },
+        })
+        const retained = inbox && await tx.businessEvent.findFirst({
+          where: { organizationId: input.organizationId, locationId, eventSource: "PROVIDER_WEBHOOK",
+            eventType: "payment.provider_event.captured", sourceType: "PAYMENT_RECONCILIATION",
+            idempotencyKey: `provider-event:${existing.id}:captured`, sourceId: existing.id,
+            documentHash: rawPayloadHash, correlationId: originalCorrelation,
+            outboxMessages: { some: { organizationId: input.organizationId, eventName: scopedReceipt,
+              channel: "NOTIFICATION", correlationId: originalCorrelation,
+              payload: { path: ["inboxItemId"], equals: inbox.id } } } },
+          select: { id: true },
+        })
+        if (!existing.correlationId || !inbox || !retained) {
+          throw new PaymentIngestionError("DUPLICATE_PROVIDER_EVENT", "The original provider receipt requires review.")
+        }
+        return { status: "DUPLICATE", providerEventId: parsed.providerEventId, providerEventRecordId: existing.id,
+          inboxItemId: inbox.id, rawPayloadHash, correlationId: originalCorrelation }
+      }
       const inbox = await tx.paymentReconciliationInboxItem.upsert({
         where: {
           organizationId_source_idempotencyKey: {
@@ -186,12 +268,10 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
           payloadHash: rawPayloadHash,
           payloadSummary: redactedProviderPayload(parsed),
           processedAt: receivedAt,
-          correlationId,
+          correlationId: originalCorrelation,
         },
         update: {
           attempts: { increment: 1 },
-          processedAt: receivedAt,
-          correlationId,
         },
         select: { id: true },
       })
@@ -200,7 +280,7 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
         organizationId: input.organizationId,
         providerAccountId: providerAccount.id,
         providerEventId: parsed.providerEventId,
-        correlationId,
+        correlationId: originalCorrelation,
       })
 
       return {
@@ -209,11 +289,22 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
         providerEventRecordId: existing.id,
         inboxItemId: inbox.id,
         rawPayloadHash,
-        correlationId,
+        correlationId: originalCorrelation,
       }
     }
 
     if (existing && existing.rawPayloadHash !== rawPayloadHash) {
+      if (locationId) {
+        // Account lock serializes retries of the same altered evidence.
+        const retained = await tx.paymentException.findFirst({
+          where: { organizationId: input.organizationId, providerAccountId: providerAccount.id,
+            providerEventId: existing.id, type: PaymentExceptionType.TAMPER_SIGNAL,
+            evidence: { path: ["incomingPayloadHash"], equals: rawPayloadHash } },
+          select: { id: true, correlationId: true },
+        })
+        if (retained) return { status: "TAMPERED", providerEventId: parsed.providerEventId,
+          providerEventRecordId: existing.id, exceptionId: retained.id, rawPayloadHash, correlationId: retained.correlationId ?? correlationId }
+      }
       const exception = await tx.paymentException.create({
         data: {
           organizationId: input.organizationId,
@@ -240,7 +331,7 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
         newEvidenceHash: rawPayloadHash, correlationId,
       })
 
-      await emitIngestionAlert({
+      if (!locationId) await emitIngestionAlert({
         organizationId: input.organizationId,
         providerAccountId: providerAccount.id,
         providerEventId: parsed.providerEventId,
@@ -296,33 +387,32 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
       select: { id: true },
     })
 
-    const inbox = await tx.paymentReconciliationInboxItem.upsert({
-      where: {
-        organizationId_source_idempotencyKey: {
-          organizationId: input.organizationId,
-          source: PaymentReconciliationInboxSource.PROVIDER_EVENT,
-          idempotencyKey: inboxIdempotencyKey,
-        },
-      },
-      create: {
-        organizationId: input.organizationId,
-        providerAccountId: providerAccount.id,
-        source: PaymentReconciliationInboxSource.PROVIDER_EVENT,
-        status: signatureValid ? PaymentReconciliationInboxStatus.RECEIVED : PaymentReconciliationInboxStatus.FAILED,
-        idempotencyKey: inboxIdempotencyKey,
-        externalId: parsed.providerEventId,
-        payloadHash: rawPayloadHash,
-        payloadSummary: redactedProviderPayload(parsed),
-        lastError: failureReason,
-        correlationId,
-      },
-      update: {
-        attempts: { increment: 1 },
-        lastError: failureReason,
-        correlationId,
-      },
-      select: { id: true },
-    })
+    const inboxData = {
+      organizationId: input.organizationId,
+      providerAccountId: providerAccount.id,
+      source: PaymentReconciliationInboxSource.PROVIDER_EVENT,
+      status: signatureValid ? PaymentReconciliationInboxStatus.RECEIVED : PaymentReconciliationInboxStatus.FAILED,
+      idempotencyKey: inboxIdempotencyKey,
+      externalId: parsed.providerEventId,
+      payloadHash: rawPayloadHash,
+      payloadSummary: redactedProviderPayload(parsed),
+      lastError: failureReason,
+      correlationId,
+    }
+    const inbox = locationId
+      ? await tx.paymentReconciliationInboxItem.create({ data: inboxData, select: { id: true } })
+      : await tx.paymentReconciliationInboxItem.upsert({
+          where: {
+            organizationId_source_idempotencyKey: {
+              organizationId: input.organizationId,
+              source: PaymentReconciliationInboxSource.PROVIDER_EVENT,
+              idempotencyKey: inboxIdempotencyKey,
+            },
+          },
+          create: inboxData,
+          update: { attempts: { increment: 1 }, lastError: failureReason },
+          select: { id: true },
+        })
 
     if (!signatureValid) {
       const exception = await tx.paymentException.create({
@@ -362,6 +452,7 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
       await recordBusinessEventInTx(tx, {
         organizationId: input.organizationId,
         eventType: "payment.provider_event.rejected",
+        correlationId,
         eventSource: "PROVIDER_WEBHOOK",
         idempotencyKey: `provider-event:${event.id}:rejected`,
         sourceType: "PAYMENT_RECONCILIATION",
@@ -418,6 +509,8 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
     await recordBusinessEventInTx(tx, {
       organizationId: input.organizationId,
       eventType: "payment.provider_event.captured",
+      correlationId,
+      ...(locationId ? { locationId } : {}),
       eventSource: "PROVIDER_WEBHOOK",
       idempotencyKey: `provider-event:${event.id}:captured`,
       sourceType: "PAYMENT_RECONCILIATION",
@@ -430,6 +523,7 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
         providerReference: parsed.providerReference ?? null,
         providerAccountId: providerAccount.id,
         inboxItemId: inbox.id,
+        ...(locationId ? { locationId } : {}),
         eventType: parsed.eventType,
         direction: parsed.direction,
         amount: parsed.amount === null || parsed.amount === undefined ? null : String(parsed.amount),
@@ -445,8 +539,9 @@ export async function captureProviderEvent(input: CaptureProviderEventInput): Pr
       outboxMessages: [
         {
           channel: "NOTIFICATION",
-          eventName: "payment.provider_event.captured",
+          eventName: locationId ? scopedReceipt : "payment.provider_event.captured",
           payload: {
+            ...(locationId ? { locationId } : {}),
             providerEventRecordId: event.id,
             providerEventId: parsed.providerEventId,
             providerAccountId: providerAccount.id,

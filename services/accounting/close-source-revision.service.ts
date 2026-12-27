@@ -30,6 +30,38 @@ export function closeSourceRevisionMatches(metadata: unknown, current: CloseSour
   return savedCloseSourceRevision(metadata)?.revision === current.revision
 }
 
+/** The caller holds the tenant revision and run locks. A signed close can be retrieved
+ * after later returns without authorizing a new certification from live balances. */
+export async function onlyLaterReturnsSinceSignedCloseInTx(tx: Prisma.TransactionClient, run: {
+  id: string; organizationId: string; periodId: string; status: string; metadata: unknown;
+  period: { status: string };
+}, current: CloseSourceRevision) {
+  const saved = savedCloseSourceRevision(run.metadata)
+  if (!saved || run.period.status !== "CLOSED" || !["CERTIFIED", "EXPORTED"].includes(run.status) ||
+    BigInt(current.revision) <= BigInt(saved.revision)) return false
+  const [schema] = await tx.$queryRaw<Array<{ available: boolean }>>(Prisma.sql`SELECT
+    to_regclass('delivery_return_close_revision_links') IS NOT NULL AS available`)
+  if (!schema?.available) return false
+  const [proof] = await tx.$queryRaw<Array<{ verified: boolean }>>(Prisma.sql`
+    SELECT EXISTS (
+      SELECT FROM close_runs r JOIN accounting_periods p ON p.id=r."periodId" AND p."organizationId"=r."organizationId"
+      JOIN close_pack_exports pack ON pack.id=r.metadata->>'certifiedExportId' AND pack."closeRunId"=r.id
+        AND pack."organizationId"=r."organizationId" AND pack."periodId"=p.id AND pack."isCertified"
+        AND pack."contentHash"=r.metadata->>'certifiedContentHash' AND pack."canonicalContentSha256" IS NOT NULL
+      WHERE r.id=${run.id} AND r."organizationId"=${run.organizationId} AND p.id=${run.periodId} AND p.status='CLOSED'
+        AND r.status IN ('CERTIFIED','EXPORTED') AND coalesce(r.metadata#>>'{staleState,status}','')<>'EVIDENCE_STALE'
+        AND coalesce(pack.metadata#>>'{staleState,status}','')<>'EVIDENCE_STALE'
+        AND (SELECT count(*) FROM delivery_return_close_revision_links l
+          JOIN delivery_return_close_changes c ON c.id=l."changeId"
+          JOIN delivery_return_close_scopes s ON s.id=c."scopeId" AND s."organizationId"=l."organizationId"
+          JOIN delivery_return_close_publications done ON done."scopeId"=s.id
+          WHERE l."organizationId"=r."organizationId" AND l.revision>${BigInt(saved.revision)}
+            AND l.revision<=${BigInt(current.revision)} AND s."effectiveAt">p."endDate"
+        ) = ${BigInt(current.revision) - BigInt(saved.revision)}
+    ) AS verified`)
+  return proof?.verified === true
+}
+
 export async function guardCloseAssessmentPublicationInTx(tx: Prisma.TransactionClient, input: {
   organizationId: string; periodId: string; runId: string; sourceRevision: CloseSourceRevision
 }) {

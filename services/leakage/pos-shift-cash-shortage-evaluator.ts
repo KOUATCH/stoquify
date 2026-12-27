@@ -79,7 +79,7 @@ function dateValue(value: string) {
   return new Date(value).getTime();
 }
 
-function validateSource(
+export function validateSource(
   event: PosShiftClosedEventV1,
 ): CashShortageBlockedEvaluation | null {
   if (event.status !== "RECORDED" && event.status !== "APPLIED") {

@@ -6,6 +6,12 @@ Owner: purchasing/AP frontend lead; AP domain owner reviews approval and executi
 
 Payment request, independent review, execution and reconciliation handoff. Inspect [APControlWorkbench](../../../components/purchasing/APControlWorkbench.tsx), [PaymentRequestWorkbench](../../../components/purchasing/PaymentRequestWorkbench.tsx), [PaymentExecutionWorkbench](../../../components/purchasing/PaymentExecutionWorkbench.tsx), [AP actions](../../../actions/purchasing/ap-control.actions.ts) and [payment release service](../../../services/purchasing/payment-release.service.ts).
 
+## Supplier invoice roles
+
+- Grant `purchasing.ap.invoice.view` for the workbench. Add `purchasing.ap.invoice.prepare` for preparation, unposted correction, and requesting a match exception.
+- Grant `purchasing.ap.invoice.approve` to the independent approver. Match-exception decisions require `purchasing.ap.match.review`. Approval still requires current password assurance and an actor other than the invoice maker.
+- Existing `purchasing.ap.invoice.post` grants and their historical aliases retain the prior combined capabilities. Review those assignments when moving a team to separate roles. Ledger recovery and posted reversals retain their existing permissions.
+
 ## Review layout and context
 
 Use a compact command brief, actionable queue, review summary and evidence detail. Keep organization, supplier/payee, currency, amount, relevant invoices, payment terms, current revision, requester/approver and evidence freshness inspectable before a protected action. Redact sensitive details according to existing server permissions. Use semantic warning/danger/success labels plus text; gold/brand emphasis does not imply approval.

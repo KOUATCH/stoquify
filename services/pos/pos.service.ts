@@ -2171,6 +2171,23 @@ export async function getPOSSaleCommitStatus(rawInput: UserScoped) {
   })
 }
 
+// POS posting currently records the native amount at rate one. Do not let
+// missing settings or another currency fall through to a writer's default.
+async function requirePOSPostingCurrencyInTx(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  currency: string,
+) {
+  const settings = await tx.organizationAccountingSettings.findUnique({
+    where: { organizationId },
+    select: { baseCurrency: true },
+  })
+  if (currency !== "XAF" || settings?.baseCurrency !== currency) {
+    throw new BusinessRuleError("POS posting requires XAF as both the organization currency and the accounting base currency.")
+  }
+  return currency
+}
+
 export async function commitPOSSale(rawInput: UserScoped, authority?: POSInteractiveAuthority) {
   const input = commitSaleSchema.parse(rawInput)
   const writeScope: POSTenderWriteScope = { organizationId: rawInput.organizationId, userId: rawInput.userId, salesOrderId: input.salesOrderId, operation: "commit" }
@@ -2347,6 +2364,7 @@ export async function commitPOSSale(rawInput: UserScoped, authority?: POSInterac
       .reduce((sum, allocation) => addMoney(sum, allocation.amount), new Prisma.Decimal(0))
       .toDecimalPlaces(2)
     const amountPaid = total.minus(onAccountAmount).toDecimalPlaces(2)
+    const currency = await requirePOSPostingCurrencyInTx(tx, rawInput.organizationId, sale.organization.currency)
     const commitRegistry = await tx.pOSCommitResult.create({
       data: {
         organizationId: rawInput.organizationId,
@@ -2423,7 +2441,7 @@ export async function commitPOSSale(rawInput: UserScoped, authority?: POSInterac
         paymentMethod: allocation.paymentMethod,
         paymentTransactionId: allocation.tender.paymentTransactionId,
         amount: allocation.amount,
-        currencyCode: sale.organization.currency,
+        currencyCode: currency,
       }))
     }
     assertUniquePOSElectronicTenderAuthority(providerAuthorities)
@@ -2642,6 +2660,7 @@ export async function commitPOSSale(rawInput: UserScoped, authority?: POSInterac
       rawInput.organizationId,
       {
         salesOrderId: sale.id,
+        currency,
         actorId: rawInput.userId,
         postingDate: now,
         costAmount: totalCost,
@@ -2656,6 +2675,7 @@ export async function commitPOSSale(rawInput: UserScoped, authority?: POSInterac
           rawInput.organizationId,
           {
             paymentId,
+            currency,
             actorId: rawInput.userId,
             postingDate: now,
           },
@@ -2721,6 +2741,7 @@ export async function commitPOSSale(rawInput: UserScoped, authority?: POSInterac
         organizationId: rawInput.organizationId,
         userId: rawInput.userId,
         changes: cleanJson({
+          currency,
           orderNumber: sale.orderNumber,
           drawerId,
           saleJournalEntryId: saleJournalEntry.id,
@@ -2773,6 +2794,7 @@ export async function commitPOSSale(rawInput: UserScoped, authority?: POSInterac
       sourceId: sale.id,
       postingBatchId: saleJournalEntry.postingBatchId ?? undefined,
       payload: cleanJson({
+        currency,
         salesOrderId: sale.id,
         customerReceivableDocumentId: postedReceivableDocumentId,
         orderNumber: sale.orderNumber,
@@ -3536,6 +3558,7 @@ export async function refundPOSSale(rawInput: UserScoped, authority?: POSInterac
       throw new ConflictError("Refund total changed; review the sale before refunding it")
     }
 
+    const currency = await requirePOSPostingCurrencyInTx(tx, rawInput.organizationId, sale.organization.currency)
     const cashOutflow = sumPaymentMethod(refundablePayments, PaymentMethod.CASH)
     await reverseSessionTotals(tx, {
       organizationId: rawInput.organizationId,
@@ -3620,6 +3643,7 @@ export async function refundPOSSale(rawInput: UserScoped, authority?: POSInterac
           rawInput.organizationId,
           {
             refundId,
+            currency,
             actorId: rawInput.userId,
             postingDate: now,
           },
@@ -3639,6 +3663,7 @@ export async function refundPOSSale(rawInput: UserScoped, authority?: POSInterac
         organizationId: rawInput.organizationId,
         userId: rawInput.userId,
         changes: cleanJson({
+          currency,
           orderNumber: sale.orderNumber,
           reason: input.reason,
           drawerId,
@@ -3663,6 +3688,7 @@ export async function refundPOSSale(rawInput: UserScoped, authority?: POSInterac
       sourceId: sale.id,
       postingBatchId: refundPostingBatchIds[0],
       payload: cleanJson({
+        currency,
         salesOrderId: sale.id,
         orderNumber: sale.orderNumber,
         sessionId: input.sessionId,
@@ -3732,6 +3758,7 @@ export async function voidPOSSale(rawInput: UserScoped, authority?: POSInteracti
     assertSupportedCorrectionPayments(payments)
     if (payments.length === 0) throw new BusinessRuleError("Cannot void a sale without payment rows")
 
+    const currency = await requirePOSPostingCurrencyInTx(tx, rawInput.organizationId, sale.organization.currency)
     const cashOutflow = sumPaymentMethod(payments, PaymentMethod.CASH)
     await reverseSessionTotals(tx, {
       organizationId: rawInput.organizationId,
@@ -3833,6 +3860,7 @@ export async function voidPOSSale(rawInput: UserScoped, authority?: POSInteracti
       rawInput.organizationId,
       {
         salesOrderId: sale.id,
+        currency,
         actorId: rawInput.userId,
         postingDate: now,
       },
@@ -3851,6 +3879,7 @@ export async function voidPOSSale(rawInput: UserScoped, authority?: POSInteracti
         organizationId: rawInput.organizationId,
         userId: rawInput.userId,
         changes: cleanJson({
+          currency,
           orderNumber: sale.orderNumber,
           reason: input.reason,
           drawerId,
@@ -3873,6 +3902,7 @@ export async function voidPOSSale(rawInput: UserScoped, authority?: POSInteracti
       sourceId: sale.id,
       postingBatchId: voidPostingBatchId,
       payload: cleanJson({
+        currency,
         salesOrderId: sale.id,
         customerReceivableDocumentId: voidReceivableDocumentId,
         orderNumber: sale.orderNumber,

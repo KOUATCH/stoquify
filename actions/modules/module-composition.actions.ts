@@ -15,8 +15,24 @@ const apply = draft.extend({ previewHash: z.string().regex(/^[a-f0-9]{64}$/) })
 const reopen = z.object({ commandId: z.string().trim().min(1).max(128), expectedRevision: z.number().int().min(0), idempotencyKey: key })
 const resumeInput = z.object({ operationId: z.string().trim().min(1).max(128), expectedRevision: z.number().int().min(0), idempotencyKey: key })
 const actor = (ctx: ProtectedActionContext) => ({ organizationId: ctx.orgId, actorId: ctx.userId, actorPermissions: ctx.permissions })
-const readOptions = { permission: "MANAGE_SYSTEM_SETTINGS", auditResource: "ModuleComposition", auditAllowed: true, tenantGuard: "handler-derived" as const }
-const writeOptions = { ...readOptions, freshAuth: { maxAgeSeconds: 600 } }
+const readOptions = {
+  permission: "MANAGE_SYSTEM_SETTINGS",
+  auditResource: "ModuleComposition",
+  auditAllowed: true,
+  tenantGuard: "handler-derived",
+  module: {
+    moduleSlug: "settings",
+    surfaceType: "action",
+    surface: "actions/modules/module-composition.actions.ts",
+    accessIntent: "read",
+    mode: "observe",
+  },
+} as const
+const writeOptions = {
+  ...readOptions,
+  module: { ...readOptions.module, accessIntent: "write" },
+  freshAuth: { maxAgeSeconds: 600 },
+} as const
 const read = protect<unknown, ModuleCompositionData>(readOptions, async (_input, ctx) => getModuleCompositionData(actor(ctx)))
 const history = protect<unknown, CompositionHistoryPage>(readOptions, async (input, ctx) => getModuleCompositionHistory(actor(ctx), z.object({ beforeId: scopeId }).parse(input)))
 const preview = protect<unknown, ModuleCompositionPreview>(readOptions, async (input, ctx) => previewModuleComposition(actor(ctx), selection.parse(input)))

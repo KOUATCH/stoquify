@@ -23,6 +23,7 @@ import { createCustomerLedgerEntry } from "../customer-ledger.service"
 import { recordPostedJournalCloseInvalidationInTx } from "../journal-close-invalidation.service"
 import {
   ensurePostedCustomerReceivableDocumentInTx,
+  loadCustomerReceivableWithLatestState,
 } from "../customer-receivable-document.service"
 import {
   recordCustomerReceivableSettlementAppliedInTx,
@@ -43,6 +44,7 @@ jest.mock("../customer-ledger.service", () => ({
 jest.mock("../customer-receivable-document.service", () => ({
   CUSTOMER_RECEIVABLE_REFERENCE_TYPE: "CUSTOMER_RECEIVABLE_DOCUMENT",
   ensurePostedCustomerReceivableDocumentInTx: jest.fn(),
+  loadCustomerReceivableWithLatestState: jest.fn(),
 }))
 jest.mock("../customer-receivable-lifecycle.service", () => ({
   recordCustomerReceivableSettlementAppliedInTx: jest.fn(),
@@ -232,6 +234,7 @@ function buildHarness() {
       findFirst: jest.fn().mockResolvedValue({ id: "customer-1" }),
     },
     salesOrder: {
+      findFirst: jest.fn().mockResolvedValue({ id: "sale-1" }),
       findMany: jest.fn().mockResolvedValue([
         { id: "sale-1", orderNumber: "SO-1" },
         { id: "sale-2", orderNumber: "SO-2" },
@@ -353,7 +356,7 @@ beforeEach(() => {
   mockEnsurePostedReceivable.mockImplementation(async (_tx, input) => {
     const suffix = input.salesOrderId === "sale-1" ? "1" : "2"
     return {
-      document: { id: `document-${suffix}` },
+      document: { id: `document-${suffix}`, currency: "XAF" },
       state: {
         unpaidAmount: new Prisma.Decimal(
           input.salesOrderId === "sale-1" ? "80.00" : "60.00",
@@ -625,6 +628,51 @@ describe("customer settlement source command", () => {
     ).rejects.toThrow("exactly equal")
   })
 
+  const loadInvoice = jest.mocked(loadCustomerReceivableWithLatestState)
+  function explicitInvoice(id: string, overrides: Record<string, unknown> = {}) {
+    return {
+      document: { id, customerId: "customer-1", currency: "XAF", sourceSalesOrderId: "sale-1",
+        openingRevisionId: null, invoiceDate: NOW, issuedAt: NOW, ...overrides },
+      latestState: { status: "ISSUED", unpaidAmount: new Prisma.Decimal("100.00") },
+    } as never
+  }
+
+  it("collects two distinct invoice IDs on one order without attributing either credit to its sibling", async () => {
+    const { tx, client } = buildHarness()
+    loadInvoice.mockImplementation(async (_tx, _org, id) => explicitInvoice(id))
+    await collectCustomerSettlementWithControls({ ...INPUT, allocations: [
+      { customerReceivableDocumentId: "document-1", amount: "60.00" },
+      { customerReceivableDocumentId: "document-2", amount: "40.00" },
+    ] }, CONTROL, client as never)
+    expect(mockEnsurePostedReceivable).not.toHaveBeenCalled()
+    expect(tx.salesOrder.findFirst).toHaveBeenCalledWith({ where: {
+      id: "sale-1", organizationId: "org-1", customerId: "customer-1", deletedAt: null,
+    }, select: { id: true } })
+    expect(tx.customerSettlementAllocation.create.mock.calls.map(([arg]) => [arg.data.customerReceivableDocumentId, arg.data.amount.toFixed(2)]))
+      .toEqual([["document-1", "60.00"], ["document-2", "40.00"]])
+  })
+
+  it.each([
+    { customerId: "other" }, { currency: "USD" }, { sourceSalesOrderId: null }, { invoiceDate: new Date("2026-08-09T00:00:00Z") },
+  ])("refuses an explicit invoice with an ineligible owner, currency or posting date", async overrides => {
+    const { tx, client } = buildHarness()
+    loadInvoice.mockResolvedValueOnce(explicitInvoice("document-1", overrides))
+    await expect(collectCustomerSettlementWithControls({ ...INPUT, allocations: [
+      { customerReceivableDocumentId: "document-1", amount: "100.00" },
+    ] }, CONTROL, client as never)).rejects.toThrow(/invoice/)
+    expect(tx.customerSettlement.create).not.toHaveBeenCalled()
+  })
+
+  it("refuses the same invoice addressed once by order and once by document", async () => {
+    const { tx, client } = buildHarness()
+    tx.salesOrder.findMany.mockResolvedValue([{ id: "sale-1", orderNumber: "SO-1" }])
+    loadInvoice.mockResolvedValueOnce(explicitInvoice("document-1"))
+    await expect(collectCustomerSettlementWithControls({ ...INPUT, allocations: [
+      { salesOrderId: "sale-1", amount: "60.00" }, { customerReceivableDocumentId: "document-1", amount: "40.00" },
+    ] }, CONTROL, client as never)).rejects.toThrow("same receivable document")
+    expect(tx.customerSettlement.create).not.toHaveBeenCalled()
+  })
+
   it("rejects cross-customer or cross-tenant sales-order allocations", async () => {
     const { tx, client } = buildHarness()
     tx.salesOrder.findMany.mockResolvedValue([
@@ -638,10 +686,19 @@ describe("customer settlement source command", () => {
     expect(tx.customerSettlement.create).not.toHaveBeenCalled()
   })
 
+  it("refuses a legacy sales-order allocation in another currency", async () => {
+    const { tx, client } = buildHarness()
+    mockEnsurePostedReceivable.mockResolvedValueOnce({
+      document: { id: "document-1", currency: "USD" }, state: { unpaidAmount: new Prisma.Decimal(100) }, replayed: true,
+    } as never)
+    await expect(collectCustomerSettlementWithControls(INPUT, CONTROL, client as never)).rejects.toThrow("invoice currency")
+    expect(tx.customerSettlement.create).not.toHaveBeenCalled()
+  })
+
   it("rejects allocations above the posted receivable lifecycle open balance", async () => {
     const { tx, client } = buildHarness()
     mockEnsurePostedReceivable.mockResolvedValueOnce({
-      document: { id: "document-1" },
+      document: { id: "document-1", currency: "XAF" },
       state: {
         unpaidAmount: new Prisma.Decimal("59.99"),
       },

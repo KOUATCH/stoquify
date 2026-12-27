@@ -341,7 +341,7 @@ describe("customer settlement workbench read action", () => {
       { customerId: "customer-1", referenceId: "document-1" },
       { organizationId: "org-session", actorUserId: "user-session", permissions: ["finance.receivables.read", "finance.receivables.collect", "finance.receivables.reverse"] },
     )
-    expect(result.data).toEqual(workbenchResult())
+    expect(result.data).toEqual({ ...workbenchResult(), retryPermissions: { collect: true, reverse: true } })
     expect(result).toEqual(JSON.parse(JSON.stringify(result)))
     expect(requirePermission).toHaveBeenCalledWith("finance.receivables.read", { resource: "CustomerSettlement" })
     expect(observeModuleAccess).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-session", userId: "user-session", moduleSlug: "finance", accessIntent: "read", mode: "enforce" }))
@@ -369,7 +369,7 @@ describe("customer settlement workbench read action", () => {
   it("removes stale mutation capabilities if permissions are revoked during the read", async () => {
     ;(requirePermission as jest.Mock).mockResolvedValue({ orgId: "org-session", userId: "user-session", permissions: ["finance.receivables.read"] })
     const result = await getCustomerSettlementWorkbenchAction({ customerId: "customer-1", referenceId: "document-1" })
-    expect(result.data).toEqual({ ...workbenchResult(), canCollect: false, providerReceipts: [], settlements: [expect.objectContaining({ canReverse: false })] })
+    expect(result.data).toEqual({ ...workbenchResult(), canCollect: false, retryPermissions: { collect: false, reverse: false }, providerReceipts: [], settlements: [expect.objectContaining({ canReverse: false })] })
   })
 
   it("does not return provider previews when the source document is already read-only", async () => {

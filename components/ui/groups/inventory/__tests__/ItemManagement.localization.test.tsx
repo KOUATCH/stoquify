@@ -40,7 +40,13 @@ it("renders French controls and organization currency while preserving source da
  expect(screen.getByText((text)=>text.replace(/\s/g," ") === "12,50 €")).toBeInTheDocument()
  expect(screen.getByText("4 en stock")).toBeInTheDocument()
  expect(screen.getByRole("link",{name:"Original product name"})).toHaveAttribute("href","/dashboard/inventory/items/item-1")
+ expect(screen.getByRole("img",{name:"Original product name"})).toHaveAttribute("src","/item.png")
  expect(JSON.stringify(items)).toBe(before)
+})
+it("keeps an unnamed item thumbnail decorative when only its SKU is available",()=>{
+ render(<ItemManagement {...props} locale="en" initialItemData={[{...items[0],name:undefined}]} />)
+ expect(screen.getByText("SKU-001")).toBeInTheDocument()
+ expect(screen.getByAltText("")).toHaveAttribute("src","/item.png")
 })
 it("keeps search, clear and selection functional with French labels",()=>{
  render(<ItemManagement {...props} locale="fr" />)

@@ -12,6 +12,7 @@ import {
   markBusinessEventAppliedInTx,
   recordBusinessEventInTx,
 } from "@/services/events/business-event.service"
+import { DELIVERY_CREDIT_STATE_SOURCE, receivableCreditedAmount } from "./customer-receivable-credit-balance"
 
 import {
   CUSTOMER_RECEIVABLE_DOCUMENT_SOURCE_VERSION,
@@ -34,6 +35,13 @@ export type ReceivableLifecycleInput = {
   reason?: string | null
   evidenceHash?: string | null
   metadata?: Record<string, unknown>
+  deliveryCredit?: { creditedAmount: string; postingEventId: string }
+}
+
+async function lockReceivable(
+  tx: Prisma.TransactionClient, organizationId: string, documentId: string,
+) {
+  await tx.$queryRaw`SELECT id FROM customer_receivable_documents WHERE id=${documentId} AND "organizationId"=${organizationId} FOR UPDATE`
 }
 
 function requiredText(value: string, label: string) {
@@ -117,6 +125,12 @@ export async function appendCustomerReceivableLifecycleStateInTx(
     "Receivable unpaid amount",
   )
   const reason = input.reason?.trim() || null
+  if (input.metadata && ("deliveryCreditV1" in input.metadata || "deliveryCreditPostingEventId" in input.metadata)) {
+    throw new BusinessRuleError("Delivery credit metadata requires its verified posted source.")
+  }
+  if ((sourceType === DELIVERY_CREDIT_STATE_SOURCE) !== Boolean(input.deliveryCredit)) {
+    throw new BusinessRuleError("A delivery credit requires its verified posting.")
+  }
   const terminal =
     input.status === CustomerReceivableDocumentStatus.CANCELLED ||
     input.status === CustomerReceivableDocumentStatus.VOIDED
@@ -130,6 +144,7 @@ export async function appendCustomerReceivableLifecycleStateInTx(
     )
   }
 
+  await lockReceivable(tx, organizationId, documentId)
   const replay = await tx.customerReceivableDocumentState.findFirst({
     where: { organizationId, documentId, sourceType, sourceId },
   })
@@ -137,7 +152,13 @@ export async function appendCustomerReceivableLifecycleStateInTx(
     if (
       replay.status !== input.status ||
       !replay.paidAmount.eq(paidAmount) ||
-      !replay.unpaidAmount.eq(unpaidAmount)
+      !replay.unpaidAmount.eq(unpaidAmount) ||
+      (input.deliveryCredit && (
+        !receivableCreditedAmount(replay.metadata).eq(input.deliveryCredit.creditedAmount) ||
+        replay.evidenceHash !== input.evidenceHash ||
+        replay.actorId !== actorId ||
+        replay.effectiveAt.getTime() !== effectiveAt.getTime()
+      ))
     ) {
       throw new ConflictError(
         "Receivable lifecycle source was reused with different evidence",
@@ -152,14 +173,34 @@ export async function appendCustomerReceivableLifecycleStateInTx(
       organizationId,
       documentId,
     )
-  assertTransition(latestState.status, input.status)
+  const priorCredit = receivableCreditedAmount(latestState.metadata)
+  const creditedAmount = input.deliveryCredit
+    ? receivableCreditedAmount({ deliveryCreditV1: { creditedAmount: input.deliveryCredit.creditedAmount } })
+    : priorCredit
+  if (input.deliveryCredit) {
+    const [proof] = await tx.$queryRaw<{ amount: Prisma.Decimal }[]>`SELECT amount FROM delivery_receivable_credit_evidence_v1
+      WHERE id=${sourceId} AND "receivableDocumentId"=${documentId} AND "organizationId"=${organizationId}
+      AND "approvedById"=${actorId} AND "effectiveAt"=(${effectiveAt}::timestamptz AT TIME ZONE 'UTC') AND "businessEventId"=${input.deliveryCredit.postingEventId} AND "evidenceHash"=${input.evidenceHash??null}`
+    if (
+      !proof || !priorCredit.plus(proof.amount).eq(creditedAmount) ||
+      !latestState.paidAmount.eq(paidAmount) || !latestState.unpaidAmount.minus(proof.amount).eq(unpaidAmount)
+    ) {
+      throw new ConflictError("Only the verified delivery credit may reduce this invoice.")
+    }
+  }
+  if (!(input.deliveryCredit && latestState.status === "ISSUED" && input.status === "ISSUED")) {
+    assertTransition(latestState.status, input.status)
+  }
+  if (terminal && creditedAmount.gt(0)) {
+    throw new ConflictError("A credited invoice requires a governed correction before it may be voided or cancelled.")
+  }
 
   if (
     !terminal &&
-    !paidAmount.plus(unpaidAmount).eq(document.totalAmount)
+    !paidAmount.plus(unpaidAmount).plus(creditedAmount).eq(document.totalAmount)
   ) {
     throw new BusinessRuleError(
-      "Receivable lifecycle paid and unpaid amounts must conserve the document total",
+      "Receivable lifecycle cash, credited and unpaid amounts must conserve the document total",
     )
   }
   if (
@@ -174,6 +215,10 @@ export async function appendCustomerReceivableLifecycleStateInTx(
   }
 
   const version = latestState.version + 1
+  const creditEvidence = creditedAmount.gt(0) ? {
+    creditedAmount: creditedAmount.toFixed(2),
+    ...(input.deliveryCredit ? { deliveryCreditPostingEventId: input.deliveryCredit.postingEventId } : {}),
+  } : {}
   const evidenceHash =
     input.evidenceHash?.trim().toLowerCase() ||
     hashBusinessPayload({
@@ -184,6 +229,7 @@ export async function appendCustomerReceivableLifecycleStateInTx(
       status: input.status,
       paidAmount: paidAmount.toFixed(2),
       unpaidAmount: unpaidAmount.toFixed(2),
+      ...creditEvidence,
       effectiveAt: effectiveAt.toISOString(),
       reason,
     })
@@ -199,6 +245,7 @@ export async function appendCustomerReceivableLifecycleStateInTx(
     status: input.status,
     paidAmount: paidAmount.toFixed(2),
     unpaidAmount: unpaidAmount.toFixed(2),
+    ...creditEvidence,
     effectiveAt: effectiveAt.toISOString(),
     sourceType,
     sourceId,
@@ -223,6 +270,7 @@ export async function appendCustomerReceivableLifecycleStateInTx(
       status: input.status,
       paidAmount: paidAmount.toFixed(2),
       unpaidAmount: unpaidAmount.toFixed(2),
+      ...creditEvidence,
       sourceType,
       sourceId,
       evidenceHash,
@@ -261,6 +309,8 @@ export async function appendCustomerReceivableLifecycleStateInTx(
         gate: "phase-5-slice-438-receivable-lifecycle",
         documentHash: document.documentHash,
         ...(input.metadata ?? {}),
+        ...(creditedAmount.gt(0) ? { deliveryCreditV1: { creditedAmount: creditedAmount.toFixed(2) } } : {}),
+        ...(input.deliveryCredit ? { deliveryCreditPostingEventId: input.deliveryCredit.postingEventId } : {}),
       }),
     },
   })
@@ -278,6 +328,7 @@ export async function appendCustomerReceivableLifecycleStateInTx(
           status: latestState.status,
           paidAmount: latestState.paidAmount.toFixed(2),
           unpaidAmount: latestState.unpaidAmount.toFixed(2),
+          ...(priorCredit.gt(0) ? { creditedAmount: priorCredit.toFixed(2) } : {}),
           stateHash: latestState.stateHash,
         },
         after: {
@@ -285,6 +336,7 @@ export async function appendCustomerReceivableLifecycleStateInTx(
           status: input.status,
           paidAmount: paidAmount.toFixed(2),
           unpaidAmount: unpaidAmount.toFixed(2),
+          ...creditEvidence,
           stateHash,
           evidenceHash,
           sourceType,
@@ -297,18 +349,46 @@ export async function appendCustomerReceivableLifecycleStateInTx(
   return { state, replayed: false }
 }
 
-export async function recordCustomerReceivableSettlementAppliedInTx(
-  tx: Prisma.TransactionClient,
-  input: {
-    organizationId: string
-    documentId: string
-    actorId: string
-    settlementAllocationId: string
-    amount: Prisma.Decimal.Value
-    effectiveAt: Date | string
-    evidenceHash: string
-  },
+type CashAllocationInput = {
+  organizationId: string
+  documentId: string
+  actorId: string
+  settlementAllocationId: string
+  amount: Prisma.Decimal.Value
+  effectiveAt: Date | string
+  evidenceHash: string
+}
+
+async function retainedCashApplication(
+  tx: Prisma.TransactionClient, input: CashAllocationInput, reversed: boolean,
 ) {
+  const sourceType = reversed ? "CUSTOMER_SETTLEMENT_REVERSAL" : "CUSTOMER_SETTLEMENT_ALLOCATION"
+  const document = { organizationId: input.organizationId, documentId: input.documentId }
+  const prior = await tx.customerReceivableDocumentState.findFirst({
+    where: { ...document, sourceType, sourceId: input.settlementAllocationId },
+  })
+  if (!prior) return null
+  const previous = prior.previousStateHash && await tx.customerReceivableDocumentState.findFirst({
+    where: { ...document, stateHash: prior.previousStateHash },
+  })
+  const cash = receivableMoney(input.amount, "Cash settlement amount")
+  if (
+    !previous || cash.lte(0) || prior.actorId !== input.actorId || prior.evidenceHash !== input.evidenceHash ||
+    prior.effectiveAt.getTime() !== normalizedDate(input.effectiveAt, "Cash application date").getTime() ||
+    !prior.paidAmount.minus(previous.paidAmount).eq(reversed ? cash.negated() : cash) ||
+    !receivableCreditedAmount(prior.metadata).eq(receivableCreditedAmount(previous.metadata))
+  ) {
+    throw new ConflictError("The existing cash application does not match its original evidence.")
+  }
+  return { state: prior, replayed: true }
+}
+
+export async function recordCustomerReceivableSettlementAppliedInTx(
+  tx: Prisma.TransactionClient, input: CashAllocationInput,
+) {
+  await lockReceivable(tx, input.organizationId, input.documentId)
+  const prior = await retainedCashApplication(tx, input, false)
+  if (prior) return prior
   const { document, latestState } =
     await loadCustomerReceivableWithLatestState(
       tx,
@@ -326,7 +406,7 @@ export async function recordCustomerReceivableSettlementAppliedInTx(
       "Settlement application exceeds posted receivable unpaid amount",
     )
   }
-  if (!paidAmount.plus(unpaidAmount).eq(document.totalAmount)) {
+  if (!paidAmount.plus(unpaidAmount).plus(receivableCreditedAmount(latestState.metadata)).eq(document.totalAmount)) {
     throw new ConflictError(
       "Settlement application would break posted receivable conservation",
     )
@@ -348,17 +428,11 @@ export async function recordCustomerReceivableSettlementAppliedInTx(
 }
 
 export async function recordCustomerReceivableSettlementReversedInTx(
-  tx: Prisma.TransactionClient,
-  input: {
-    organizationId: string
-    documentId: string
-    actorId: string
-    settlementAllocationId: string
-    amount: Prisma.Decimal.Value
-    effectiveAt: Date | string
-    evidenceHash: string
-  },
+  tx: Prisma.TransactionClient, input: CashAllocationInput,
 ) {
+  await lockReceivable(tx, input.organizationId, input.documentId)
+  const prior = await retainedCashApplication(tx, input, true)
+  if (prior) return prior
   const { document, latestState } =
     await loadCustomerReceivableWithLatestState(
       tx,
@@ -371,7 +445,7 @@ export async function recordCustomerReceivableSettlementReversedInTx(
   if (
     paidAmount.lt(0) ||
     unpaidAmount.gt(document.totalAmount) ||
-    !paidAmount.plus(unpaidAmount).eq(document.totalAmount)
+    !paidAmount.plus(unpaidAmount).plus(receivableCreditedAmount(latestState.metadata)).eq(document.totalAmount)
   ) {
     throw new ConflictError(
       "Settlement reversal would break posted receivable conservation",

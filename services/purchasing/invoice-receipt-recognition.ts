@@ -7,6 +7,7 @@ import { readReceiptRecognitionEvidence, readReceiptRecognitionSource, type Rece
 import { readReceiptReturnAllocations } from "./receipt-return-recognition"
 import { allocateReceiptCost, receiptCostAllocationSchema } from "@/services/inventory/receipt-cost-allocation"
 import { invoiceLineNet, readInvoiceCommercialMatch } from "./invoice-commercial-basis"
+import { readSupplierInvoiceReversalEvidence } from "./supplier-invoice-reversal-evidence"
 
 const money = (value: Prisma.Decimal.Value) => new Prisma.Decimal(value).toDecimalPlaces(2)
 const quantity = (value: Prisma.Decimal.Value) => new Prisma.Decimal(value).toDecimalPlaces(3)
@@ -204,6 +205,7 @@ export async function resolveInvoiceReceiptRecognition(tx: Prisma.TransactionCli
   const previous = retained ? [] : await tx.supplierInvoice.findMany({ where: { organizationId: input.organizationId, supplierId: input.supplierId, id: { not: input.invoiceId }, lines: { some: { goodsReceiptLineId: { in: recognizedReceiptLineIds } } }, OR: [{ status: { in: ["POSTED", "PAYMENT_PENDING", "PAID"] } }, { approvedById: { not: null } }, { postedAt: { not: null } }, { ledgerPostingBatchId: { not: null } }] }, include: { lines: true }, orderBy: { id: "asc" } })
   const priorAllocations: InvoiceReceiptRecognition["allocations"] = []
   for (const invoice of previous) {
+    if (invoice.reversalBusinessEventId && await readSupplierInvoiceReversalEvidence(tx, invoice)) continue
     if (invoice.deletedAt || invoice.currency !== input.currency || !["POSTED", "PAYMENT_PENDING", "PAID"].includes(invoice.status) || !invoice.createdById || !invoice.approvedById || invoice.createdById === invoice.approvedById || !invoice.postedAt || !invoice.postedBusinessEventId) throw review("An earlier invoice has unresolved approval or reversal effects.")
     const proof = readInvoiceReceiptRecognition(record(invoice.metadata).receiptRecognition, { ...input, invoiceId: invoice.id, subtotal: invoice.subtotal, total: invoice.total, taxAmount: invoice.taxAmount, currency: invoice.currency, lines: invoice.lines })
     for (const receiptLineId of recognizedReceiptLineIds) {

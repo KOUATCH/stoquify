@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useLocale } from "next-intl"
 import { ArrowRight, Building2, FileCheck2, Store } from "lucide-react"
+import { BakeryPhotoGallery } from "./bakery-photo-gallery"
 import { BusinessComputerPhoto, PhotoScreenButton } from "./photo-workspace"
 
 const stories = [
@@ -64,10 +65,10 @@ const stories = [
 ] as const
 
 /** An illustrative story, not a tenant's live operating status. */
-export function WorkflowStory() {
+export function WorkflowStory({ showBakery = false }: { showBakery?: boolean }) {
   const fr = useLocale() === "fr"
   const text = (copy: readonly [string, string]) => copy[fr ? 1 : 0]
-  const [selected, setSelected] = useState(0)
+  const [selected, setSelected] = useState(() => showBakery ? stories.findIndex((item) => item.id === "bakery") : 0)
   const story = stories[selected]
   return <div className="workflow-story">
     <div className="workflow-story-choices" role="group" aria-label={fr ? "Choisir un exemple métier" : "Choose a business example"}>
@@ -96,6 +97,7 @@ export function WorkflowStory() {
         </div>
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{text(story.title)}</span>
       </div>
+      {story.id === "bakery" && <BakeryPhotoGallery placement="workflow" />}
     </div>
   </div>
 }

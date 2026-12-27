@@ -12,34 +12,32 @@ import {
   resolveGoodsReceiptInspection,
 } from "../purchaseOrderSystemAction"
 
-describe("durable legacy clone routing", () => {
-  it.each([true, false])("recovers the retained owner with rollout enabled=%s", async enabled => {
-    ;(purchaseAuthoringRolloutEnabled as jest.Mock).mockReturnValue(enabled)
-    ;(hasRetainedPurchaseAuthoringIntent as jest.Mock).mockResolvedValue(true)
-    ;(createPurchaseOrderFromLegacyIntent as jest.Mock).mockResolvedValue({ receipt: { orderId: "retained-po" } })
+const requestId = "b9c051cb-d0b2-4eff-b0e8-ced5caa3aaa4"
+
+describe("durable clone routing", () => {
+  it("resolves the retained result with current session authority", async () => {
+    ;(createPurchaseOrderFromLegacyIntent as jest.Mock).mockResolvedValueOnce({ orderId: "retained-po" })
     ;(getPurchaseOrderById as jest.Mock).mockResolvedValue({ id: "retained-po", status: "DRAFT" })
-    const result = await clonePurchaseOrder({ id: "source-po", organizationId: "org-session", requestId: "b9c051cb-d0b2-4eff-b0e8-ced5caa3aaa4", recoverOnly: true })
+    const result = await clonePurchaseOrder({ id: "source-po", organizationId: "org-session", requestId, recoverOnly: true })
     expect(result.success).toBe(true)
-    expect(clonePurchaseOrderService).not.toHaveBeenCalled()
-    expect(createPurchaseOrderFromLegacyIntent).toHaveBeenCalledWith(expect.objectContaining({ orgId: "org-session", userId: "actor-session", sessionId: "current-session" }), expect.objectContaining({ kind: "clone" }))
+    expect(createPurchaseOrderFromLegacyIntent).toHaveBeenCalledWith(expect.objectContaining({ orgId: "org-session", userId: "actor-session", sessionId: "current-session" }), expect.objectContaining({ kind: "clone", recoverOnly: true }))
   })
   it("never falls back to legacy creation when an uncertain request has no retained intent", async () => {
-    const result = await clonePurchaseOrder({ id: "source-po", organizationId: "org-session", requestId: "b9c051cb-d0b2-4eff-b0e8-ced5caa3aaa4", recoverOnly: true })
+    const result = await clonePurchaseOrder({ id: "source-po", organizationId: "org-session", requestId, recoverOnly: true })
     expect(result.success).toBe(false)
-    expect(clonePurchaseOrderService).not.toHaveBeenCalled()
-    expect(createPurchaseOrderFromLegacyIntent).not.toHaveBeenCalled()
+    expect(createPurchaseOrderFromLegacyIntent).toHaveBeenCalledTimes(1)
+    expect(getPurchaseOrderById).not.toHaveBeenCalled()
   })
-  it("requires a caller-retained identity when authoring rollout is enabled", async () => {
-    ;(purchaseAuthoringRolloutEnabled as jest.Mock).mockReturnValue(true)
+  it("requires a caller-retained identity on every rollout path", async () => {
     expect((await clonePurchaseOrder({ id: "source-po", organizationId: "org-session" })).success).toBe(false)
-    expect(clonePurchaseOrderService).not.toHaveBeenCalled()
+    expect(createPurchaseOrderFromLegacyIntent).not.toHaveBeenCalled()
   })
 })
 import { requirePermission } from "@/lib/security/rbac"
 import { observeModuleAccess } from "@/services/modules/module-entitlement.service"
 import { requireSession } from "@/lib/security/auth-session"
-import { createPurchaseOrderFromLegacyIntent, hasRetainedPurchaseAuthoringIntent, purchaseAuthoringRolloutEnabled } from "@/services/purchase-order/purchase-order-authoring.service"
-jest.mock("@/services/purchase-order/purchase-order-authoring.service", () => ({ createPurchaseOrderFromLegacyIntent: jest.fn(), hasRetainedPurchaseAuthoringIntent: jest.fn(), purchaseAuthoringRolloutEnabled: jest.fn() }))
+import { createPurchaseOrderFromLegacyIntent } from "@/services/purchase-order/purchase-order-authoring.service"
+jest.mock("@/services/purchase-order/purchase-order-authoring.service", () => ({ createPurchaseOrderFromLegacyIntent: jest.fn() }))
 import { revalidatePath } from "next/cache"
 import { ApplicationError, BusinessRuleError } from "@/services/_shared/action-errors"
 import {
@@ -48,8 +46,6 @@ import {
   approvePurchaseOrder as approvePurchaseOrderService,
   updatePurchaseOrder as updatePurchaseOrderService,
   getPurchaseOrderDraftForActor,
-  createPurchaseOrder as createPurchaseOrderService,
-  clonePurchaseOrder as clonePurchaseOrderService,
   bulkUpdateStatus,
   executePurchaseOrderLifecycle as executeLifecycleService,
   receiveItems as receiveItemsService,
@@ -108,8 +104,7 @@ const approvedPurchaseOrder = {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  ;(purchaseAuthoringRolloutEnabled as jest.Mock).mockReturnValue(false)
-  ;(hasRetainedPurchaseAuthoringIntent as jest.Mock).mockResolvedValue(false)
+  ;(createPurchaseOrderFromLegacyIntent as jest.Mock).mockReset().mockResolvedValue(null)
   ;(observeModuleAccess as jest.Mock).mockReset().mockResolvedValue({ allowed: true })
   ;(requireSession as jest.Mock).mockResolvedValue({ claims: { userId: "actor-session", tenantId: "org-session", sessionId: "current-session", sessionToken: "server-session-token" } })
   mockRequirePermission.mockResolvedValue({
@@ -185,12 +180,12 @@ describe("purchaseOrderSystemAction controls", () => {
   })
 
   it.each(["create", "clone"])("preserves a successful %s result after cache failure", async operation => {
-    const service = operation === "create" ? createPurchaseOrderService : clonePurchaseOrderService
-    ;(service as jest.Mock).mockResolvedValueOnce(approvedPurchaseOrder)
+    ;(createPurchaseOrderFromLegacyIntent as jest.Mock).mockResolvedValueOnce({ orderId: approvedPurchaseOrder.id })
+    ;(getPurchaseOrderById as jest.Mock).mockResolvedValueOnce(approvedPurchaseOrder)
     ;(revalidatePath as jest.Mock).mockImplementationOnce(() => { throw new Error("private cache failure") })
     const result = operation === "create"
-      ? await createPurchaseOrder({ organizationId: "org-session", supplierId: "supplier-1", locationId: "location-1", date: "2026-09-05", expectedDeliveryDate: "2026-09-06", paymentTerms: "Net 30", shippingCost: 0, orderLines: [{ itemId: "item-1", quantity: 1, unitPrice: 10 }] })
-      : await clonePurchaseOrder({ id: "po-1", organizationId: "org-session" })
+      ? await createPurchaseOrder({ requestId, organizationId: "org-session", supplierId: "supplier-1", locationId: "location-1", date: "2026-09-05", expectedDeliveryDate: "2026-09-06", paymentTerms: "Net 30", shippingCost: 0, orderLines: [{ itemId: "item-1", quantity: 1, unitPrice: 10 }] })
+      : await clonePurchaseOrder({ id: "po-1", organizationId: "org-session", requestId })
     expect(result).toMatchObject({ success: true })
   })
 
@@ -206,10 +201,9 @@ describe("purchaseOrderSystemAction controls", () => {
 
   it("returns only the allowlisted stopped-work reason for create and clone", async () => {
     const denied = new ApplicationError("FORBIDDEN", "New work is stopped", 403, true, { reason: "MODULE_NEW_WORK_STOPPED", privateEvidence: "private-marker" })
-    ;(createPurchaseOrderService as jest.Mock).mockRejectedValueOnce(denied)
-    ;(clonePurchaseOrderService as jest.Mock).mockRejectedValueOnce(denied)
-    const created = await createPurchaseOrder({ organizationId: "org-session", supplierId: "supplier-1", locationId: "location-1", date: "2026-09-05", expectedDeliveryDate: "2026-09-06", paymentTerms: "Net 30", shippingCost: 0, orderLines: [{ itemId: "item-1", quantity: 1, unitPrice: 10 }] })
-    const cloned = await clonePurchaseOrder({ id: "po-1", organizationId: "org-session" })
+    ;(createPurchaseOrderFromLegacyIntent as jest.Mock).mockRejectedValueOnce(denied).mockRejectedValueOnce(denied)
+    const created = await createPurchaseOrder({ requestId, organizationId: "org-session", supplierId: "supplier-1", locationId: "location-1", date: "2026-09-05", expectedDeliveryDate: "2026-09-06", paymentTerms: "Net 30", shippingCost: 0, orderLines: [{ itemId: "item-1", quantity: 1, unitPrice: 10 }] })
+    const cloned = await clonePurchaseOrder({ id: "po-1", organizationId: "org-session", requestId })
     for (const result of [created, cloned]) {
       expect(result).toMatchObject({ success: false, code: "FORBIDDEN", reason: "MODULE_NEW_WORK_STOPPED", error: "New work is stopped" })
       expect(JSON.stringify(result)).not.toContain("private-marker")
@@ -390,27 +384,29 @@ describe("purchase order edit partial payload", () => {
 describe("purchase-order clone boundary", () => {
   it.each([true, false])("uses current server identity and edit permission %s", async canEdit => {
     mockRequirePermission.mockResolvedValueOnce({ orgId: "org-session", userId: "current-buyer", permissions: ["purchases.orders.create", ...(canEdit ? ["purchases.orders.update"] : [])] })
-    ;(clonePurchaseOrderService as jest.Mock).mockResolvedValueOnce({ id: "new-draft", status: "DRAFT", orderNumber: "PO-NEW" })
-    const result = await clonePurchaseOrder({ id: "source-order", organizationId: "org-session" })
+    ;(requireSession as jest.Mock).mockResolvedValueOnce({ claims: { userId: "current-buyer", tenantId: "org-session", sessionId: "current-session", sessionToken: "server-session-token" } })
+    ;(createPurchaseOrderFromLegacyIntent as jest.Mock).mockResolvedValueOnce({ orderId: "new-draft" })
+    ;(getPurchaseOrderById as jest.Mock).mockResolvedValueOnce({ id: "new-draft", status: "DRAFT", orderNumber: "PO-NEW" })
+    const result = await clonePurchaseOrder({ id: "source-order", organizationId: "org-session", requestId })
     expect(mockRequirePermission).toHaveBeenCalledWith("purchases.orders.create", expect.objectContaining({ resourceId: "source-order" }))
-    expect(clonePurchaseOrderService).toHaveBeenCalledWith({ id: "source-order", organizationId: "org-session" }, "current-buyer")
+    expect(createPurchaseOrderFromLegacyIntent).toHaveBeenCalledWith(expect.objectContaining({ userId: "current-buyer" }), expect.objectContaining({ id: requestId, kind: "clone", payload: { id: "source-order", organizationId: "org-session" } }))
     expect(result).toMatchObject({ success: true, data: { id: "new-draft", status: "DRAFT" }, canEdit })
   })
   it("does not create after current authorization is denied", async () => {
     mockRequirePermission.mockRejectedValueOnce(new ApplicationError("FORBIDDEN", "Private authority detail", 403, true, { private: "secret-marker" }))
     const result = await clonePurchaseOrder({ id: "source-order", organizationId: "org-session" })
     expect(result).toMatchObject({ success: false, failure: "denied", code: "FORBIDDEN" })
-    expect(clonePurchaseOrderService).not.toHaveBeenCalled()
+    expect(createPurchaseOrderFromLegacyIntent).not.toHaveBeenCalled()
     expect(JSON.stringify(result)).not.toMatch(/secret-marker|Private authority detail/)
   })
   it("rejects a forged tenant before the clone service", async () => {
     const result = await clonePurchaseOrder({ id: "source-order", organizationId: "foreign-org" })
     expect(result.success).toBe(false)
-    expect(clonePurchaseOrderService).not.toHaveBeenCalled()
+    expect(createPurchaseOrderFromLegacyIntent).not.toHaveBeenCalled()
   })
   it.each([["NOT_FOUND", 404, "unavailable"], ["INTERNAL_ERROR", 500, "unknown"]] as const)("returns only a safe %s presentation outcome", async (code, status, failure) => {
-    ;(clonePurchaseOrderService as jest.Mock).mockRejectedValueOnce(new ApplicationError(code, "Private service data", status, true, { private: "secret-marker" }))
-    const result = await clonePurchaseOrder({ id: "source-order", organizationId: "org-session" })
+    ;(createPurchaseOrderFromLegacyIntent as jest.Mock).mockRejectedValueOnce(new ApplicationError(code, "Private service data", status, true, { private: "secret-marker" }))
+    const result = await clonePurchaseOrder({ id: "source-order", organizationId: "org-session", requestId })
     expect(result).toMatchObject({ success: false, failure })
     expect(JSON.stringify(result)).not.toMatch(/secret-marker|Private service data/)
   })

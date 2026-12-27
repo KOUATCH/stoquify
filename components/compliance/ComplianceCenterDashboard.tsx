@@ -1,7 +1,7 @@
 "use client"
 
 import { useLocale, useTranslations } from "next-intl"
-import { type CSSProperties, type ReactNode, useMemo, useState } from "react"
+import { type CSSProperties, type ReactNode, useMemo, useRef, useState } from "react"
 import type { LucideIcon } from "lucide-react"
 import {
   AlertTriangle,
@@ -30,12 +30,22 @@ import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useNotifications } from "@/components/notifications/NotificationProvider"
+import { usePermissions } from "@/hooks/usePermissions"
 import { cn } from "@/lib/utils"
 import {
   useComplianceCenter,
+  useComplianceSubmissionQueue,
   type ComplianceCenterKernelSnapshot,
   type ComplianceCenterQueryError,
 } from "@/hooks/compliance/useComplianceCenter"
+import type { ComplianceSubmissionQueuePage } from "@/services/compliance/compliance-center.service"
+import {
+  COMPLIANCE_SUBMISSION_QUEUE_STATUSES,
+  COMPLIANCE_SUBMISSION_SEARCH_LIMIT,
+  EXCEPTION_COMPLIANCE_SUBMISSION_STATUSES,
+  OPEN_COMPLIANCE_SUBMISSION_STATUSES,
+  type ComplianceSubmissionQueueFilter,
+} from "@/services/compliance/submission-queue.contract"
 
 type ComplianceCenterDashboardProps = {
   initialData?: ComplianceCenterKernelSnapshot | null
@@ -44,7 +54,6 @@ type ComplianceCenterDashboardProps = {
 }
 
 type FiscalDocumentRow = ComplianceCenterKernelSnapshot["recentDocuments"][number]
-type SubmissionRow = ComplianceCenterKernelSnapshot["queuedSubmissions"][number]
 type AdapterConfigRow = ComplianceCenterKernelSnapshot["adapterConfigs"][number]
 
 const allValue = "all"
@@ -59,7 +68,7 @@ const rowSurfaceClass = "rounded-lg border border-[var(--dash-border-subtle)] bg
 const dangerPanelClass = "rounded-lg border border-[var(--dash-danger)] bg-[var(--dash-danger-soft)] text-[var(--dash-danger)]"
 const warningPanelClass = "rounded-lg border border-[var(--dash-warning)] bg-[var(--dash-warning-soft)] text-[var(--dash-warning)]"
 
-function sumCounts(counts: Record<string, number>, keys?: string[]) {
+function sumCounts(counts: Record<string, number>, keys?: readonly string[]) {
   const values = keys ? keys.map((key) => counts[key] ?? 0) : Object.values(counts)
   return values.reduce((sum, value) => sum + value, 0)
 }
@@ -164,12 +173,14 @@ function MetricCard({
   detail,
   icon: Icon,
   accent,
+  action,
 }: {
   title: string
   value: string
   detail: string
   icon: LucideIcon
   accent: "success" | "brand" | "warning" | "danger" | "info"
+  action?: ReactNode
 }) {
   const tokens = metricAccent(accent)
 
@@ -191,6 +202,7 @@ function MetricCard({
       <CardContent className="relative z-10">
         <div className="text-2xl font-semibold tabular-nums leading-tight text-[var(--dash-text)]">{value}</div>
         <div className="mt-1 text-xs leading-5 text-[var(--dash-text-soft)]">{detail}</div>
+        {action}
       </CardContent>
     </Card>
   )
@@ -213,26 +225,52 @@ export function ComplianceCenterDashboard({
   const t = useTranslations("complianceCenter")
   const locale = useLocale()
   const notifications = useNotifications()
+  const permissions = usePermissions()
   const [countryCode, setCountryCode] = useState(allValue)
   const [documentStatus, setDocumentStatus] = useState(allValue)
-  const [submissionStatus, setSubmissionStatus] = useState(allValue)
+  const [submissionStatus, setSubmissionStatus] = useState<ComplianceSubmissionQueueFilter>(allValue)
+  const [submissionPage, setSubmissionPage] = useState(1)
   const [adapterStatus, setAdapterStatus] = useState(allValue)
   const [documentSearch, setDocumentSearch] = useState("")
   const [submissionSearch, setSubmissionSearch] = useState("")
+  const [appliedSubmissionSearch, setAppliedSubmissionSearch] = useState("")
 
+  const actorId = permissions.user?.id
+  const organizationId = permissions.organizationId
+  const canReadCompliance = Boolean(permissions.permissionState === "ready" && actorId && organizationId &&
+    permissions.hasPermission("compliance.documents.read"))
+  const authorizedInitialData = canReadCompliance && initialData?.organizationId === organizationId ? initialData : null
   const query = useComplianceCenter({
     input: {
       countryCode: countryCode === allValue ? undefined : countryCode,
       limit: defaultLimit,
     },
-    initialData: countryCode === allValue ? initialData : null,
+    initialData: countryCode === allValue ? authorizedInitialData : null,
+    enabled: canReadCompliance,
+    actorId,
+    organizationId,
   })
 
-  const dashboard = query.data ?? (countryCode === allValue ? initialData : null)
   const queryError = query.error as ComplianceCenterQueryError | null
-  const errorStatus = queryError?.status ?? initialStatus ?? null
-  const errorMessage = queryError?.message ?? initialError
-  const isDenied = !dashboard && (errorStatus === 401 || errorStatus === 403)
+  const initialAccessDenied = initialStatus === 401 || initialStatus === 403
+  const errorStatus = initialAccessDenied && !(query.isFetchedAfterMount && query.isSuccess)
+    ? initialStatus : queryError?.status
+  const accessDenied = errorStatus === 401 || errorStatus === 403
+  const dashboard = canReadCompliance && !accessDenied && query.data?.organizationId === organizationId ? query.data ?? null : null
+  const errorMessage = queryError?.message ?? initialError ??
+    (permissions.permissionState === "error" ? t("states.permissionCheckFailed") : null)
+  const isDenied = !dashboard && (accessDenied || permissions.permissionState === "signed_out" ||
+    (permissions.permissionState === "ready" && !canReadCompliance))
+  const canReadSubmissions = canReadCompliance && !isDenied
+  const submissionQuery = useComplianceSubmissionQueue(
+    { status: submissionStatus, search: appliedSubmissionSearch, page: submissionPage },
+    { actorId, organizationId, enabled: canReadSubmissions },
+  )
+  const submissionQueue = canReadSubmissions && !submissionQuery.error &&
+    submissionQuery.data?.organizationId === permissions.organizationId ? submissionQuery.data ?? null : null
+  const submissionError = submissionQuery.error as ComplianceCenterQueryError | null
+  const submissionDenied = submissionError?.status === 401 || submissionError?.status === 403
+  const submissionUnavailable = Boolean(submissionError)
 
   const numberFormatter = useMemo(() => new Intl.NumberFormat(locale), [locale])
   const dateTimeFormatter = useMemo(
@@ -252,15 +290,14 @@ export function ComplianceCenterDashboard({
 
   const countries = useMemo(() => {
     const values = new Set<string>()
-    const source = dashboard ?? initialData
+    const source = dashboard ?? (accessDenied ? null : authorizedInitialData)
     source?.recentDocuments.forEach((document) => values.add(document.countryCode))
     source?.adapterConfigs.forEach((adapter) => values.add(adapter.countryCode))
     if (source?.filters.countryCode) values.add(source.filters.countryCode)
     return Array.from(values).sort()
-  }, [dashboard, initialData])
+  }, [dashboard, authorizedInitialData, accessDenied])
 
   const documentStatusOptions = useMemo(() => Object.keys(dashboard?.documentCounts ?? {}), [dashboard?.documentCounts])
-  const submissionStatusOptions = useMemo(() => Object.keys(dashboard?.submissionCounts ?? {}), [dashboard?.submissionCounts])
   const adapterStatusOptions = useMemo(
     () => Array.from(new Set((dashboard?.adapterConfigs ?? []).map((adapter) => adapter.status))).sort(),
     [dashboard?.adapterConfigs],
@@ -289,28 +326,6 @@ export function ComplianceCenterDashboard({
     })
   }, [dashboard?.recentDocuments, documentSearch, documentStatus])
 
-  const filteredSubmissions = useMemo(() => {
-    const queryText = submissionSearch.trim().toLowerCase()
-    return (dashboard?.queuedSubmissions ?? []).filter((submission) => {
-      const matchesStatus = submissionStatus === allValue || submission.status === submissionStatus
-      const haystack = [
-        submission.id,
-        submission.fiscalDocumentId,
-        submission.status,
-        submission.operation,
-        submission.authorityChannel,
-        submission.environment,
-        submission.payloadHash,
-        submission.lastError,
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-
-      return matchesStatus && (!queryText || haystack.includes(queryText))
-    })
-  }, [dashboard?.queuedSubmissions, submissionSearch, submissionStatus])
-
   const filteredAdapters = useMemo(
     () =>
       (dashboard?.adapterConfigs ?? []).filter((adapter) => adapterStatus === allValue || adapter.status === adapterStatus),
@@ -324,8 +339,8 @@ export function ComplianceCenterDashboard({
     const documentTotal = sumCounts(documentCounts)
     const pendingDocuments = sumCounts(documentCounts, ["DRAFT", "QUEUED", "SUBMITTED"])
     const certifiedDocuments = sumCounts(documentCounts, ["CERTIFIED"])
-    const problemSubmissions = sumCounts(submissionCounts, ["REJECTED", "FAILED", "DEAD_LETTER"])
-    const openSubmissions = sumCounts(submissionCounts, ["PENDING", "LEASED", "RETRY_SCHEDULED"])
+    const problemSubmissions = sumCounts(submissionCounts, EXCEPTION_COMPLIANCE_SUBMISSION_STATUSES)
+    const openSubmissions = sumCounts(submissionCounts, OPEN_COMPLIANCE_SUBMISSION_STATUSES)
     const activeAdapters = adapters.filter((adapter) => adapter.status === "ACTIVE").length
     const adapterRisks = adapters.filter((adapter) => adapter.status !== "ACTIVE").length
 
@@ -349,8 +364,17 @@ export function ComplianceCenterDashboard({
     notifications.info(t("notifications.refreshTitle"), t("notifications.refreshMessage"), { category: "reporting" })
 
     try {
-      const result = await query.refetch()
+      if (!canReadCompliance) {
+        const result = await permissions.refreshPermissions()
+        if (result.error) throw result.error
+        return
+      }
+      const [result, submissions] = await Promise.all([
+        query.refetch(),
+        canReadSubmissions ? submissionQuery.refetch() : null,
+      ])
       if (result.error) throw result.error
+      if (submissions?.error) throw submissions.error
       notifications.success(t("notifications.refreshedTitle"), t("notifications.refreshedMessage"), { category: "reporting" })
     } catch (error) {
       notifications.error(
@@ -361,7 +385,15 @@ export function ComplianceCenterDashboard({
     }
   }
 
-  if (query.isLoading && !dashboard && !initialError) return <LoadingState />
+  function resetSubmissionFilters(status: ComplianceSubmissionQueueFilter = allValue) {
+    setSubmissionStatus(status)
+    setSubmissionSearch("")
+    setAppliedSubmissionSearch("")
+    setSubmissionPage(1)
+  }
+
+  const waitingForSummaryAndQueue = query.isLoading && !submissionQueue && !submissionUnavailable
+  if ((waitingForSummaryAndQueue || permissions.permissionState === "loading") && !dashboard && !initialError) return <LoadingState />
 
   return (
     <main className="dashboard-landing-theme dark min-h-screen overflow-x-hidden">
@@ -462,7 +494,7 @@ export function ComplianceCenterDashboard({
           <StatePanel
             icon={LockKeyhole}
             title={t("states.deniedTitle")}
-            description={t(errorStatus === 401 ? "states.unauthenticatedDescription" : "states.deniedDescription")}
+            description={t(errorStatus === 401 || permissions.permissionState === "signed_out" ? "states.unauthenticatedDescription" : "states.deniedDescription")}
             tone="danger"
           />
         ) : null}
@@ -514,6 +546,10 @@ export function ComplianceCenterDashboard({
                 detail={t("details.openSubmissions")}
                 icon={TimerReset}
                 accent="warning"
+                action={canReadSubmissions ? (
+                  <a className="mt-2 inline-flex min-h-10 items-center text-xs underline" href="#compliance-submissions"
+                    onClick={() => resetSubmissionFilters("open")}>{t("submissionQueue.showOpen")}</a>
+                ) : null}
               />
               <MetricCard
                 title={t("metrics.exceptions")}
@@ -521,6 +557,10 @@ export function ComplianceCenterDashboard({
                 detail={t("details.exceptions")}
                 icon={AlertTriangle}
                 accent={metrics.problemSubmissions > 0 ? "danger" : "info"}
+                action={canReadSubmissions ? (
+                  <a className="mt-2 inline-flex min-h-10 items-center text-xs underline" href="#compliance-submissions"
+                    onClick={() => resetSubmissionFilters("exceptions")}>{t("submissionQueue.showExceptions")}</a>
+                ) : null}
               />
               <MetricCard
                 title={t("metrics.adapters")}
@@ -548,18 +588,35 @@ export function ComplianceCenterDashboard({
                 t={t}
               />
             </section>
-
-            <SubmissionQueue
-              rows={filteredSubmissions}
-              status={submissionStatus}
-              statuses={submissionStatusOptions}
-              search={submissionSearch}
-              onStatus={setSubmissionStatus}
-              onSearch={setSubmissionSearch}
-              formatDateTime={formatDateTime}
-              t={t}
-            />
           </>
+        ) : null}
+
+        {canReadSubmissions ? (
+          <SubmissionQueue
+            data={submissionQueue}
+            status={submissionStatus}
+            search={submissionSearch}
+            appliedSearch={appliedSubmissionSearch}
+            unavailable={submissionUnavailable}
+            denied={submissionDenied}
+            loading={!submissionQueue && !submissionUnavailable}
+            fetching={submissionQuery.isFetching}
+            onStatus={(status) => {
+              setSubmissionStatus(status)
+              setSubmissionPage(1)
+            }}
+            onSearch={setSubmissionSearch}
+            onApplySearch={() => {
+              setAppliedSubmissionSearch(submissionSearch.trim())
+              setSubmissionPage(1)
+            }}
+            onClear={resetSubmissionFilters}
+            onPage={setSubmissionPage}
+            onRetry={!submissionDenied ? () => { void submissionQuery.refetch() } : undefined}
+            formatNumber={formatNumber}
+            formatDateTime={formatDateTime}
+            t={t}
+          />
         ) : null}
       </div>
     </main>
@@ -781,64 +838,121 @@ function AdapterHealthPanel({
 }
 
 function SubmissionQueue({
-  rows,
+  data,
   status,
-  statuses,
   search,
+  appliedSearch,
+  unavailable,
+  denied,
+  loading,
+  fetching,
   onStatus,
   onSearch,
+  onApplySearch,
+  onClear,
+  onPage,
+  onRetry,
+  formatNumber,
   formatDateTime,
   t,
 }: {
-  rows: SubmissionRow[]
-  status: string
-  statuses: string[]
+  data: ComplianceSubmissionQueuePage | null
+  status: ComplianceSubmissionQueueFilter
   search: string
-  onStatus: (value: string) => void
+  appliedSearch: string
+  unavailable: boolean
+  denied: boolean
+  loading: boolean
+  fetching: boolean
+  onStatus: (value: ComplianceSubmissionQueueFilter) => void
   onSearch: (value: string) => void
+  onApplySearch: () => void
+  onClear: () => void
+  onPage: (page: number) => void
+  onRetry?: () => void
+  formatNumber: (value: number) => string
   formatDateTime: (value: string | null | undefined) => string
   t: ReturnType<typeof useTranslations>
 }) {
+  const rows = data?.rows ?? []
+  const filtered = status !== allValue || Boolean(appliedSearch)
+  const start = data ? (data.page - 1) * data.pageSize + 1 : 0
+  const end = start + rows.length - 1
+  const titleRef = useRef<HTMLDivElement>(null)
+
+  function changePage(page: number) {
+    titleRef.current?.focus()
+    onPage(page)
+  }
+
   return (
     <Card className={glassPanelClass}>
       <CardHeader className={cn(glassHeaderClass, "pb-3")}>
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div>
-            <CardTitle className="flex items-center gap-2 text-base">
+            <CardTitle ref={titleRef} id="compliance-submissions" role="heading" aria-level={2} tabIndex={-1}
+              className="flex scroll-mt-24 items-center gap-2 text-base focus-visible:outline focus-visible:outline-2">
               <TimerReset className="h-4 w-4 text-[var(--dash-brand-strong)]" />
               {t("sections.submissions")}
             </CardTitle>
             <CardDescription className={mutedTextClass}>{t("sections.submissionsDescription")}</CardDescription>
           </div>
-          <div className="grid gap-2 sm:grid-cols-[190px_260px]">
-            <Select value={status} onValueChange={onStatus}>
-              <SelectTrigger className="dashboard-control h-10 rounded-lg">
+          <form className="flex flex-col gap-2 sm:flex-row sm:flex-wrap" onSubmit={(event) => {
+            event.preventDefault()
+            onApplySearch()
+          }}>
+            <Select value={status} onValueChange={(value) => onStatus(value as ComplianceSubmissionQueueFilter)}>
+              <SelectTrigger aria-label={t("submissionQueue.status")} className="dashboard-control h-10 rounded-lg sm:w-48">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="border-[var(--dash-border-subtle)] bg-[var(--dash-surface-raised)] text-[var(--dash-text)]">
                 <SelectItem value={allValue}>{t("filters.allStatuses")}</SelectItem>
-                {statuses.map((option) => (
+                <SelectItem value="open">{t("metrics.openSubmissions")}</SelectItem>
+                <SelectItem value="exceptions">{t("metrics.exceptions")}</SelectItem>
+                {COMPLIANCE_SUBMISSION_QUEUE_STATUSES.map((option) => (
                   <SelectItem key={option} value={option}>
                     {t(`submissionStatuses.${option}`)}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            <label className="relative block">
+            <div className="relative min-w-0 flex-1 sm:min-w-44">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--dash-text-faint)]" />
               <Input
+                type="search"
                 value={search}
                 onChange={(event) => onSearch(event.target.value)}
+                aria-label={t("filters.searchSubmissions")}
                 placeholder={t("filters.searchSubmissions")}
+                maxLength={COMPLIANCE_SUBMISSION_SEARCH_LIMIT}
                 className="dashboard-control h-10 rounded-lg pl-9"
               />
-            </label>
-          </div>
+            </div>
+            <Button type="submit" variant="outline" className="dashboard-button-secondary h-10 rounded-lg">
+              {t("submissionQueue.applySearch")}
+            </Button>
+          </form>
         </div>
       </CardHeader>
-      <CardContent>
-        {rows.length === 0 ? (
-          <EmptyState icon={ShieldCheck} title={t("empty.submissionsTitle")} description={t("empty.submissionsDescription")} />
+      <CardContent aria-busy={fetching || loading}>
+        {loading ? (
+          <p role="status" className={cn("pt-3 text-sm", mutedTextClass)}>{t("submissionQueue.loading")}</p>
+        ) : unavailable ? (
+          <div role="alert" className="pt-3">
+            <EmptyState icon={AlertTriangle} title={t("submissionQueue.unavailable")}
+              description={t(denied ? "submissionQueue.restricted" : "submissionQueue.unavailableDescription")} />
+            {onRetry ? <Button type="button" onClick={onRetry} className="dashboard-button-secondary mt-3 rounded-lg">{t("actions.retry")}</Button> : null}
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="pt-3">
+            <EmptyState icon={filtered ? Search : ShieldCheck}
+              title={t(filtered ? "submissionQueue.noMatches" : "empty.submissionsTitle")}
+              description={t(filtered ? "submissionQueue.noMatchesDescription" : "empty.submissionsDescription")} />
+            {filtered ? <Button type="button" onClick={() => {
+              titleRef.current?.focus()
+              onClear()
+            }} className="dashboard-button-secondary mt-3 rounded-lg">{t("submissionQueue.clearFilters")}</Button> : null}
+          </div>
         ) : (
           <ScrollArea className="w-full">
             <table className="dashboard-table-base w-full min-w-[1040px] text-sm">
@@ -887,6 +1001,21 @@ function SubmissionQueue({
             <ScrollBar orientation="horizontal" />
           </ScrollArea>
         )}
+        {data && rows.length > 0 ? (
+          <div className="flex flex-col gap-2 border-t border-[var(--dash-border-subtle)] pt-3 sm:flex-row sm:items-center sm:justify-between">
+            <p role="status" className={cn("text-sm", mutedTextClass)}>
+              {t(appliedSearch ? "submissionQueue.searchCoverage" : "submissionQueue.coverage", {
+                start: formatNumber(start), end: formatNumber(end), total: formatNumber(data.total), search: appliedSearch,
+              })}
+            </p>
+            <div role="group" aria-label={t("submissionQueue.pagination")} className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" className="dashboard-button-secondary rounded-lg"
+                disabled={fetching || data.page === 1} onClick={() => changePage(data.page - 1)}>{t("submissionQueue.previous")}</Button>
+              <Button type="button" variant="outline" className="dashboard-button-secondary rounded-lg"
+                disabled={fetching || end >= data.total} onClick={() => changePage(data.page + 1)}>{t("submissionQueue.next")}</Button>
+            </div>
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   )

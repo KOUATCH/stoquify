@@ -1,6 +1,6 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
 const {state,redact}=require('./environment.cjs'),s=state();
-const {PrismaClient}=require(path.join(s.work,'private-dependencies/node_modules/@prisma/client')),db=new PrismaClient({datasources:{db:{url:s.url}}});
+const {PrismaClient}=require(path.join(s.work,'private-dependencies/node_modules/@prisma/client')),db=new PrismaClient({datasources:{db:{url:require('../../../scripts/reviewed-stock-fixture-guards.cjs').commandCenterTarget(s,10)}}});
 async function main(){
  const [identity]=await db.$queryRaw`SELECT current_database() AS name,current_setting('data_directory') AS directory`;
  assert.equal(identity.name,s.database);assert.equal(path.resolve(identity.directory).toLowerCase(),s.cluster.toLowerCase());

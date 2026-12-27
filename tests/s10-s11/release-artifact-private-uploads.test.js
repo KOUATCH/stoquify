@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { prepare, verify, filesUnder } = require('../../scripts/release-artifact.cjs');
+const { prepare, verify, filesUnder, siteRuntime } = require('../../scripts/release-artifact.cjs');
 
 // Filesystem fixtures only: injected build/source identity, no Next/env/DB imports.
 let base, root, destination;
@@ -42,18 +42,52 @@ afterEach(() => {
   fs.rmSync(base, { recursive: true, force: true });
 });
 
-test('packs legacy bytes privately with a source mapping, retains originals and ordinary public assets', async () => {
+function localBuild() {
+  output();
+  write('.next/static/fixture-build/_ssgManifest.js', 'test');
+  write('.next/standalone/.next-phase9-pilot/BUILD_ID', 'fixture-build');
+  write('.next/standalone/.next-phase9-pilot/server/app-paths-manifest.json', '{}');
+  fs.renameSync(path.join(root, '.next'), path.join(root, '.next-phase9-pilot'));
+  return path.join(root, '.next-phase9-pilot', 'site-preview');
+}
+
+test('local preview uses release exclusions, verifies every byte and cannot authorize promotion', () => {
+  const alias = privateAliasFixture();
+  const dir = localBuild();
+  const result = siteRuntime(root);
+  expect(result.liveRelease).toBe('HOLD');
+  expect(siteRuntime(root, result.sha256)).toEqual(result);
+  expect(() => siteRuntime(root)).toThrow('new');
+  expect(() => siteRuntime(root, '0'.repeat(64))).toThrow('digest mismatch');
+  expect(() => verify(root, dir, result.sha256, { sourceIdentity })).toThrow();
+  expect(fs.existsSync(path.join(dir, 'artifact.json'))).toBe(false);
+  expect(filesUnder(dir).some(file => file.sha256 === alias.sha256)).toBe(false);
+  fs.appendFileSync(path.join(dir, 'runtime/server.js'), 'tampered');
+  expect(() => siteRuntime(root, result.sha256)).toThrow('runtime changed');
+});
+
+test('preview refuses a misbound build or credential file before any copying', () => {
+  const dir = localBuild();
+  write('.next-phase9-pilot/standalone/.next-phase9-pilot/BUILD_ID', 'other');
+  expect(() => siteRuntime(root)).toThrow('Incomplete site build');
+  write('.next-phase9-pilot/standalone/.env', 'fictional');
+  expect(() => siteRuntime(root)).toThrow('Secret-shaped');
+  expect(fs.existsSync(dir)).toBe(false);
+});
+
+test('excludes legacy media and its paths from v3, retaining originals and ordinary public assets', async () => {
   const result = await seal(() => write('public/uploads/org_A/photo.JPG'));
   const manifest = check(result);
-  expect(manifest.version).toBe(2);
-  expect(manifest.legacyUploads).toEqual([{ source: 'public/uploads/org_A/photo.JPG', destination: 'runtime/.private/uploads/org_A/photo.JPG', sha256: digest(sentinel) }]);
+  expect(manifest.version).toBe(3);
+  expect(JSON.stringify(manifest)).not.toMatch(/org_A|photo\.JPG|legacyUploads|\.private/);
+  expect(manifest.files.some(file => file.sha256 === digest(sentinel))).toBe(false);
   expect(fs.readFileSync(path.join(root, 'public/uploads/org_A/photo.JPG'))).toEqual(sentinel);
-  expect(fs.readFileSync(path.join(destination, 'runtime/.private/uploads/org_A/photo.JPG'))).toEqual(sentinel);
   expect(fs.existsSync(path.join(destination, 'runtime/public/uploads'))).toBe(false);
+  expect(fs.existsSync(path.join(destination, 'runtime/.private'))).toBe(false);
   expect(fs.readFileSync(path.join(destination, 'runtime/public/favicon.ico'), 'utf8')).toBe('icon');
 });
 
-test('deduplicates matching legacy copies from public and traced standalone paths regardless of public/uploads case', async () => {
+test('excludes matching legacy copies from public and traced standalone paths regardless of case', async () => {
   const result = await seal(() => {
     write('public/UPLOADS/org_A/photo.png');
     write('.next/standalone/Public/Uploads/org_A/photo.png');
@@ -61,10 +95,8 @@ test('deduplicates matching legacy copies from public and traced standalone path
     write('.next/standalone/.private/uploads/org_A/photo.png');
   });
   const manifest = check(result);
-  expect(manifest.legacyUploads).toHaveLength(1);
-  expect(manifest.files.filter(file => file.path.toLowerCase().includes('/uploads/'))).toEqual([
-    { path: 'runtime/.private/uploads/org_A/photo.png', sha256: digest(sentinel) },
-  ]);
+  expect(manifest.files.filter(file => file.path.toLowerCase().includes('/uploads/'))).toEqual([]);
+  expect(manifest.files.some(file => file.sha256 === digest(sentinel))).toBe(false);
 });
 
 test.each(['changed-bytes', 'orphan', 'case-alias'])('refuses %s traced legacy duplicates before writing the artifact', async mode => {
@@ -117,16 +149,15 @@ test.each(['runtime/public/uploads/org_A/photo.png', 'runtime/Public/UPLOADS/org
   expect(() => check(changed)).toThrow(/Public legacy|Ambiguous artifact path case/);
 });
 
-test.each(['missing-map', 'wrong-hash', 'unsafe-source', 'unsafe-destination', 'wrong-destination'])('verification rejects %s even with a fresh manifest digest', async mode => {
+test.each(['missing', 'changed', 'mapping', 'downgrade'])('verification refuses a %s media exclusion proof even when resealed', async mode => {
   await seal(() => write('public/uploads/org_A/photo.png'));
   const changed = reseal(manifest => {
-    if (mode === 'missing-map') delete manifest.legacyUploads;
-    if (mode === 'wrong-hash') manifest.legacyUploads[0].sha256 = 'b'.repeat(64);
-    if (mode === 'unsafe-source') manifest.legacyUploads[0].source = '../outside/photo.png';
-    if (mode === 'unsafe-destination') manifest.legacyUploads[0].destination = 'C:/outside/photo.png';
-    if (mode === 'wrong-destination') manifest.legacyUploads[0].destination = 'runtime/.private/uploads/org_B/photo.png';
+    if (mode === 'missing') delete manifest.excludedUploadsSha256;
+    if (mode === 'changed') manifest.excludedUploadsSha256 = 'b'.repeat(64);
+    if (mode === 'mapping') manifest.legacyUploads = [{ source: '../outside/photo.png' }];
+    if (mode === 'downgrade') manifest.version = 2;
   });
-  expect(() => check(changed)).toThrow(/mapping|digest|Unsafe artifact path/);
+  expect(() => check(changed)).toThrow(/mapping|legacy upload/i);
 });
 
 test('ignored original-source byte drift invalidates the independent legacy mapping', async () => {
@@ -158,11 +189,13 @@ test('verification refuses a renamed known-private copy even with an updated fil
   expect(() => check(changed)).toThrow('Legacy upload bytes outside private mapping');
 });
 
-test('missing private file cannot pass by resealing only the files array', async () => {
+test.each(['runtime/.private/uploads/org_A/photo.png', 'runtime/nested/.PRIVATE/invoice.pdf'])('verification rejects private files reintroduced at %s even after resealing', async relative => {
   await seal(() => write('public/uploads/org_A/photo.png'));
-  fs.unlinkSync(path.join(destination, 'runtime/.private/uploads/org_A/photo.png'));
+  const target = path.join(destination, relative);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, sentinel);
   const changed = reseal(manifest => { manifest.files = filesUnder(destination).filter(file => file.path !== 'artifact.json'); });
-  expect(() => check(changed)).toThrow('Legacy upload private files/mapping mismatch');
+  expect(() => check(changed)).toThrow('Private files are forbidden');
 });
 
 test('historical v1 is accepted only without any legacy uploads', async () => {
@@ -170,7 +203,7 @@ test('historical v1 is accepted only without any legacy uploads', async () => {
   const old = reseal(manifest => { manifest.version = 1; delete manifest.legacyUploads; });
   expect(check(old).version).toBe(1);
   write('public/uploads/org_A/photo.png');
-  expect(() => check(old)).toThrow('Legacy uploads require artifact manifest v2');
+  expect(() => check(old)).toThrow('Rebuild legacy upload artifacts');
 });
 
 test('historical v1 public upload artifact is rejected even with matching sealed bytes', async () => {
@@ -195,28 +228,33 @@ function privateAliasFixture() {
   return alias;
 }
 
-test('excludes approved private aliases and their traced copies while retaining original bytes and private mapping', async () => {
+test('excludes approved aliases and their traced copies, including tracked source paths', async () => {
   const alias = privateAliasFixture();
   write('.next/standalone/public/images/approved.png');
   write('.next/standalone/nested/project/public/images/approved.png');
-  const manifest = check(await seal());
-  expect(manifest.privateUploadAliases).toEqual([{ ...alias, destination: 'runtime/.private/uploads/org_A/photo.png' }]);
-  expect(manifest.files.filter(file => file.sha256 === digest(sentinel))).toEqual([
-    { path: 'runtime/.private/uploads/org_A/photo.png', sha256: digest(sentinel) },
-  ]);
+  const identity = () => [...sourceIdentity(), { path: alias.source, sha256: alias.sha256 }];
+  const result = await prepare(root, destination, { sourceIdentity: identity, env: {}, runScript: async () => output() });
+  const manifest = verify(root, destination, result.sha256, { sourceIdentity: identity });
+  expect(JSON.stringify(manifest)).not.toContain(alias.source);
+  expect(JSON.stringify(manifest)).not.toContain(alias.sha256);
+  expect(manifest.files.filter(file => file.sha256 === digest(sentinel))).toEqual([]);
   expect(fs.readFileSync(path.join(root, alias.source))).toEqual(sentinel);
   expect(fs.readFileSync(path.join(root, alias.uploadSource))).toEqual(sentinel);
-  expect(fs.readFileSync(path.join(destination, 'runtime/.private/uploads/org_A/photo.png'))).toEqual(sentinel);
-  expect(fs.existsSync(path.join(destination, 'runtime/public/images/approved.png'))).toBe(false);
-  expect(fs.readFileSync(path.join(destination, 'runtime/public/favicon.ico'), 'utf8')).toBe('icon');
+  expect(fs.existsSync(path.join(destination, 'runtime/.private'))).toBe(false);
 });
 
-test.each(['wrong-hash', 'missing-source', 'missing-upload', 'source-case', 'upload-case', 'duplicate', 'unsafe', 'upload-overlap', 'extra-key'])('refuses private alias policy %s before invoking build', async mode => {
+test('a clean checkout without ignored originals still excludes tracked private aliases', async () => {
+  const alias = privateAliasFixture();
+  fs.unlinkSync(path.join(root, alias.uploadSource));
+  const manifest = check(await seal());
+  expect(manifest.files.some(file => file.sha256 === digest(sentinel))).toBe(false);
+});
+
+test.each(['wrong-hash', 'missing-source', 'source-case', 'upload-case', 'duplicate', 'unsafe', 'upload-overlap', 'extra-key'])('refuses private alias policy %s before invoking build', async mode => {
   const alias = privateAliasFixture();
   const policy = [alias];
   if (mode === 'wrong-hash') alias.sha256 = 'b'.repeat(64);
   if (mode === 'missing-source') fs.unlinkSync(path.join(root, alias.source));
-  if (mode === 'missing-upload') fs.unlinkSync(path.join(root, alias.uploadSource));
   if (mode === 'source-case') alias.source = 'public/images/Approved.png';
   if (mode === 'upload-case') alias.uploadSource = 'public/uploads/org_a/photo.png';
   if (mode === 'duplicate') policy.push({ ...alias });
@@ -260,18 +298,24 @@ test.each(['source', 'upload'])('refuses private alias %s byte drift during the 
   expect(fs.existsSync(destination)).toBe(false);
 });
 
-test.each(['missing', 'empty', 'hash', 'source', 'upload', 'destination', 'extra'])('verification refuses private alias mapping %s with a freshly sealed manifest digest', async mode => {
+test.each(['missing', 'hash', 'mapping'])('verification refuses alias policy %s with a refreshed manifest digest', async mode => {
   privateAliasFixture(); await seal();
   const changed = reseal(manifest => {
-    if (mode === 'missing') delete manifest.privateUploadAliases;
-    if (mode === 'empty') manifest.privateUploadAliases = [];
-    if (mode === 'hash') manifest.privateUploadAliases[0].sha256 = 'b'.repeat(64);
-    if (mode === 'source') manifest.privateUploadAliases[0].source = 'public/images/other.png';
-    if (mode === 'upload') manifest.privateUploadAliases[0].uploadSource = 'public/uploads/org_B/photo.png';
-    if (mode === 'destination') manifest.privateUploadAliases[0].destination = 'runtime/.private/uploads/org_B/photo.png';
-    if (mode === 'extra') manifest.privateUploadAliases.push({ ...manifest.privateUploadAliases[0] });
+    if (mode === 'missing') delete manifest.aliasPolicySha256;
+    if (mode === 'hash') manifest.aliasPolicySha256 = 'b'.repeat(64);
+    if (mode === 'mapping') manifest.privateUploadAliases = [];
   });
-  expect(() => check(changed)).toThrow('Private upload alias mapping mismatch');
+  expect(() => check(changed)).toThrow(/Private upload alias|Private mappings/);
+});
+
+test.each(['.ENV.production', '.env.local', 'signing.P12', 'backup.dump', '.npmrc', '.private/report.pdf'])('refuses sensitive input %s before creating a destination', async relative => {
+  await expect(seal(() => write('.next/standalone/' + relative))).rejects.toThrow(/Secret-shaped|Private directory/);
+  expect(fs.existsSync(destination)).toBe(false);
+});
+
+test.each(['.env', '.env.local', '.private/uploads/org_A/document.png', '.private/evidence/receipt.pdf'])('refuses a renamed whole-file copy of %s', async original => {
+  await expect(seal(() => { write(original); write('.next/static/cache/image.png'); })).rejects.toThrow(/outside private mapping/);
+  expect(fs.existsSync(destination)).toBe(false);
 });
 
 test.each(['runtime/public/images/approved.png', 'runtime/nested/project/public/images/approved.png', 'runtime/public/images/Approved.png'])('verification forbids private alias public path %s even with changed bytes and refreshed inventory/digest', async relative => {

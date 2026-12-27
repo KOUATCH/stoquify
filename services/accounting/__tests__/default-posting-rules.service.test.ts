@@ -5,15 +5,18 @@ import {
   PostingRuleLineSide,
 } from "@prisma/client";
 
-import { BusinessRuleError } from "@/services/_shared/action-errors";
+import { db } from "@/prisma/db";
+import { BusinessRuleError, ConflictError } from "@/services/_shared/action-errors";
 
 jest.mock("@/prisma/db", () => ({
   db: {
+    $transaction: jest.fn(),
     chartOfAccount: { findMany: jest.fn() },
     ledgerAuditEvent: { create: jest.fn() },
     postingRule: {
       create: jest.fn(),
       findFirst: jest.fn(),
+      findMany: jest.fn(),
     },
   },
 }));
@@ -25,6 +28,8 @@ import {
   ensureDefaultPOSPostingRules,
   getDefaultDeliveryOrderPostingRuleTemplates,
   getDefaultPostingRuleTemplates,
+  installAccountingSetupPostingRuleDefaults,
+  listAccountingSetupPostingRuleDefaults,
 } from "../default-posting-rules.service";
 
 const mockTx = {
@@ -33,6 +38,7 @@ const mockTx = {
   postingRule: {
     create: jest.fn(),
     findFirst: jest.fn(),
+    findMany: jest.fn(),
   },
 };
 
@@ -99,6 +105,58 @@ function resolveMappedAccounts(mappingKeys: string[], missing: string[] = []) {
       !missing.includes(account.mappingKey),
   );
 }
+
+describe("reviewed Accounting Setup defaults", () => {
+  const reviewRules = jest.mocked(db.postingRule.findMany);
+  const transaction = db.$transaction as jest.Mock;
+  const adjustmentCode = "INVENTORY-ADJUSTMENT";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    transaction.mockImplementation(async (callback) => callback(mockTx));
+    mockTx.postingRule.findMany.mockResolvedValue([]);
+    mockTx.chartOfAccount.findMany.mockImplementation(async ({ where }) => resolveMappedAccounts(where.mappingKey.in));
+    mockTx.postingRule.create.mockImplementation(async ({ data }) => ({ id: data.code, ...data, lines: data.lines.create }));
+    mockTx.ledgerAuditEvent.create.mockResolvedValue({ id: "audit-1" });
+  });
+
+  it("offers an inventory default when only an expired, different rule exists", async () => {
+    reviewRules.mockResolvedValue([
+      { code: "retired", sourceType: "STOCK_ADJUSTMENT", postingPurpose: "INVENTORY_ADJUSTMENT", effectiveTo: new Date(0) },
+      { code: "custom-receipt", sourceType: "GOODS_RECEIPT", postingPurpose: "GOODS_RECEIPT", effectiveTo: null },
+    ] as never);
+
+    await expect(listAccountingSetupPostingRuleDefaults("org-1")).resolves.toEqual([
+      expect.objectContaining({ code: adjustmentCode }),
+    ]);
+    expect(reviewRules).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: "org-1" }) }));
+  });
+
+  it("applies only the reviewed defaults in an audited transaction, effective at installation", async () => {
+    mockTx.postingRule.findMany.mockResolvedValue([
+      { code: "custom-receipt", sourceType: "GOODS_RECEIPT", postingPurpose: "GOODS_RECEIPT", effectiveTo: null },
+    ]);
+
+    await expect(installAccountingSetupPostingRuleDefaults("org-1", "actor-1", [adjustmentCode])).resolves.toEqual([adjustmentCode]);
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "Serializable" });
+    expect(mockTx.postingRule.create).toHaveBeenCalledTimes(1);
+    expect(mockTx.postingRule.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ code: adjustmentCode, organizationId: "org-1", effectiveFrom: expect.any(Date) }),
+    }));
+    expect(mockTx.ledgerAuditEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ organizationId: "org-1", actorId: "actor-1", action: "DEFAULT_POSTING_RULE_ENSURE" }),
+    });
+  });
+
+  it("rejects stale review if an existing rule already uses the default code", async () => {
+    mockTx.postingRule.findMany.mockResolvedValue([
+      { code: adjustmentCode, sourceType: "STOCK_ADJUSTMENT", postingPurpose: "INVENTORY_ADJUSTMENT", effectiveTo: new Date(0) },
+    ]);
+
+    await expect(installAccountingSetupPostingRuleDefaults("org-1", "actor-1", [adjustmentCode])).rejects.toBeInstanceOf(ConflictError);
+    expect(mockTx.postingRule.create).not.toHaveBeenCalled();
+  });
+});
 
 describe("default POS posting rules", () => {
   beforeEach(() => {

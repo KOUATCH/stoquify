@@ -39,6 +39,15 @@ it("does not read local records without current transaction access", () => {
   render(<LocalOfflineRecovery {...props} canRead={false} />)
   expect(inspect).not.toHaveBeenCalled()
 })
+it("opens and focuses the explicit recovery target even when the selected register has no retained evidence", async () => {
+  inspect.mockResolvedValue([])
+  render(<LocalOfflineRecovery {...props} compact hideEmpty focusForNavigation />)
+
+  expect(await screen.findByText(/No pending evidence found/)).toBeVisible()
+  await waitFor(() => expect(screen.getByRole("region", { name: "Offline evidence on this browser" })).toHaveFocus())
+  expect(inspect).toHaveBeenCalledWith({ organizationKey: "org", locationId: "location", terminalId: "terminal" })
+  expect(flush).not.toHaveBeenCalled()
+})
 it("distinguishes a loading session from a known different session", async () => {
   render(<LocalOfflineRecovery {...props} sessionId={undefined} />)
   expect(await screen.findByText(/Waiting for the original cashier session/)).toBeInTheDocument()

@@ -358,8 +358,12 @@ export function CustomerStatementWorkflow({
               <p className="mt-1 text-sm">{tr("Version", "Version")} {snapshot.version} · {snapshot.itemCount} {tr("open items", "éléments ouverts")}</p>
             </div>
             <div className="text-right">
-              <p className="text-xs font-bold uppercase">{tr("Closing balance", "Solde de clôture")}</p>
+              <p className="text-xs font-bold uppercase">{snapshot.customerCredit ? tr("Open invoice balance", "Solde des factures") : tr("Closing balance", "Solde de clôture")}</p>
               <p className="text-2xl font-black">{snapshot.closingBalance} {snapshot.currency}</p>
+              {snapshot.customerCredit && <dl className="mt-2 text-sm tabular-nums">
+                <dt>{tr("Available customer credit", "Crédit client disponible")}</dt><dd>{snapshot.customerCredit.closing} {snapshot.currency}</dd>
+                <dt>{tr("Net customer balance", "Solde client net")}</dt><dd>{snapshot.customerCredit.netCustomerBalance} {snapshot.currency}</dd>
+              </dl>}
             </div>
           </div>
           <div className="mt-4 grid gap-2 text-xs text-[var(--dash-text-soft)] sm:grid-cols-2">

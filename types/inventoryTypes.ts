@@ -1,3 +1,4 @@
+import type { SiteShortage } from "@/services/inventory/site-shortage"
 // ===== ENUMS =====
 export enum TransactionType {
   // Inbound transactions
@@ -38,6 +39,8 @@ export enum TransactionReferenceType {
 
 export enum SerialStatus {
   AVAILABLE = "AVAILABLE",
+  IN_TRANSIT = "IN_TRANSIT",
+  WRITTEN_OFF = "WRITTEN_OFF",
   RESERVED = "RESERVED",
   SOLD = "SOLD",
   DAMAGED = "DAMAGED",
@@ -192,6 +195,7 @@ export interface SerialNumber {
   status: SerialStatus
   itemId: string
   locationId?: string | null
+  inTransitTransferLineId?: string | null
   batchNumber?: string | null
   expiryDate?: Date | null
   notes?: string | null
@@ -282,6 +286,7 @@ export interface ItemWithRelations extends Item {
 }
 
 export interface InventoryLevelWithRelations extends InventoryLevel {
+  shortage?: SiteShortage
   item?: {
     id: string
     name: string
@@ -435,6 +440,8 @@ export interface ReserveInventoryRequest {
 
 // ===== FILTER TYPES =====
 export interface InventoryFilters {
+  page?: number
+  pageSize?: number
   transferEligible?: boolean
   locationId?: string
   categoryId?: string

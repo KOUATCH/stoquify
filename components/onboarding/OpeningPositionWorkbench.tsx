@@ -82,7 +82,8 @@ function OpeningForm({ clientOrganizationId, locale }: Props) {
   useEffect(() => {
     const clear = () => { if (document.hidden) { epoch.current++; setWorkspace(null); setSource(null); setControls(null); setMappings(emptyMappings()); setConclusion(""); setPending(null); setPassword(""); setFresh(false); setBusy(false); setMessage(""); files.current?.querySelectorAll("input").forEach(input => input.value = "") } }
     document.addEventListener("visibilitychange", clear)
-    return () => { epoch.current++; document.removeEventListener("visibilitychange", clear) }
+    const invalidate = () => { epoch.current++; document.removeEventListener("visibilitychange", clear) }
+    return invalidate
   }, [])
   useEffect(() => { if (message) notice.current?.focus() }, [message])
   async function load() {

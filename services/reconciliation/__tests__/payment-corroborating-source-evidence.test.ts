@@ -17,7 +17,8 @@ beforeEach(() => {
   payment = { id: "payment", state: "CONFIRMED", amount, providerTransactionId: "txn", providerReference: "ref", currencyCode: "XAF", direction: "INBOUND", occurredAt: now }
   match = { id: "match", paymentTransactionId: "payment", providerEventId: "event", statementLineId: null, reconciliationRunId: "run", status: "AUTO_MATCHED", amountMatched: amount, currencyCode: "XAF", matchedById: "matcher" }
   line = { id: "line", providerTransactionId: "txn", providerReference: "ref", amount, currencyCode: "XAF", direction: "CREDIT", occurredAt: now, status: "UNMATCHED", statementFileId: "file", fingerprint: "fingerprint" }
-  event = { ...payment, id: "event", status: "VERIFIED", signatureValid: true, rawPayloadHash: "payload" }
+  event = { ...payment, id: "event", eventType: "PAYMENT_SUCCEEDED", providerAccount: { providerCode: "mtn-momo" },
+    status: "VERIFIED", signatureValid: true, rawPayloadHash: "payload" }
   file = { id: "file", status: "IMPORTED", fileHash: "file-hash" }
   current = { exception: { id: "exception", type: "MANUAL_REVIEW_REQUIRED", evidence: { rule: "ADDITIONAL_EVIDENCE_FOR_RETAINED_SOURCE" }, paymentTransactionId: null, statementLineId: "line", providerEventId: null, correlationId: "recovery" },
     item: { id: "item", providerAccountId: "provider", status: "OPEN", postedAt: null, ledgerPostingBatchId: null, amount, currencyCode: "XAF", direction: "INBOUND" },
@@ -35,7 +36,33 @@ it("binds an exact corroborating statement to the original full allocation and i
   expect(result.sourceReview).toMatchObject({ kind: "CORROBORATING_SOURCE_V1", sourceId: "line", matchId: "match", paymentId: "payment", amount: "100.25", excludedApproverIds: ["maker", "matcher", "recovery-actor"] })
   expect(loadAdditionalSourcesReceiptInTx).toHaveBeenCalledWith(tx, "org", "run", "recovery")
   expect(tx.statementFile.findFirst).toHaveBeenCalledWith({ where: { id: "file", organizationId: "org", providerAccountId: "provider" } })
+  expect(tx.providerEvent.findFirst).toHaveBeenCalledWith({
+    where: { id: "event", organizationId: "org", providerAccountId: "provider", providerAccount: { organizationId: "org" } },
+    include: { providerAccount: { select: { providerCode: true } } },
+  })
   expect(tx.paymentTransaction.findMany).toHaveBeenCalledWith({ where: { organizationId: "org", providerAccountId: "provider", providerTransactionId: { equals: "txn", mode: "insensitive" } } })
+})
+
+it("rejects conflicting external references even when the internal reference is missing", async () => {
+  payment.providerReference = null
+  await expect(load()).resolves.toMatchObject({ sourceReview: { matchId: "match" } })
+  event.providerReference = "other"
+  await expect(load()).rejects.toMatchObject({ code: "REVIEW_REQUIRED" })
+})
+
+it.each(["original", "additional"])("requires provider-specific success on the %s event", async kind => {
+  if (kind === "additional") {
+    Object.assign(current.exception, { providerEventId: "event", statementLineId: null })
+    Object.assign(match, { providerEventId: null, statementLineId: "line" })
+    jest.mocked(loadAdditionalSourcesReceiptInTx).mockResolvedValue({ row: { payloadHash: "recovery-hash" },
+      data: { actorId: "recovery-actor", additions: { statementLineIds: [], providerEventIds: ["event"] } } } as never)
+  }
+  await expect(load()).resolves.toMatchObject({ sourceReview: { matchId: "match" } })
+  event.eventType = "PAYMENT_FAILED"
+  await expect(load()).rejects.toMatchObject({ code: "REVIEW_REQUIRED" })
+  event.eventType = "PAYMENT_SUCCEEDED"
+  event.providerAccount.providerCode = "other"
+  await expect(load()).rejects.toMatchObject({ code: "REVIEW_REQUIRED" })
 })
 
 it.each(["amount", "currency", "direction", "reference", "transaction", "date", "file", "signature", "retained-amount", "retained-reference", "payment-state", "missing-payment-date", "partial", "ambiguous-payment", "multiple-matches", "foreign-run", "already-matched", "other-exception", "posted", "posting-history", "unsupported-rule", "dual-source", "unproven-recovery"])("keeps %s evidence in investigation", async kind => {

@@ -12,6 +12,7 @@ import {
 } from "@prisma/client";
 
 import { db } from "@/prisma/db";
+import { quarantineValueSelection, siteCarryingValue } from "@/services/inventory/site-carrying-value";
 import type { EvidenceGrade } from "@/services/evidence/evidence-contracts";
 import type {
   BranchOperatingMetrics,
@@ -188,7 +189,7 @@ export async function getBranchOperatingSnapshot(
         locationId: scope.locationId,
         item: { organizationId: scope.organizationId, deletedAt: null },
       },
-      _sum: { totalValue: true },
+      _sum: { totalValue: true, ...quarantineValueSelection },
     }),
     db.inventoryTransaction.count({
       where: {
@@ -356,7 +357,7 @@ export async function getBranchOperatingSnapshot(
     completedSalesCount,
     completedSalesRevenue,
     cashCollected: toNumber(cashCollected._sum.amount),
-    inventoryValue: toNumber(inventoryValue._sum.totalValue),
+    inventoryValue: siteCarryingValue(inventoryValue._sum),
     inventoryTransactionCount,
     pendingPurchaseOrderCount,
     overduePurchaseOrderCount: location ? overduePurchaseOrderCount : null,

@@ -73,7 +73,7 @@ export async function observeModulePreparationInTx(tx: Prisma.TransactionClient,
     ])
     const ready = Boolean(settings?.accountingEnabled && settings.setupStatus === "READY" && issues.length === 0)
     // Persist only counts/hash and stable issue summaries, never chart balances.
-    observations.push(observation("accounting", "accounting-foundation", ready, "ACCOUNTING_SETUP_REQUIRED", "/dashboard/accounting/settings", {
+    observations.push(observation("accounting", "accounting-foundation", ready, "ACCOUNTING_SETUP_REQUIRED", "/dashboard/accounting/setup", {
       settingsEnabled: settings?.accountingEnabled ?? false, settingsStatus: settings?.setupStatus ?? "MISSING",
       sourceHash: lifecycleEvidenceHash({ settings, accounts, journals, periods, rules, lines }), issueCount: issues.length,
       issues: issues.slice(0, 40), scope: "current accounting setup; domain operation checks still apply",
@@ -92,7 +92,7 @@ export async function observeModulePreparationInTx(tx: Prisma.TransactionClient,
       const accounts = await tx.chartOfAccount.count({ where: { organizationId, id: { in: [...new Set([provider.settlementLedgerAccountId!, provider.suspenseLedgerAccountId!])] }, isActive: true, deletedAt: null, children: { none: {} } } })
       if (accounts === new Set([provider.settlementLedgerAccountId, provider.suspenseLedgerAccountId]).size) readyProviders.push(provider.id)
     }
-    observations.push(observation("payment_reconciliation", "provider-foundation", readyProviders.length > 0, "PROVIDER_SETUP_REQUIRED", "/dashboard/finance/reconciliation", {
+    observations.push(observation("payment_reconciliation", "provider-foundation", readyProviders.length > 0, "PROVIDER_SETUP_REQUIRED", "/dashboard/settings/modules/provider-setup", {
       providerCount: providers.length, readyProviderCount: readyProviders.length, sourceHash: lifecycleEvidenceHash(providers),
       scope: "at least one currently approved provider account; each reconciliation rechecks its selected account",
     }, now))

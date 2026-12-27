@@ -1,4 +1,5 @@
 import SupplierManagementDashboard from "@/components/suppliers/SupplierManagementDashboard"
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
 import { routeByKey, withPurchasesSurfaceAccess } from "../../purchases-route-access"
 
 export const metadata = {
@@ -31,6 +32,7 @@ export default async function CreatePurchaseSupplierPage({
               organizationId={context.orgId}
               locale={locale}
               basePath={basePath}
+              canReadSuppliers={hasRbacPermission(context.permissions, "purchases.suppliers.read")}
               canExport={context.isSuperUser || context.permissions.includes("reports.export")}
               canExportSensitive={context.isSuperUser}
               initialAction="create"

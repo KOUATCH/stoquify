@@ -17,9 +17,9 @@ const decimal = (value: string) => new Prisma.Decimal(value)
 
 function fixture() {
   return {
-    id: "document-1", organizationId: "org-1", customerId: "customer-1",
-    sourceSalesOrderId: "sale-1",
-    sourceSalesOrder: { id: "sale-1", organizationId: "org-1", customerId: "customer-1" },
+    id: "document-1", organizationId: "org-1", organization: { currency: "XAF" }, customerId: "customer-1",
+    sourceSalesOrderId: "sale-1", version: 1,
+    sourceSalesOrder: { id: "sale-1", organizationId: "org-1", customerId: "customer-1", _count: { customerReceivableDocuments: 1 } },
     documentNumber: "AR-1", currency: "XAF", totalAmount: decimal("100"),
     documentHash: "private-document-hash", customerSnapshot: { email: "private@example.test" },
     lifecycleStates: [{ organizationId: "org-1", documentId: "document-1", status: "PARTIALLY_PAID", paidAmount: decimal("40"), unpaidAmount: decimal("60") }],
@@ -87,7 +87,8 @@ describe("customer settlement workbench bounded read", () => {
     expect(mockClient.customerReceivableDocument.findFirst).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: "document-1", organizationId: "org-1", customerId: "customer-1", customer: { organizationId: "org-1" } },
     }))
-    const allocationScope = { organizationId: "org-1", OR: [{ customerReceivableDocumentId: "document-1" }, { salesOrderId: "sale-1" }] }
+    const allocationScope = { organizationId: "org-1", OR: [{ customerReceivableDocumentId: "document-1" }, { customerReceivableDocumentId: null, salesOrderId: "sale-1",
+      salesOrder: { is: { organizationId: "org-1", customerId: "customer-1", customerReceivableDocuments: { none: { organizationId: "org-1", version: 1, id: { not: "document-1" } } } } } }] }
     expect(mockClient.customerSettlement.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { organizationId: "org-1", customerId: "customer-1", allocations: { some: allocationScope } },
       select: expect.objectContaining({ allocations: expect.objectContaining({ where: allocationScope }) }),
@@ -102,6 +103,30 @@ describe("customer settlement workbench bounded read", () => {
     expect(mockClient.paymentTransaction.findMany).not.toHaveBeenCalled()
   })
 
+  it("pages from the last inspected receipt and matches bank or provider references in the same organization", async () => {
+    providerReceipts = Array.from({ length: 51 }, (_, index) => ({ ...providerReceiptFixture(), id: "receipt-" + index }))
+    const first = await read()
+    expect(first.providerReceipts).toHaveLength(50)
+    expect(first.nextReceiptPage).toEqual({ occurredAt: "2026-11-08T08:00:00.000Z", id: "receipt-49" })
+    await getCustomerSettlementWorkbench({ ...input, receiptLookup: { search: "TARGET", after: first.nextReceiptPage } },
+      context, mockClient as unknown as typeof db)
+    const where = mockClient.paymentTransaction.findMany.mock.lastCall![0].where
+    expect(where.organizationId).toBe(context.organizationId)
+    expect(where.AND[0].OR).toContainEqual({ providerAuthorityEvent: { is: { organizationId: context.organizationId,
+      providerReference: { contains: "TARGET", mode: "insensitive" } } } })
+    expect(where.AND[1].OR).toContainEqual({ occurredAt: providerReceipts[49].occurredAt, id: { lt: "receipt-49" } })
+  })
+
+  it("includes a larger receipt for allocation across invoices only when the collector opens that preview", async () => {
+    const receipt = providerReceiptFixture()
+    receipt.amount = receipt.providerAuthorityEvent.amount = decimal("90")
+    providerReceipts = [receipt]
+    expect((await read()).providerReceipts).toEqual([])
+    const result = await getCustomerSettlementWorkbench({ ...input, receiptLookup: { wholeReceipt: true } }, context, mockClient as unknown as typeof db)
+    expect(result.providerReceipts.map(row => row.amount)).toEqual(["90.00"])
+    expect(mockClient.paymentTransaction.findMany.mock.lastCall![0].where.amount).toEqual({ gt: 0 })
+  })
+
   it("blocks self-reversal and already reversed settlements", async () => {
     settlements[0].receivedById = context.actorUserId
     expect((await read()).settlements[0].canReverse).toBe(false)
@@ -113,6 +138,16 @@ describe("customer settlement workbench bounded read", () => {
   it.each(["DRAFT", "PAID", "CANCELLED", "VOIDED"])("does not offer collection for lifecycle status %s", async status => {
     document.lifecycleStates[0].status = status
     expect((await read()).canCollect).toBe(false)
+  })
+
+  it("keeps foreign-currency invoice history readable and its collection action unavailable", async () => {
+    document.currency = "USD"
+    settlements[0].currency = "USD"
+    const result = await read()
+    expect(result.document.currency).toBe("USD")
+    expect(result.settlements[0].allocatedAmount).toBe("40.00")
+    expect(result.canCollect).toBe(false)
+    expect(mockClient.paymentTransaction.findMany).not.toHaveBeenCalled()
   })
 
   it("does not offer collection for a zero remaining balance", async () => {
@@ -172,6 +207,28 @@ describe("customer settlement workbench bounded read", () => {
     await expect(read()).rejects.toThrow("allocation scope does not match")
   })
 
+  it("never uses an order link to override an explicit sibling invoice", async () => {
+    settlements[0].allocations[0].customerReceivableDocumentId = "sibling-document"
+    await expect(read()).rejects.toThrow("allocation scope does not match")
+  })
+
+  it("keeps legacy order-only history while the invoice is uniquely attributable", async () => {
+    Object.assign(settlements[0].allocations[0], { customerReceivableDocumentId: null })
+    expect((await read()).settlements[0].allocatedAmount).toBe("40.00")
+    document.sourceSalesOrder._count.customerReceivableDocuments = 2
+    await expect(read()).rejects.toThrow("allocation scope does not match")
+    expect(mockClient.customerSettlement.findMany.mock.calls[1][0].where.allocations.some.OR)
+      .toEqual([{ customerReceivableDocumentId: "document-1" }])
+  })
+
+  it("keeps an unlinked legacy payment on its original invoice version", async () => {
+    document.version = 2
+    Object.assign(settlements[0].allocations[0], { customerReceivableDocumentId: null })
+    await expect(read()).rejects.toThrow("allocation scope does not match")
+    expect(mockClient.customerSettlement.findMany.mock.calls[0][0].where.allocations.some.OR)
+      .toEqual([{ customerReceivableDocumentId: "document-1" }])
+  })
+
   it("rejects forged client amounts or source-order identifiers before any read", async () => {
     await expect(getCustomerSettlementWorkbench({ ...input, salesOrderId: "sale-other", openAmount: "9000" } as typeof input, context, mockClient as unknown as typeof db)).rejects.toThrow()
     expect(mockClient.customerReceivableDocument.findFirst).not.toHaveBeenCalled()
@@ -184,7 +241,7 @@ describe("customer settlement workbench bounded read", () => {
     expect(JSON.stringify(result)).not.toMatch(/private-provider|provider-1|event-1|BANK-TXN-1/)
     expect(mockClient.paymentTransaction.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ organizationId: "org-1", direction: "INBOUND", state: { in: ["CONFIRMED", "SETTLED"] }, legacyPaymentId: null, ledgerPostingBatchId: null,
-        currencyCode: "XAF", amount: { gt: 0, lte: decimal("60") } }), take: 50,
+        currencyCode: "XAF", amount: { gt: 0, lte: decimal("60") } }), take: 51,
       select: expect.not.objectContaining({ metadata: true, payloadHash: true }),
     }))
     expect(result).toEqual(JSON.parse(JSON.stringify(result)))

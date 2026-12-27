@@ -100,7 +100,7 @@ function harness(options: {
   }
   const tx = {
     customerReceivableDocument: {
-      findFirst: jest.fn().mockResolvedValue(options.existingDocument ?? null),
+      findMany: jest.fn().mockResolvedValue(options.existingDocument ? [options.existingDocument] : []),
       create: jest.fn().mockImplementation(async ({ data }) => ({
         ...createdDocument,
         ...data,
@@ -273,6 +273,19 @@ describe("ensurePostedCustomerReceivableDocumentInTx", () => {
     expect(tx.salesOrder.findFirst).not.toHaveBeenCalled()
     expect(tx.customerReceivableDocument.create).not.toHaveBeenCalled()
     expect(mockRecordBusinessEventInTx).not.toHaveBeenCalled()
+  })
+
+  it("requires an explicit document when two invoices belong to the same order", async () => {
+    const { tx } = harness({})
+    tx.customerReceivableDocument.findMany.mockResolvedValueOnce([{ id: "first" }, { id: "second" }])
+    await expect(ensurePostedCustomerReceivableDocumentInTx(tx as never, {
+      organizationId: "org-1", customerId: "customer-1", salesOrderId: "sale-1", actorId: "actor-1",
+    })).rejects.toThrow("Select the receivable document")
+    expect(tx.customerReceivableDocument.findMany).toHaveBeenCalledWith({
+      where: { organizationId: "org-1", sourceSalesOrderId: "sale-1", version: 1 }, orderBy: { id: "asc" }, take: 2,
+    })
+    expect(tx.customerReceivableDocumentState.findFirst).not.toHaveBeenCalled()
+    expect(tx.customerReceivableDocument.create).not.toHaveBeenCalled()
   })
 
   it("rejects non-conserving source totals before creating immutable evidence", async () => {

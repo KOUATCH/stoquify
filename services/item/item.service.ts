@@ -1,5 +1,9 @@
 import { db } from "@/prisma/db"
 import { Prisma } from "@prisma/client"
+import { classifySiteShortage } from "@/services/inventory/site-shortage"
+import { quarantineValueSelection } from "@/services/inventory/site-carrying-value"
+import { siteShortagePolicyEnabled } from "@/services/inventory/site-shortage-feature"
+import { readableStockLocation, type StockSiteAccess } from "@/services/inventory/site-shortage-scope"
 import { claimItemPictures } from "@/services/media/picture.service"
 import type { Item as ItemModel } from "@prisma/client"
 import { itemStandardInclude } from "@/lib/item/includes"
@@ -383,11 +387,15 @@ function toInventoryPayload(
           quantityInTransit: true
           quantityOnOrder: true
           reorderPoint: true
+          reorderPointMode: true
+          location: { select: { id: true; name: true } }
           totalValue: true
+          quarantinedValue: true
         }
       }
     }
   }>,
+  policyEnabled: boolean,
 ): ItemWithInventoryLevelsPayload {
   return {
     id: row.id,
@@ -417,6 +425,11 @@ function toInventoryPayload(
     categoryId: row.categoryId,
     inventoryLevels: row.inventoryLevels.map((level) => ({
       id: level.id,
+      locationId: level.location.id,
+      locationName: level.location.name,
+      ...(policyEnabled && row.trackInventory && row.isActive && !row.isDiscontinued ? {
+        shortage: classifySiteShortage(Number(level.quantityAvailable), Number(row.reorderLevel), Number(level.reorderPoint), level.reorderPointMode),
+      } : {}),
       quantityOnHand: level.quantityOnHand.toNumber(),
       quantityReserved: level.quantityReserved.toNumber(),
       quantityAvailable: level.quantityAvailable.toNumber(),
@@ -424,6 +437,7 @@ function toInventoryPayload(
       quantityOnOrder: level.quantityOnOrder.toNumber(),
       reorderPoint: level.reorderPoint.toNumber(),
       totalValue: level.totalValue.toNumber(),
+      quarantinedValue: Number(level.quarantinedValue ?? 0),
     })),
   }
 }
@@ -561,6 +575,7 @@ export async function listItems(
             quantityOnOrder: true,
             reorderPoint: true,
             totalValue: true,
+            ...quarantineValueSelection,
           },
         },
       },
@@ -603,6 +618,7 @@ export async function listItems(
       quantityOnOrder: lvl.quantityOnOrder.toNumber(),
       reorderPoint: lvl.reorderPoint.toNumber(),
       totalValue: lvl.totalValue.toNumber(),
+      quarantinedValue: Number(lvl.quarantinedValue ?? 0),
     })),
   }))
 
@@ -906,11 +922,14 @@ export async function listActiveItemPayloads(orgId: string): Promise<ItemPayload
 
 export async function listItemsWithInventoryLevels(
   orgId: string,
-  options: { locationId?: string } = {},
+  options: { locationId?: string; site?: StockSiteAccess; itemIds?: string[]; sitePreviewLimit?: number } = {},
+  client: Pick<Prisma.TransactionClient, "item"> = db,
 ): Promise<ItemWithInventoryLevelsPayload[]> {
-  const rows = await db.item.findMany({
+  const policyEnabled = siteShortagePolicyEnabled()
+  const rows = await client.item.findMany({
     where: {
       organizationId: orgId,
+      ...(options.itemIds ? { id: { in: options.itemIds } } : {}),
       isActive: true,
       deletedAt: null,
     },
@@ -921,7 +940,11 @@ export async function listItemsWithInventoryLevels(
       brand: { select: { id: true, nameEn: true, nameFr: true } },
       category: { select: { id: true, titleEn: true, titleFr: true } },
       inventoryLevels: {
-        ...(options.locationId ? { where: { locationId: options.locationId } } : {}),
+        ...(options.sitePreviewLimit ? { take: options.sitePreviewLimit, orderBy: { locationId: "asc" as const } } : {}),
+        where: {
+          ...(options.locationId ? { locationId: options.locationId } : {}),
+          location: readableStockLocation(orgId, options.site),
+        },
         select: {
           id: true,
           quantityOnHand: true,
@@ -930,13 +953,16 @@ export async function listItemsWithInventoryLevels(
           quantityInTransit: true,
           quantityOnOrder: true,
           reorderPoint: true,
+          ...(policyEnabled ? { reorderPointMode: true } : {}),
+          location: { select: { id: true, name: true } },
           totalValue: true,
+          ...quarantineValueSelection,
         },
       },
     },
   })
 
-  return rows.map(toInventoryPayload)
+  return rows.map(row => toInventoryPayload(row, policyEnabled))
 }
 
 export async function createItem(

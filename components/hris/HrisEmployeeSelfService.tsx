@@ -18,6 +18,14 @@ type Props = {
   locale: string
 }
 
+const paymentChangeStatusCopy: Record<string, [english: string, french: string]> = {
+  REQUESTED: ["Awaiting approval", "En attente d’approbation"],
+  APPROVED: ["Approved, awaiting application", "Approuvée, en attente d’application"],
+  APPLIED: ["Applied", "Appliquée"],
+  REJECTED: ["Rejected", "Refusée"],
+  CANCELLED: ["Cancelled", "Annulée"],
+}
+
 function formatDate(value: string | null, locale = "en") {
   return value ? new Date(value).toLocaleDateString(locale) : locale === "fr" ? "Non renseigné" : "Not set"
 }
@@ -37,6 +45,8 @@ export function HrisEmployeeSelfService({ model, payslipsHref, locale }: Props) 
   const employment = model.profile.employment
   const attendance = model.attendance
   const payment = model.paymentDestination
+  const latestPaymentChange = payment?.latestChange
+  const latestPaymentChangeCopy = latestPaymentChange && paymentChangeStatusCopy[latestPaymentChange.status]
   const profileDetails = [
     [t("Employee number","Matricule"), model.profile.employeeNumber],
     [t("Job title","Poste"), employment.jobTitle ?? t("Not assigned","Non affecté")],
@@ -140,9 +150,25 @@ export function HrisEmployeeSelfService({ model, payslipsHref, locale }: Props) 
           <div><p className="text-slate-400">{t("Method","Mode")}</p><p className="mt-1 font-medium text-white">{payment?.method ?? t("Not set","Non renseigné")}</p></div>
           <div><p className="text-slate-400">{t("Destination","Destination")}</p><p className="mt-1 font-medium text-white">{payment?.maskedDestination ?? t("Not set","Non renseigné")}</p></div>
         </div>
-        {payment?.latestChange ? (
-          <p className="mt-4 text-xs text-slate-500">{t("Latest request: ","Dernière demande : ")}{payment.latestChange.status}</p>
+        {latestPaymentChange ? (
+          <p className="mt-4 text-sm text-slate-300">
+            {t("Latest request: ", "Dernière demande : ")}
+            <span className="font-medium text-white">
+              {latestPaymentChangeCopy ? t(...latestPaymentChangeCopy) : latestPaymentChange.status}
+            </span>
+          </p>
         ) : null}
+        <div id="payment-destination-change" tabIndex={-1} className="mt-4 scroll-mt-24 rounded-lg border border-white/10 p-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--dash-brand)]">
+          <h3 className="text-sm font-semibold text-white">
+            {t("Request a change through Payroll", "Demander une modification au service de paie")}
+          </h3>
+          <p className="mt-1 text-sm text-slate-300">
+            {t(
+              "Contact your organization’s payroll team to open or follow up on a payment details request. Use the secure channel they provide for supporting documents.",
+              "Contactez le service de paie de votre organisation pour ouvrir ou suivre une demande de modification des coordonnées de paiement. Utilisez le canal sécurisé qu’il vous indique pour transmettre les justificatifs.",
+            )}
+          </p>
+        </div>
       </section>
 
       <HrisOperationalTimeRequestPanel
@@ -160,7 +186,12 @@ export function HrisEmployeeSelfService({ model, payslipsHref, locale }: Props) 
           <h2 id="requests-heading" className="text-base font-semibold tracking-normal text-white">{t("Requests","Demandes")}</h2>
         </div>
         <div className="mt-4 divide-y divide-white/10 border-y border-white/10 text-sm">
-          <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-200">{t("Payment destination change","Modification de la destination de paiement")}</span><span className="text-right text-amber-200">{model.capabilities.paymentDestinationRequest.canRequest ? t("Evidence workflow required","Procédure de preuve requise") : t("Permission required","Autorisation requise")}</span></div>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 py-2">
+            <span className="text-slate-200">{t("Payment destination change", "Modification des coordonnées de paiement")}</span>
+            <a className="inline-flex min-h-11 items-center underline" href="#payment-destination-change">
+              {t("How to request a change", "Comment demander une modification")}
+            </a>
+          </div>
           <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-200">{t("Leave request","Demande de congé")}</span><span className="text-right text-emerald-200">{t("Available above","Disponible ci-dessus")}</span></div>
           <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-200">{t("Attendance correction","Correction de présence")}</span><span className="text-right text-emerald-200">{t("Available above","Disponible ci-dessus")}</span></div>
           <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-200">{t("Profile correction","Correction du profil")}</span><Link className="underline" href={`/${locale}/dashboard/people/me/corrections`}>{t("Request or track a correction","Demander ou suivre une correction")}</Link></div>

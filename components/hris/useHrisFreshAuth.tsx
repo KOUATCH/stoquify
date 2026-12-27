@@ -16,7 +16,8 @@ export function useHrisFreshAuth(locale: "en" | "fr", scope: string, onVerified?
   useEffect(() => {
     mounted.current = true; generation.current++; inFlight.current = false
     setOpen(false); setPassword(""); setBusy(false); setError(""); setNotice(""); setSessionExpired(false)
-    return () => { mounted.current = false; generation.current++ }
+    const invalidate = () => { mounted.current = false; generation.current++ }
+    return invalidate
   }, [pathname, scope])
 
   function requestVerification() {

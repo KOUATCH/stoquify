@@ -59,7 +59,8 @@ function CutoverForm({ locale, clientOrganizationId }: Props) {
   useEffect(() => {
     const hidden = () => { if (document.hidden) { epoch.current++; clear(); setPending(null); setFresh(false); setBusy(false); setMessage("") } }
     document.addEventListener("visibilitychange", hidden)
-    return () => { epoch.current++; document.removeEventListener("visibilitychange", hidden) }
+    const invalidate = () => { epoch.current++; document.removeEventListener("visibilitychange", hidden) }
+    return invalidate
   }, [])
   useEffect(() => { if (message) notice.current?.focus() }, [message])
   async function refresh(generation: number) {

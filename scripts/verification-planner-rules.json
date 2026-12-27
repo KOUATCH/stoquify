@@ -1,0 +1,469 @@
+[
+  {
+    "id": "ap-supplier-payment",
+    "paths": [
+      "services/purchasing/payment-method-eligibility.ts",
+      "services/purchasing/ap-control.service.ts",
+      "services/purchasing/payment-request.service.ts",
+      "services/purchasing/payment-request-read.service.ts"
+    ],
+    "obligations": [
+      {
+        "id": "ap-supplier-payment-authority",
+        "kind": "source",
+        "review": "Trace submission, approval, execution and reads for a freshly authorized tenant-bound actor, independent reviewer roles, current revisions, and private payment details. Check retained proof, balance, row and period locks, and close invalidation at the financial write boundary."
+      },
+      {
+        "id": "ap-supplier-payment-route-and-proof",
+        "kind": "source",
+        "review": "Check supplier, invoice, provider and bank tenant scope. Recheck the approved route identity, date and currency at financial writes. Keep cash voucher and bank statement proof distinct. Reject ambiguous, revoked or replacement routes even when the GL matches. Verify original bank credit, a distinct legacy-binding reviewer, immutable historical records, redaction of bank-change reasons, and reconciliation follow-up."
+      },
+      {
+        "id": "ap-supplier-payment-unit",
+        "kind": "mocked-unit",
+        "review": "Check eligible and unsupported methods, current and stale approvals, evidence and privacy filtering, changed payload rejection, and retention of the original command and idempotency key through retries. Include missing-journal recovery. Mocked cases cannot establish database recovery.",
+        "candidates": [
+          "services/purchasing/__tests__/payment-method-eligibility.test.ts",
+          "services/purchasing/__tests__/ap-control.service.test.ts",
+          "services/purchasing/__tests__/payment-request-read.service.test.ts",
+          "services/purchasing/__tests__/payment-request-transaction.test.ts",
+          "services/purchasing/__tests__/payment-request-evidence.test.ts",
+          "services/purchasing/__tests__/payment-release-evidence.test.ts",
+          "services/purchasing/__tests__/payment-posting-recovery.service.test.ts",
+          "actions/purchasing/__tests__/payment-request.actions.test.ts",
+          "components/purchasing/__tests__/PaymentRequestWorkbench.test.tsx"
+        ]
+      },
+      {
+        "id": "ap-supplier-payment-postgres",
+        "kind": "postgres",
+        "review": "Use a reviewed disposable PostgreSQL target. Prove real concurrency and rollback or uncertain-commit recovery with same-command retry, one allocation and payment journal, balanced original currency, retained proof, and no unauthorized changes to AP or closed-period evidence.",
+        "candidates": [
+          "services/purchasing/__tests__/payment-method-eligibility.postgres.test.ts",
+          "services/purchasing/__tests__/payment-method-eligibility-browser.postgres.test.ts"
+        ]
+      },
+      {
+        "id": "ap-supplier-payment-browser",
+        "kind": "browser",
+        "review": "Use synthetic accounts to verify requester, independent approver, recorder and reconciler journeys in EN and FR at desktop and narrow widths. Check denied, unsupported, stale, pending, recovery and completed proof states, including keyboard and focus. Record the actual roles, route, state and permitted trace or screenshot.",
+        "candidates": [
+          "tests/e2e/supplier-payment-method-eligibility.spec.ts",
+          "playwright.supplier-payment-eligibility.config.ts"
+        ]
+      },
+      {
+        "id": "ap-supplier-payment-finance-review",
+        "kind": "manual",
+        "review": "Have an independent finance reviewer confirm authority, payment and accounting invariants, evidence retention and the impact on closing proof."
+      }
+    ]
+  },
+  {
+    "id": "ap-control-financial-and-bank-boundaries",
+    "paths": ["services/purchasing/ap-control.service.ts"],
+    "widen": true,
+    "obligations": [
+      {
+        "id": "ap-control-credit-and-bank-source",
+        "kind": "source",
+        "review": "Trace invoice-only credit against the original payable and input VAT, including variance treatment, original reversal exclusions, and invoice-line comparison. Review duplicate bank-change requests, independent approval and rejection, and replacement suspending the old destination."
+      },
+      {
+        "id": "ap-control-credit-and-bank-unit",
+        "kind": "mocked-unit",
+        "review": "Inspect focused AP action and service cases for stale or denied requests, line-comparison findings, original-document exclusions, and bank-change duplicates and decisions. Review imports and setup before selecting tests.",
+        "candidates": [
+          "actions/purchasing/__tests__/ap-control.actions.test.ts",
+          "actions/purchasing/__tests__/invoice-match-exception.actions.test.ts",
+          "services/purchasing/__tests__/ap-control.service.test.ts"
+        ]
+      },
+      {
+        "id": "ap-control-bank-workbench-postgres",
+        "kind": "postgres",
+        "review": "Use a reviewed disposable PostgreSQL target to verify bank-change and replacement lifecycle, retained evidence, and suspension of the previous destination. Inspect transaction and fixture coverage for each intended claim.",
+        "candidates": ["services/purchasing/__tests__/supplier-bank-workbench.postgres.test.ts"]
+      },
+      {
+        "id": "ap-control-close-invalidation-review",
+        "kind": "manual",
+        "review": "Identify a dedicated fixture for credit or reversal effects on close proof and stale revisions. Record any missing close-invalidation evidence for the reviewer."
+      }
+    ]
+  },
+  {
+    "id": "central-rbac",
+    "paths": ["lib/security/rbac.ts"],
+    "widen": true,
+    "obligations": [
+      {
+        "id": "central-rbac-authority",
+        "kind": "source",
+        "review": "Trace fresh server-side session, actor and organization resolution through representative consumers. Check revoked or disabled access, related-resource tenant scope, permission denial, and step-up where the caller requires it."
+      },
+      {
+        "id": "central-rbac-unit",
+        "kind": "mocked-unit",
+        "review": "Inspect the RBAC suite for changed allow and denial behavior. Its mocks do not prove persisted session revocation or tenant-data isolation end to end.",
+        "candidates": ["lib/security/__tests__/rbac.test.ts"],
+        "commands": ["test:ecc:pilots"]
+      },
+      {
+        "id": "central-rbac-runtime",
+        "kind": "manual",
+        "review": "Review affected enforcement surfaces and select explicit fixture-backed evidence for persistence or browser behavior the change relies on."
+      }
+    ]
+  },
+  {
+    "id": "module-control-action",
+    "paths": ["actions/modules/module-control.actions.ts"],
+    "obligations": [
+      {
+        "id": "module-control-action-authority",
+        "kind": "source",
+        "review": "Compare exported type-only names and contracts with the canonical definitions. Verify type erasure, compatibility with Next.js use server, and equivalence of runtime exports and guards."
+      },
+      {
+        "id": "module-control-action-typecheck",
+        "kind": "typecheck",
+        "when": "Module action types, imports or exports change.",
+        "review": "Require compiler evidence for the changed exports and their consumers. Inspect the command separately before running it because it can write incremental metadata.",
+        "commands": ["typecheck"]
+      },
+      {
+        "id": "module-control-action-unit",
+        "kind": "mocked-unit",
+        "when": "Runtime guard or export equivalence is uncertain, or the change affects runtime behavior.",
+        "review": "Inspect cases for tenant-scoped reads and activation, permission registration and step-up. Check denial behavior when the affected action reaches a mutation.",
+        "candidates": ["actions/modules/__tests__/module-control.actions.test.ts"]
+      },
+      {
+        "id": "module-control-action-runtime",
+        "kind": "manual",
+        "when": "Runtime guard or export equivalence is uncertain, or the change affects runtime behavior.",
+        "review": "Select focused fixture-backed checks for permission and tenant denial, revoked authority, and recent-authentication requirements at affected entry points."
+      }
+    ]
+  },
+  {
+    "id": "dashboard-mobile-navigation",
+    "paths": ["components/dashboard/DashboardMobileNavigation.tsx"],
+    "obligations": [
+      {
+        "id": "dashboard-mobile-navigation-source",
+        "kind": "source",
+        "review": "Read the design master and shell contract. Trace authorized destinations, active ancestor path, locale-aware routing and onNavigate drawer closure. Check that search hides quick links and ranks matching destinations."
+      },
+      {
+        "id": "dashboard-mobile-navigation-unit",
+        "kind": "mocked-unit",
+        "review": "Inspect active ancestor disclosure, keyboard interaction, French ranked and empty search, and destination updates when authority changes. Check nearby navigation authority and current-route cases for relevant coverage.",
+        "candidates": [
+          "components/dashboard/__tests__/DashboardMobileNavigation.test.tsx",
+          "components/dashboard/__tests__/navigation-authority.test.ts",
+          "components/dashboard/__tests__/Sidebar-current.test.tsx"
+        ]
+      },
+      {
+        "id": "dashboard-mobile-navigation-browser",
+        "kind": "browser",
+        "review": "Verify /en/dashboard and /fr/dashboard at mobile width as an administrator and a restricted employee or cashier. Check page and location aria-current, active ancestors, hidden quick links during search, ranked and empty results, closure on navigation, Tab, Enter, Escape and focus return, long labels, scrolling and overflow."
+      }
+    ]
+  },
+  {
+    "id": "shared-table-pagination",
+    "paths": ["components/DataTableComponents/DataTablePagination.tsx"],
+    "widen": true,
+    "obligations": [
+      {
+        "id": "shared-table-pagination-consumers",
+        "kind": "source",
+        "review": "Map the enhanced OpenItemsInvoiceTable caller and representative fallback callers such as the trial balance and transfer tables. Check enhanced anchor plain clicks, modifier and JavaScript-disabled behavior, first and last disabled controls, and legacy client, cursor and pending modes. Widen to domain checks if query, cursor, data or amount semantics change."
+      },
+      {
+        "id": "shared-table-pagination-unit",
+        "kind": "mocked-unit",
+        "review": "Inspect the table presentation contract and transfer pagination tests. Check which click, boundary and pending states the cases cover and identify any missed consumer behavior.",
+        "candidates": [
+          "components/DataTableComponents/__tests__/SystemTablePresentation.contract.test.ts",
+          "components/inventory/transfers/__tests__/TransferDashboard.pagination.test.tsx"
+        ]
+      },
+      {
+        "id": "shared-table-pagination-browser",
+        "kind": "browser",
+        "review": "Verify AR aging and another affected finance or inventory caller on desktop and mobile. Check plain and modified clicks, JavaScript-disabled navigation, cursor and pending behavior, boundary disablement, keyboard focus and EN and FR labels. Record the routes and states exercised.",
+        "candidates": ["tests/e2e/ar-portfolio-aging.spec.ts"]
+      }
+    ]
+  },
+  {
+    "id": "pos-service-and-action",
+    "paths": ["actions/pos/", "services/pos/"],
+    "extensions": [".ts"],
+    "widen": true,
+    "obligations": [
+      {
+        "id": "pos-server-authority-and-truth",
+        "kind": "source",
+        "review": "Trace the action, service and affected callers. Confirm fresh actor, tenant, location and register or shift scope, related-record authorization, and server-owned cart, tender, stock and financial truth. For reads, inspect date, status and visibility filters, denied and empty cases, and response redaction. For writes, check reviewed revisions, status transitions and open-period controls."
+      },
+      {
+        "id": "pos-focused-unit",
+        "kind": "mocked-unit",
+        "review": "Locate the focused action or service tests for the changed behavior. Include relevant success, denial, stale revision, replay or recovery cases, and inspect test setup and changed imports before execution."
+      },
+      {
+        "id": "pos-transaction-proof",
+        "kind": "postgres",
+        "when": "The diff changes a persisted write, locking, concurrency, recovery, or a financial, inventory or register invariant.",
+        "review": "Use a reviewed disposable PostgreSQL target and the lane for the affected operation. Check concurrent contenders, rollback or lost response, same key and changed payload, one durable outcome, and quantity, value, tender or journal conservation where affected. Confirm migrations and fixture preconditions."
+      },
+      {
+        "id": "pos-independent-domain-review",
+        "kind": "manual",
+        "when": "The diff changes durable POS replay or financial, inventory, tender, register-close, or accounting effects.",
+        "review": "Require independent POS domain review of the recovery boundary, receipt and reconciliation evidence, and the affected tender, stock and ledger invariants. Record the decision separately from test results."
+      },
+      {
+        "id": "pos-rendered-impact",
+        "kind": "browser",
+        "when": "The changed action or service alters a user-visible checkout, activity, receipt or recovery contract.",
+        "review": "Review the POS page contract. Verify the affected role and location with isolated fixtures, actual EN/FR states and viewport, including access denial, pending, stale, interrupted or completed behavior as applicable."
+      }
+    ]
+  },
+  {
+    "id": "pos-checkout-transaction",
+    "paths": ["actions/pos/checkout.actions.ts", "services/pos/checkout.service.ts", "services/pos/checkout-state.ts", "services/pos/commit-recovery.service.ts"],
+    "obligations": [
+      {
+        "id": "pos-checkout-lifecycle-unit",
+        "kind": "mocked-unit",
+        "review": "Inspect the checkout lifecycle and commit recovery cases for preservation of the same sale, cart revision, lease and idempotency key. Confirm tender, stock and credit authority and recovery from an uncertain response.",
+        "candidates": ["services/pos/__tests__/checkout-lifecycle.service.test.ts", "services/pos/__tests__/commit-recovery.service.test.ts"],
+        "commands": ["test:ecc:pilots"]
+      },
+      {
+        "id": "pos-checkout-lifecycle-postgres",
+        "kind": "postgres",
+        "when": "The diff affects checkout persistence, recovery, financial posting or concurrent commit.",
+        "review": "Inspect the disposable checkout lifecycle and financial commit lanes separately. Review local target identity, run flags and prepared schema before any test. Verify same-command recovery without a duplicate sale, ledger or stock outcome.",
+        "candidates": ["services/pos/__tests__/checkout-lifecycle.postgres.test.ts", "services/pos/__tests__/pos-full-commit.postgres.test.ts"]
+      }
+    ]
+  },
+  {
+    "id": "pos-offline-replay",
+    "paths": ["actions/pos/sync.actions.ts", "services/pos/offline-sync.service.ts", "services/pos/offline-sync.schemas.ts"],
+    "obligations": [
+      {
+        "id": "pos-offline-replay-unit",
+        "kind": "mocked-unit",
+        "review": "Trace the protected action through tenant, device, hash and envelope scope into POS commit. Check test-only replay opt-in fails before lookup or commit, stable legacy commit identity for flat and nested envelopes, changed-payload denial, and ACK only after verified receipt recovery.",
+        "candidates": ["services/pos/__tests__/offline-sync.service.test.ts", "actions/pos/__tests__/sync.actions.test.ts"]
+      },
+      {
+        "id": "pos-offline-replay-postgres",
+        "kind": "postgres",
+        "when": "The change affects durable offline replay, commit identity, an uncertain response or receipt acknowledgement.",
+        "review": "Use a prepared disposable local test target and explicit test-only replay opt-in. Prove same-event contention or lost response yields one sale, receipt and applicable stock, tender and posting effects, with changed intent or rollback checked. The commit-result suite and synthetic accounting fixture are adjacent evidence. Record a missing direct offline-envelope fixture as a gap.",
+        "candidates": ["services/pos/__tests__/pos-commit-result.postgres.test.ts"],
+        "fixtures": ["tests/s12/pos-fixture.ts"]
+      }
+    ]
+  },
+  {
+    "id": "pos-activity-access",
+    "paths": ["actions/pos/pos-activity-access.ts", "actions/pos/pos-activity.actions.ts", "actions/pos/pos-activity-shift-summary.actions.ts", "actions/pos/pos-activity-attention.actions.ts", "services/pos/pos-activity.service.ts", "services/pos/pos-activity-feed.ts", "services/pos/pos-activity-shift-summary.ts", "services/pos/pos-activity-attention.service.ts"],
+    "obligations": [
+      {
+        "id": "pos-activity-access-unit",
+        "kind": "mocked-unit",
+        "when": "The change affects POS activity authorization, visibility, filters or receipt capability.",
+        "review": "Check fresh server authority and module entitlement, deny before service reads on missing, stale or revoked authority, reject caller-supplied org/actor or capability, and separate cashier visibility from finance-manager widening and receipt capabilities.",
+        "candidates": ["actions/pos/__tests__/pos-activity.actions.test.ts", "actions/pos/__tests__/pos-activity-shift-summary.actions.test.ts"]
+      },
+      {
+        "id": "pos-activity-role-fixture",
+        "kind": "postgres",
+        "when": "The change affects the POS activity tenant, cashier, role, related-resource, list or detail boundary.",
+        "review": "Use a reviewed disposable target with the requesting cashier, a distinct second cashier in the same organization, a finance-authorized manager, and a different organization. Exercise both list and detail through the normal boundary, including peer rows and untrusted related IDs. The service fixture uses constructed actors. Require authenticated evidence if claiming persisted session revocation or leave the gap open.",
+        "candidates": ["tests/s04-s05/pos-activity.postgres.test.ts"],
+        "fixtures": ["jest.s04-s05.config.cjs", "scripts/run-s04-s05.cjs"]
+      }
+    ]
+  },
+  {
+    "id": "payroll-service-and-action",
+    "paths": ["actions/payroll/", "services/payroll/"],
+    "extensions": [".ts"],
+    "widen": true,
+    "obligations": [
+      {
+        "id": "payroll-server-authority-and-evidence",
+        "kind": "source",
+        "review": "Trace the action, domain service and affected consumers. Confirm fresh actor and organization authority, employee scope and redaction, including denied, stale or revoked access. For lifecycle changes verify separation of duties, reviewed revisions, immutable correction or run linkage, replay identity, financial and period controls, retained evidence and downstream close invalidation."
+      },
+      {
+        "id": "payroll-focused-unit",
+        "kind": "mocked-unit",
+        "review": "Locate the focused action, service, or pure calculation test for the actual change. Review current imports, setup and authorization mocks. Cover relevant wrong-tenant or wrong-employee, denial, stale revision, invalid state or changed payload. For calculation or country-pack effects use reviewed golden scenarios and provenance for the affected version."
+      },
+      {
+        "id": "payroll-persistence-proof",
+        "kind": "postgres",
+        "when": "The diff changes persisted authorization or privacy, lifecycle transitions, settlement, immutable payroll evidence, or concurrent writes.",
+        "review": "Select an explicit disposable PostgreSQL target and the lane for the affected operation. Confirm configured identity and inspected migration or reset behavior before execution. Check affected tenant boundaries, atomicity, retries, duplicate or conflicting actions, rollback, and current evidence without inferring success from a mock."
+      },
+      {
+        "id": "payroll-rendered-impact",
+        "kind": "browser",
+        "when": "The altered contract is visible in payroll setup, workbench, evidence review or employee self-service.",
+        "review": "Check the affected roles, organizations or employees with synthetic accounts. Verify EN/FR response states, denial and redaction, financial truth, and keyboard/focus behavior where relevant. Confirm the existing smoke covers the actual workflow before citing it.",
+        "candidates": ["tests/e2e/payroll-authenticated-smoke.spec.ts"]
+      },
+      {
+        "id": "payroll-domain-review",
+        "kind": "manual",
+        "when": "The diff affects statutory, payroll posting or settlement decisions, or changes close proof.",
+        "review": "Obtain independent domain acceptance of statutory provenance, employee and amount scope, maker-checker separation, accounting tie-out and retained close evidence as applicable."
+      }
+    ]
+  },
+  {
+    "id": "payroll-payment-settlement",
+    "paths": ["actions/payroll/payroll-payment-reconciliation.actions.ts", "services/payroll/payroll-payment-reconciliation.service.ts", "services/payroll/payment-settlement-proof.ts", "services/payroll/payment-settlement-authority.ts", "services/payroll/payment-settlement-balance.ts", "services/payroll/payment-settlement-proof-contracts.ts"],
+    "obligations": [
+      {
+        "id": "payroll-payment-reconciliation-unit",
+        "kind": "mocked-unit",
+        "review": "Inspect settlement reconciliation cases for approval identity, distinct actors, payment/amount/currency and original-run binding, evidence retention and close invalidation.",
+        "candidates": ["services/payroll/__tests__/payroll-payment-reconciliation.service.test.ts", "actions/payroll/__tests__/payroll-payment-reconciliation.actions.test.ts"]
+      },
+      {
+        "id": "payroll-payment-trust-spine-postgres",
+        "kind": "postgres",
+        "when": "The diff changes durable settlement or close evidence, replay, or concurrent approval and recording.",
+        "review": "Inspect the payroll trust spine's disposable-target and reset requirements. Select the affected race, retry, rollback and balance cases, and confirm one retained posting or settlement and correct downstream close proof.",
+        "candidates": ["scripts/payroll-trust-spine-postgres-certification.js"],
+        "commands": ["payroll:trust-spine:postgres"]
+      }
+    ]
+  },
+  {
+    "id": "payroll-declaration-replay",
+    "paths": ["services/payroll/declaration-lifecycle.service.ts", "services/payroll/authority-adapter-worker.service.ts", "actions/payroll/payroll-control.actions.ts"],
+    "obligations": [
+      {
+        "id": "payroll-declaration-caller-trace",
+        "kind": "source",
+        "when": "The change affects declaration admission, submission, amendment, evidence or replay.",
+        "review": "Trace both the protected payroll-control action and services/payroll/authority-adapter-worker.service.ts into declaration lifecycle. Verify actor and tenant, declaration/transition/key, modern and legacy proof identity, current adapter admission for new writes, and retained evidence with no duplicate event or close effect on replay."
+      },
+      {
+        "id": "payroll-declaration-replay-audit-unit",
+        "kind": "mocked-unit",
+        "when": "The change affects declaration replay, approval, authority or evidence.",
+        "review": "Exercise same-effect manual and automated replay, legacy fallback, conflicts and tampered proof. Present the original replay key with stale, revoked or missing authority and maker-checker conflict. Assert denial and its replay-time audit call, with no duplicate evidence, transition or business event. Mocked audit evidence establishes the call only.",
+        "candidates": ["services/payroll/__tests__/declaration-lifecycle.service.test.ts", "services/payroll/__tests__/authority-adapter-worker.service.test.ts", "actions/payroll/__tests__/payroll-control.actions.test.ts"]
+      },
+      {
+        "id": "payroll-declaration-replay-fixture",
+        "kind": "postgres",
+        "when": "The change affects durable declaration replay, transition evidence or concurrent writes.",
+        "review": "Require declaration-specific replay, changed-command conflict and rollback evidence on a reviewed disposable local payroll database, with explicit target and distinct synthetic actors. Inspect reset and migration behavior. The trust-spine fixture is adjacent until declaration assertions are shown. Record any exact coverage gap.",
+        "fixtures": ["scripts/with-payroll-immutability-test-db.js", "scripts/payroll-trust-spine-postgres-certification.js"]
+      }
+    ]
+  },
+  {
+    "id": "pos-and-payroll-ui",
+    "paths": ["app/[locale]/(dashboard)/dashboard/pos/", "app/[locale]/(dashboard)/dashboard/payroll/", "components/pos/", "components/payroll/", "components/hr-payroll/"],
+    "extensions": [".ts", ".tsx"],
+    "widen": true,
+    "obligations": [
+      {
+        "id": "pos-and-payroll-ui-source",
+        "kind": "source",
+        "review": "Read the design master and applicable page contract. Trace the route and affected data/action owners. Verify server-owned role, tenant, location or employee scope, redaction, currency and workflow state, with no disclosure or mutation based solely on UI visibility."
+      },
+      {
+        "id": "pos-and-payroll-ui-component",
+        "kind": "mocked-unit",
+        "review": "Identify the relevant component or route test and its mocks. Cover affected authorization and localization, including missing, denied, stale or recoverable states."
+      },
+      {
+        "id": "pos-and-payroll-ui-browser",
+        "kind": "browser",
+        "review": "Verify the changed state with authorized synthetic personas in EN/FR, including affected viewport sizes, keyboard/focus, recovery, failure and permission states as applicable. Pin the fixture date when readiness, period, date filtering, or as-of display is involved. Record role, route, locale, viewport and an actual screenshot or trace. Add the domain's reviewed database lane if a durable behavior changes."
+      }
+    ]
+  },
+  {
+    "id": "payroll-attendance-readiness-ui",
+    "paths": ["components/payroll/PayrollPaymentAttendanceReadinessWorkbench.tsx", "app/[locale]/(dashboard)/dashboard/payroll/attendance/"],
+    "extensions": [".ts", ".tsx"],
+    "obligations": [
+      {
+        "id": "payroll-attendance-readiness-unit",
+        "kind": "mocked-unit",
+        "review": "Use the actual workbench with authorized and redacted synthetic rows. Check date precedence, search privacy, inclusive date filters, sort, pagination and zero matches, summary scope and the matching proof drawer. Shared control tests cover their own mechanics. Add an exact workbench case for missing adapter coverage.",
+        "candidates": ["components/payroll/__tests__/PayrollPaymentAttendanceReadinessWorkbench.test.tsx", "components/hr-payroll/__tests__/HrPayrollTableControls.test.tsx"]
+      },
+      {
+        "id": "payroll-attendance-readiness-fixture",
+        "kind": "browser",
+        "review": "Pin the attendance, request and as-of dates in a reviewed payroll fixture with authorized synthetic redacted rows spanning more than one page. Verify EN/FR on the attendance route at desktop and supported narrow widths, filtered empty state, controls and matching proof drawer. Record role, route, viewport and actual screenshot or trace. Payroll smoke is a route baseline. Inspect it for the changed interactions and review the mutating fixture setup before use.",
+        "candidates": ["tests/e2e/payroll-authenticated-smoke.spec.ts"],
+        "fixtures": ["playwright.config.ts", "scripts/seed-payroll-e2e-user.js"]
+      }
+    ]
+  },
+  {
+    "id": "documentation",
+    "paths": ["docs/"],
+    "extensions": [".md"],
+    "obligations": [
+      {
+        "id": "documentation-source",
+        "kind": "source",
+        "review": "Verify links, references and operational claims against current source. Inspect referenced commands, lifecycle hooks, side effects and environment assumptions. Revisit runtime evidence when the scope changes behavior or makes a new runtime claim."
+      }
+    ]
+  },
+  {
+    "id": "windows-prisma-maintenance-docs",
+    "paths": ["docs/ecc/maintenance.md"],
+    "obligations": [
+      {
+        "id": "windows-prisma-maintenance-docs-source",
+        "kind": "source",
+        "when": "The documentation changes Prisma generation or restart guidance for Windows.",
+        "review": "Check prisma:generate and prisma:restart definitions and side effects. Match loaded DLL and temporary alias/cleanup claims to the current default Prisma 6 implementation, and confirm the standard path for explicit arguments or custom engines. Include any accompanying implementation or registry diff when reviewing a full commit.",
+        "candidates": ["scripts/__tests__/ensure-prisma-client.test.js"]
+      }
+    ]
+  },
+  {
+    "id": "verification-workflow-contract",
+    "paths": [
+      "docs/ecc/WORKFLOW.md",
+      "docs/ecc/skill-routing.md",
+      "docs/ecc/test-lanes.md",
+      "docs/ecc/command-registry.json",
+      "scripts/verify-agent-workflow-contract.js"
+    ],
+    "obligations": [
+      {
+        "id": "verification-workflow-contract-source",
+        "kind": "source",
+        "review": "Check workflow references and the reviewed command definitions, lifecycle hooks and helper fingerprints. Inspect changes to the classifier itself before trusting it.",
+        "commands": ["agent:workflow:check"]
+      }
+    ]
+  }
+]

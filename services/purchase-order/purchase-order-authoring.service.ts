@@ -7,7 +7,7 @@ import { isUsableAccount } from "@/services/roles/role-custodian-policy"
 import { evaluateModuleAccessInTx } from "@/services/modules/module-entitlement.service"
 import { BusinessRuleError, ConflictError, ForbiddenError, IdempotencyConflictError, NotFoundError } from "@/services/_shared/action-errors"
 import { hashBusinessPayload, recordBusinessEventInTx, markBusinessEventAppliedInTx } from "@/services/events/business-event.service"
-import { createPurchaseOrderInTx } from "./purchase-order.service"
+import { clonePurchaseOrderInTx, createPurchaseOrderInTx } from "./purchase-order.service"
 import { CreatePurchaseOrderSchema, ClonePurchaseOrderSchema } from "./purchase-order.schemas"
 import { normalizePurchaseAuthoring, purchaseAuthoringCommand, purchaseAuthoringContent, purchaseAuthoringList, purchaseAuthoringLookup, purchaseAuthoringReceipt, savePurchaseAuthoringInput, type PurchaseAuthoringView, type PurchaseAuthoringReceipt } from "./purchase-order-authoring-contracts"
 
@@ -27,10 +27,11 @@ async function moduleAccess(tx: Tx, ctx: PurchaseAuthoringActor, intent: "read" 
   if (!access.allowed) throw new ForbiddenError()
 }
 
-async function transaction<T>(ctx: PurchaseAuthoringActor, run: (tx: Tx) => Promise<T>) {
+async function transaction<T>(ctx: PurchaseAuthoringActor, run: (tx: Tx) => Promise<T>, waitForCreation = false) {
   if (!ctx.orgId || !ctx.userId || !ctx.sessionId || !ctx.sessionToken || !hasRbacPermission(ctx.permissions, "purchases.orders.create")) throw new ForbiddenError()
   return db.$transaction(async tx => {
-    await tx.$executeRaw`SET LOCAL statement_timeout = '3000ms'`
+    if (waitForCreation) await tx.$executeRaw`SET LOCAL statement_timeout = '12000ms'`
+    else await tx.$executeRaw`SET LOCAL statement_timeout = '3000ms'`
     // Same first lock as organization policy/member changes. Also serializes
     // create/status/discard: status cannot report absence ahead of an in-flight commit.
     await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${ctx.orgId} FOR UPDATE`
@@ -46,8 +47,8 @@ async function transaction<T>(ctx: PurchaseAuthoringActor, run: (tx: Tx) => Prom
   }, { isolationLevel: "ReadCommitted", timeout: 15000, maxWait: 1000 })
 }
 
-async function writeAllowed(tx: Tx, ctx: PurchaseAuthoringActor) {
-  if (!purchaseAuthoringWritesEnabled()) throw new BusinessRuleError("Purchase authoring is unavailable.")
+async function writeAllowed(tx: Tx, ctx: PurchaseAuthoringActor, legacy = false) {
+  if (!purchaseAuthoringWritesEnabled() && (!legacy || purchaseAuthoringRolloutEnabled())) throw new BusinessRuleError("Purchase authoring is unavailable.")
   await moduleAccess(tx, ctx, "write")
 }
 
@@ -88,13 +89,21 @@ async function receiptInTx(tx: Tx, ctx: PurchaseAuthoringActor, row: Row): Promi
 }
 
 export async function savePurchaseAuthoring(ctx: PurchaseAuthoringActor, input: unknown) {
+  return saveAuthoring(ctx, input)
+}
+
+async function saveAuthoring(ctx: PurchaseAuthoringActor, input: unknown, legacy = false) {
   const command = savePurchaseAuthoringInput.parse(input), saveHash = hashBusinessPayload(command)
   return transaction(ctx, async tx => {
     const existing = await rowById(tx, ctx, command.id, true)
     if (existing?.lastSaveHash === saveHash) return view(existing, await receiptInTx(tx, ctx, existing))
     if (existing && (existing.revision !== command.expectedRevision || existing.status !== "ACTIVE")) throw new ConflictError("Reload the saved work before changing it.")
     if (!existing && command.expectedRevision !== 0) throw new NotFoundError()
-    await writeAllowed(tx, ctx)
+    if (!existing && !legacy && await tx.businessEvent.findUnique({
+      where: { organizationId_eventSource_idempotencyKey: { organizationId: ctx.orgId, eventSource: "INTERNAL", idempotencyKey: legacyIntentKey(command.id) } },
+      select: { id: true },
+    })) throw new IdempotencyConflictError()
+    await writeAllowed(tx, ctx, legacy)
     // IDs are opaque UUIDs, but uniqueness is still enforced by the database;
     // a collision with another actor never changes or returns their record.
     const rows = existing
@@ -125,6 +134,10 @@ export async function listPurchaseAuthoring(ctx: PurchaseAuthoringActor, input: 
 }
 
 export async function preparePurchaseAuthoring(ctx: PurchaseAuthoringActor, input: unknown) {
+  return prepareAuthoring(ctx, input)
+}
+
+async function prepareAuthoring(ctx: PurchaseAuthoringActor, input: unknown, legacy = false) {
   const command = purchaseAuthoringCommand.parse(input)
   return transaction(ctx, async tx => {
     const row = (await rowById(tx, ctx, command.id))!
@@ -133,7 +146,7 @@ export async function preparePurchaseAuthoring(ctx: PurchaseAuthoringActor, inpu
     const hash = commandHash(row)
     if (row.status === "PREPARED" && row.revision === command.expectedRevision + 1 && row.commandHash === hash) return view(row)
     if (row.status !== "ACTIVE" || row.revision !== command.expectedRevision) throw new ConflictError("Reload the saved work.")
-    await writeAllowed(tx, ctx)
+    await writeAllowed(tx, ctx, legacy)
     const rows = await tx.$queryRaw<Row[]>(Prisma.sql`UPDATE purchase_order_authoring_drafts SET status = 'PREPARED', "commandHash" = ${hash}, "preparedAt" = CURRENT_TIMESTAMP, revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP WHERE ${scope(ctx)} AND id = ${row.id} AND revision = ${row.revision} AND status = 'ACTIVE' RETURNING *`)
     if (!rows[0]) throw new ConflictError("Reload the saved work.")
     await audit(tx, ctx, rows[0], "PO_AUTHORING_PREPARED")
@@ -142,6 +155,10 @@ export async function preparePurchaseAuthoring(ctx: PurchaseAuthoringActor, inpu
 }
 
 export async function createPurchaseOrderFromAuthoring(ctx: PurchaseAuthoringActor, input: unknown) {
+  return createFromAuthoring(ctx, input)
+}
+
+async function createFromAuthoring(ctx: PurchaseAuthoringActor, input: unknown, legacy = false) {
   const command = purchaseAuthoringCommand.parse(input)
   return transaction(ctx, async tx => {
     const row = (await rowById(tx, ctx, command.id))!
@@ -149,7 +166,7 @@ export async function createPurchaseOrderFromAuthoring(ctx: PurchaseAuthoringAct
     if (receipt) return view(row, receipt)
     if (row.status !== "PREPARED" || row.revision !== command.expectedRevision) throw new ConflictError("Reload the saved work.")
     if (row.commandHash !== commandHash(row)) throw new IdempotencyConflictError()
-    await writeAllowed(tx, ctx)
+    await writeAllowed(tx, ctx, legacy)
     const order = await createPurchaseOrderInTx(tx, canonical(row))
     const recordedAt = new Date(), result = purchaseAuthoringReceipt.parse({ requestReference: row.id, orderId: order.id, orderNumber: order.orderNumber, createdAt: recordedAt.toISOString() })
     const event = await recordBusinessEventInTx(tx, { organizationId: ctx.orgId, eventType: "purchase_order.authoring_created", eventSource: "INTERNAL", schemaVersion: 1,
@@ -181,63 +198,62 @@ export async function discardPurchaseAuthoring(ctx: PurchaseAuthoringActor, inpu
   })
 }
 
-// Routing only, never a receipt or authorization decision. A retained request
-// stays with this owner when new-work flags are switched off during rollback.
-export async function hasRetainedPurchaseAuthoringIntent(orgId: string, actorId: string, id: string) {
-  z.string().uuid().parse(id)
-  return !!await db.businessEvent.findFirst({ where: { organizationId: orgId, actorId, eventSource: "INTERNAL", idempotencyKey: legacyIntentKey(id), eventType: "purchase_order.authoring_intent" }, select: { id: true } })
-}
-
 type LegacyCreationIntent = { id: string } & (
-  | { kind: "create"; payload: z.input<typeof CreatePurchaseOrderSchema> }
-  | { kind: "clone"; payload: z.input<typeof ClonePurchaseOrderSchema> }
+  | { kind: "create"; payload?: z.input<typeof CreatePurchaseOrderSchema> }
+  | { kind: "clone"; payload: z.input<typeof ClonePurchaseOrderSchema>; recoverOnly?: boolean }
 )
 
-/** Compatibility adapter. The existing authoring owner still saves, prepares,
- * creates and recovers the only business result. The immutable intent freezes
- * clone defaults/source content before any potentially lost intermediate reply. */
+// An ordinary create/clone and its result share one transaction. The older
+// bridge recorded its frozen intent before creating the associated draft. That
+// retained format still completes or recovers through the original draft owner.
 export async function createPurchaseOrderFromLegacyIntent(ctx: PurchaseAuthoringActor, input: LegacyCreationIntent) {
   const id = z.string().uuid().parse(input.id)
-  const payload = input.kind === "create"
-    ? CreatePurchaseOrderSchema.parse({ ...input.payload, organizationId: ctx.orgId, createdById: ctx.userId })
-    : ClonePurchaseOrderSchema.parse({ ...input.payload, organizationId: ctx.orgId })
-  const inputHash = hashBusinessPayload({ version: 1, kind: input.kind, payload })
-  const content = await transaction(ctx, async tx => {
+  const create = input.kind === "create" && input.payload
+    ? CreatePurchaseOrderSchema.parse({ ...input.payload, organizationId: ctx.orgId, createdById: ctx.userId }) : null
+  const clone = input.kind === "clone" ? ClonePurchaseOrderSchema.parse({ ...input.payload, organizationId: ctx.orgId }) : null
+  const payload = create ?? clone
+  const inputHash = payload && hashBusinessPayload({ version: 1, kind: input.kind, payload })
+  const retained = await transaction(ctx, async tx => {
     const existing = await tx.businessEvent.findUnique({ where: { organizationId_eventSource_idempotencyKey: { organizationId: ctx.orgId, eventSource: "INTERNAL", idempotencyKey: legacyIntentKey(id) } } })
     if (existing) {
-      const stored = existing.payload as Record<string, unknown>
-      if (existing.actorId !== ctx.userId || existing.eventType !== "purchase_order.authoring_intent" || existing.status !== "APPLIED" || existing.payloadHash !== hashBusinessPayload(existing.payload) || stored.inputHash !== inputHash || stored.kind !== input.kind || stored.draftId !== id) throw new IdempotencyConflictError()
-      return purchaseAuthoringContent.parse(stored.content)
+      const stored = existing.payload as Record<string, unknown> | null
+      if (existing.actorId !== ctx.userId || existing.status !== "APPLIED" || existing.payloadHash !== hashBusinessPayload(existing.payload)
+        || !stored || (inputHash && stored.inputHash !== inputHash) || stored.kind !== input.kind || stored.draftId !== id) {
+        throw new IdempotencyConflictError()
+      }
+      if (existing.eventType !== "purchase_order.authoring_intent") throw new IdempotencyConflictError()
+      if (existing.schemaVersion === 1) {
+        return { content: purchaseAuthoringContent.parse(stored.content) }
+      }
+      const receipt = purchaseAuthoringReceipt.safeParse(stored.result)
+      if (existing.schemaVersion !== 2 || !receipt.success
+        || receipt.data.requestReference !== id || receipt.data.orderId !== existing.sourceId
+        || receipt.data.createdAt !== existing.occurredAt.toISOString()) {
+        throw new ConflictError("Creation evidence is unavailable.")
+      }
+      const order = await tx.purchaseOrder.findFirst({ where: { id: receipt.data.orderId, organizationId: ctx.orgId, createdById: ctx.userId }, select: { orderNumber: true } })
+      if (order?.orderNumber !== receipt.data.orderNumber) throw new ConflictError("Creation evidence is unavailable.")
+      return { receipt: receipt.data }
     }
-    if (await rowById(tx, ctx, id, true)) throw new IdempotencyConflictError()
-    await writeAllowed(tx, ctx)
-    let order: z.infer<typeof CreatePurchaseOrderSchema>
-    if (input.kind === "create") order = CreatePurchaseOrderSchema.parse(payload)
-    else {
-      const clone = ClonePurchaseOrderSchema.parse(payload)
-      await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${clone.id} AND "organizationId" = ${ctx.orgId} FOR SHARE`
-      const source = await tx.purchaseOrder.findFirst({ where: { id: clone.id, organizationId: ctx.orgId, deletedAt: null }, include: { lines: { orderBy: { id: "asc" } } } })
-      if (!source) throw new NotFoundError()
-      const overrides = clone.overrides ?? {}
-      order = CreatePurchaseOrderSchema.parse({ organizationId: ctx.orgId, createdById: ctx.userId,
-        supplierId: overrides.supplierId ?? source.supplierId, locationId: overrides.locationId ?? source.locationId,
-        date: overrides.date ?? new Date().toISOString().slice(0, 10), expectedDeliveryDate: overrides.expectedDeliveryDate ?? source.expectedDeliveryDate?.toISOString().slice(0, 10),
-        paymentTerms: overrides.paymentTerms ?? source.paymentTerms ?? "Net 30 days", notes: overrides.notes ?? source.notes ?? `Cloned from ${source.orderNumber}`,
-        shippingCost: overrides.shippingCost ?? Number(source.shippingCost), orderLines: source.lines.map(line => ({ itemId: line.itemId, quantity: Number(line.orderedQuantity), unitPrice: Number(line.unitCost), taxRate: Number(line.taxRate), discount: Number(line.discount), notes: line.notes ?? "" })) })
-    }
-    // Legacy forms submit ISO timestamps; the durable contract uses calendar days.
-    const day = (value: string) => z.string().datetime({ offset: true }).safeParse(value).success ? value.slice(0, 10) : value
-    const frozen = purchaseAuthoringContent.parse({ supplierId: order.supplierId, locationId: order.locationId, date: day(order.date), expectedDeliveryDate: day(order.expectedDeliveryDate),
-      paymentTerms: order.paymentTerms ?? "Net 30 days", notes: order.notes ?? "", shippingCost: String(order.shippingCost),
-      orderLines: order.orderLines.map(line => ({ itemId: line.itemId, quantity: String(line.quantity), unitPrice: String(line.unitPrice), taxRate: String(line.taxRate), discount: String(line.discount), notes: line.notes ?? "" })) })
-    normalizePurchaseAuthoring(frozen, ctx.orgId, ctx.userId)
-    const recorded = await recordBusinessEventInTx(tx, { organizationId: ctx.orgId, actorId: ctx.userId, eventSource: "INTERNAL", eventType: "purchase_order.authoring_intent", schemaVersion: 1, idempotencyKey: legacyIntentKey(id), occurredAt: new Date(), payload: { draftId: id, kind: input.kind, inputHash, content: frozen }, outboxMessages: [] })
+    if (!payload || (input.kind === "clone" && input.recoverOnly)) return { receipt: null }
+    const drafts = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM purchase_order_authoring_drafts WHERE "organizationId" = ${ctx.orgId} AND id = ${id}`
+    if (drafts.length > 0) throw new IdempotencyConflictError()
+    await writeAllowed(tx, ctx, true)
+    const order = create ? await createPurchaseOrderInTx(tx, create) : await clonePurchaseOrderInTx(tx, clone!, ctx.userId)
+    const occurredAt = new Date()
+    const receipt = purchaseAuthoringReceipt.parse({ requestReference: id, orderId: order.id, orderNumber: order.orderNumber, createdAt: occurredAt.toISOString() })
+    const recorded = await recordBusinessEventInTx(tx, { organizationId: ctx.orgId, actorId: ctx.userId, eventSource: "INTERNAL",
+      eventType: "purchase_order.authoring_intent", schemaVersion: 2, idempotencyKey: legacyIntentKey(id), sourceId: order.id, occurredAt,
+      payload: { draftId: id, kind: input.kind, inputHash, result: receipt }, outboxMessages: [] })
     await markBusinessEventAppliedInTx(tx, ctx.orgId, recorded.event.id)
-    return frozen
-  })
-  const saved = await savePurchaseAuthoring(ctx, { id, expectedRevision: 0, title: input.kind === "clone" ? "Purchase order clone" : "Purchase order", content })
-  if (saved.receipt) return saved
-  const prepared = await preparePurchaseAuthoring(ctx, { id, expectedRevision: 1 })
-  if (prepared.receipt) return prepared
-  return createPurchaseOrderFromAuthoring(ctx, { id, expectedRevision: prepared.revision })
+    return { receipt }
+  }, true)
+  if (!retained.content) return retained.receipt ?? null
+  const saved = await saveAuthoring(ctx, { id, expectedRevision: 0, title: input.kind === "clone" ? "Purchase order clone" : "Purchase order", content: retained.content }, true)
+  if (saved.receipt) return saved.receipt
+  const prepared = await prepareAuthoring(ctx, { id, expectedRevision: 1 }, true)
+  if (prepared.receipt) return prepared.receipt
+  return (await createFromAuthoring(ctx, { id, expectedRevision: prepared.revision }, true)).receipt
 }
+
+export { writeAllowed as assertPurchaseAuthoringWriteInTx }

@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { inspectOfflineLocalQueues, type OfflineLocalQueueSummary } from "@/lib/pos/offline-local-queue"
 import { useFlushOfflinePOSQueue } from "@/hooks/posHooks/useOfflineSync"
@@ -13,6 +13,7 @@ export const localOfflineCopy = {
     pending: "awaiting server acknowledgement", uncertain: "unconfirmed attempts", conflicts: "requiring review",
     acknowledged: "acknowledged evidence — not a confirmed sale or payment",
     empty: "No pending evidence found on this browser. Other browsers and server readiness require their own checks.",
+    registerUnavailable: "The register from POS Activity is unavailable. Check the location and terminal before looking for offline evidence.",
     send: "Send retained evidence", sending: "Sending retained evidence…", refresh: "Check local evidence",
     offline: "Reconnect to send retained evidence.", otherSession: "Return to the original cashier session to send this evidence; ask a manager if it is no longer available.",
     sessionUnknown: "Waiting for the original cashier session to be verified. Reconnect or restore access before sending.",
@@ -27,6 +28,7 @@ export const localOfflineCopy = {
     pending: "en attente d'accusé de réception", uncertain: "tentatives non confirmées", conflicts: "à examiner",
     acknowledged: "preuves reçues — vente et paiement non confirmés",
     empty: "Aucune preuve en attente dans ce navigateur. Les autres navigateurs et le serveur nécessitent leurs propres vérifications.",
+    registerUnavailable: "La caisse sélectionnée dans l’activité de caisse est indisponible. Vérifiez le site et le terminal avant de chercher les preuves hors ligne.",
     send: "Envoyer les preuves conservées", sending: "Envoi des preuves conservées…", refresh: "Vérifier les preuves locales",
     offline: "Reconnectez-vous pour envoyer les preuves conservées.", otherSession: "Revenez à la session de caisse d'origine pour envoyer ces preuves ; demandez à un responsable si elle n'est plus disponible.",
     sessionUnknown: "En attente de vérification de la session de caisse d'origine. Rétablissez la connexion ou l'accès avant l'envoi.",
@@ -65,20 +67,29 @@ function QueueRecovery({ queue, sessionId, online, canSend, locale, refresh }: {
 // evidence. Scope changes remount the inventory and cannot show old tenant data.
 export function LocalOfflineRecovery(props: {
   organizationId?: string; userId?: string; locationId?: string | null; terminalId?: string | null
-  sessionId?: string | null; canRead: boolean; canSend: boolean; compact?: boolean; hideEmpty?: boolean; locale: "en" | "fr"
+  sessionId?: string | null; canRead: boolean; canSend: boolean; compact?: boolean; hideEmpty?: boolean; focusForNavigation?: boolean; locale: "en" | "fr"
 }) {
   if (!props.organizationId || !props.userId || !props.canRead) return null
   return <LocalInventory key={`${props.organizationId}:${props.userId}:${props.locationId}:${props.terminalId}`} {...props} organizationId={props.organizationId} />
 }
 
 function LocalInventory(props: Parameters<typeof LocalOfflineRecovery>[0] & { organizationId: string }) {
-  const { organizationId, locationId, terminalId, sessionId, canSend, locale } = props
+  const { organizationId, locationId, terminalId, sessionId, canSend, locale, focusForNavigation } = props
   const t = localOfflineCopy[locale]
   const [queues, setQueues] = useState<OfflineLocalQueueSummary[] | null>(null)
   const [failed, setFailed] = useState(false)
   const [online, setOnline] = useState(true)
   const [revision, setRevision] = useState(0)
+  const panelRef = useRef<HTMLElement>(null)
   const refresh = useCallback(async () => { setRevision(value => value + 1) }, [])
+  useEffect(() => {
+    if (!focusForNavigation) return
+    const frame = window.requestAnimationFrame(() => {
+      panelRef.current?.focus({ preventScroll: true })
+      panelRef.current?.scrollIntoView?.({ block: "start", behavior: "instant" })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [focusForNavigation])
   useEffect(() => {
     let alive = true, reading = false
     const read = async () => {
@@ -97,7 +108,7 @@ function LocalInventory(props: Parameters<typeof LocalOfflineRecovery>[0] & { or
     events.forEach(event => window.addEventListener(event, read))
     return () => { alive = false; window.clearInterval(tick); events.forEach(event => window.removeEventListener(event, read)) }
   }, [organizationId, locationId, terminalId, revision])
-  if (props.compact && !failed && queues !== null && !queues.some(queue => queue.pendingCount || queue.acknowledgedCount)) {
+  if (props.compact && !focusForNavigation && !failed && queues !== null && !queues.some(queue => queue.pendingCount || queue.acknowledgedCount)) {
     if (props.hideEmpty) return null
     return <section aria-label={t.title} data-testid="local-offline-recovery" className="rounded-lg border border-[var(--dash-border-subtle)] bg-[var(--dash-surface)] px-3 py-2 text-xs text-[var(--dash-text-soft)]">
       <details>
@@ -109,7 +120,7 @@ function LocalInventory(props: Parameters<typeof LocalOfflineRecovery>[0] & { or
       </details>
     </section>
   }
-  return <section aria-label={t.title} data-testid="local-offline-recovery" className="dashboard-landing-theme dark space-y-3 rounded-lg border border-[var(--dash-warning)] bg-[var(--dash-surface)] p-4 text-sm text-[var(--dash-text)]">
+  return <section ref={panelRef} tabIndex={focusForNavigation ? -1 : undefined} aria-label={t.title} data-testid="local-offline-recovery" className="dashboard-landing-theme dark scroll-mt-72 space-y-3 rounded-lg border border-[var(--dash-warning)] bg-[var(--dash-surface)] p-4 text-sm text-[var(--dash-text)] focus-visible:outline focus-visible:outline-[var(--dash-brand)] md:scroll-mt-48">
     <h2 className="font-semibold">{t.title}</h2>
     <p>{t.unsupported}</p>
     {failed ? <p role="alert">{t.unavailable}</p> : queues === null ? <p role="status">{t.checking}</p> : <>

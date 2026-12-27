@@ -70,7 +70,11 @@ export function DelegatedEvidenceDesk({ clientId, clientName, locale, onDenied, 
     finally{if(token===generation.current){setBusy(false);heading.current?.focus()}}
   }
   reload.current=()=>{void load()}
-  useEffect(()=>{void load();return()=>{++generation.current}},[clientId,period,after]) // actions reauthorize each page
+  useEffect(()=>{
+    const invalidate=()=>{++generation.current}
+    reload.current()
+    return invalidate
+  },[clientId,period,after]) // actions reauthorize each page
   useEffect(()=>{
     const hide=()=>{
       ++generation.current;suspended.current=true;setBusy(false);setData(null);setMessage("")

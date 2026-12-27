@@ -9,10 +9,10 @@ import { revalidateAfterCommit } from "@/services/_shared/cache-revalidation";
 import { requirePermission } from "@/lib/security/rbac";
 import { observeModuleAccess } from "@/services/modules/module-entitlement.service";
 import { requireSession } from "@/lib/security/auth-session";
-import { createPurchaseOrderFromLegacyIntent, hasRetainedPurchaseAuthoringIntent, purchaseAuthoringRolloutEnabled, type PurchaseAuthoringActor } from "@/services/purchase-order/purchase-order-authoring.service";
+import { createPurchaseOrderFromLegacyIntent, type PurchaseAuthoringActor } from "@/services/purchase-order/purchase-order-authoring.service";
 import { purchaseApprovalRequestSchema, type PurchaseApprovalRequest, type PurchaseApprovalPreview, type PurchaseApprovalReceipt } from "@/services/purchase-order/purchase-order-approval-contracts";
 import { ForbiddenError } from "@/services/_shared/action-errors";
-import { BusinessRuleError, toSafeActionError } from "@/services/_shared/action-errors";
+import { BusinessRuleError, NotFoundError, toSafeActionError } from "@/services/_shared/action-errors";
 import { getModuleOperationErrorReason } from "@/lib/modules/module-operation-error";
 import {
     BulkStatusUpdateSchema,
@@ -25,8 +25,6 @@ import {
 import {
     approvePurchaseOrder as approvePurchaseOrderService,
     bulkUpdateStatus,
-    clonePurchaseOrder as clonePurchaseOrderService,
-    createPurchaseOrder as createPurchaseOrderService,
     exportToCSV,
     getAnalytics,
     getGoodsReceipts,
@@ -107,12 +105,17 @@ function mapCreatePayload(payload: CreatePurchaseOrderPayload, orgId: string, us
   })
 }
 
-async function durableCreationActor(actor: Awaited<ReturnType<typeof scopedOrg>>, requestId?: string): Promise<PurchaseAuthoringActor | null> {
-  if (!purchaseAuthoringRolloutEnabled() && !(requestId && await hasRetainedPurchaseAuthoringIntent(actor.orgId, actor.userId, requestId))) return null
-  if (!requestId) throw new BusinessRuleError("Retain the original purchase creation request before submitting.", "REVIEW_REQUIRED")
+async function durableCreationActor(actor: Awaited<ReturnType<typeof scopedOrg>>): Promise<PurchaseAuthoringActor> {
   const { claims } = await requireSession()
   if (claims.userId !== actor.userId || claims.tenantId !== actor.orgId) throw new ForbiddenError()
   return { ...actor, sessionId: claims.sessionId, sessionToken: claims.sessionToken }
+}
+
+function activeCreatedOrder(orderId: string, organizationId: string) {
+  return getPurchaseOrderById(orderId, organizationId).catch(error => {
+    if (!(error instanceof NotFoundError)) throw error
+    return null
+  })
 }
 
 function mapUpdatePayload(payload: UpdatePurchaseOrderDTO, orgId: string, userId: string, session: { sessionId: string; sessionToken: string }) {
@@ -166,21 +169,37 @@ export async function createPurchaseOrder(
       auditAllowed: true,
     })
     const { orgId, userId } = actor
-    const durable = await durableCreationActor(actor, payload.requestId)
-    const retained = durable ? await createPurchaseOrderFromLegacyIntent(durable, { id: payload.requestId!, kind: "create", payload: mapCreatePayload(payload, orgId, userId) }) : null
-    const created = retained?.receipt
-      ? await getPurchaseOrderById(retained.receipt.orderId, orgId)
-      : durable ? (() => { throw new BusinessRuleError("Recover the original creation request.", "REVIEW_REQUIRED") })()
-      : await createPurchaseOrderService(mapCreatePayload(payload, orgId, userId))
+    if (!payload.requestId) throw new BusinessRuleError("Retain the original purchase creation request before submitting.", "REVIEW_REQUIRED")
+    const durable = await durableCreationActor(actor)
+    const retained = await createPurchaseOrderFromLegacyIntent(durable, { id: payload.requestId, kind: "create", payload: mapCreatePayload(payload, orgId, userId) })
+    if (!retained) throw new BusinessRuleError("Recover the original creation request.", "REVIEW_REQUIRED")
+    const created = await getPurchaseOrderById(retained.orderId, orgId)
     revalidatePurchaseOrderWorkflow(orgId, created.id)
     return response(created as PurchaseOrderWithRelations, `Purchase order ${created.orderNumber} created successfully`)
   } catch (error) {
+    const reason = getModuleOperationErrorReason(error)
+    const safe = toSafeActionError(error)
     return {
       success: false,
       data: null as unknown as PurchaseOrderWithRelations,
-      error: getModuleOperationErrorReason(error) ? "New work is stopped" : toSafeActionError(error).error,
-      ...(getModuleOperationErrorReason(error) ? { code: "FORBIDDEN" as const, reason: getModuleOperationErrorReason(error) } : {}),
+      error: reason ? "New work is stopped" : safe.error,
+      code: safe.code,
+      ...(reason ? { reason } : {}),
     }
+  }
+}
+
+export async function recoverPurchaseOrderCreation(params: { organizationId: string; requestId: string }) {
+  try {
+    const actor = await scopedOrg(params.organizationId, "purchases.orders.create", { auditAllowed: true })
+    const durable = await durableCreationActor(actor)
+    const receipt = await createPurchaseOrderFromLegacyIntent(durable, { id: params.requestId, kind: "create" })
+    if (receipt) revalidatePurchaseOrderWorkflow(actor.orgId, receipt.orderId)
+    const archived = !!receipt && !await activeCreatedOrder(receipt.orderId, actor.orgId)
+    return { success: true as const, receipt, archived }
+  } catch (error) {
+    const safe = toSafeActionError(error)
+    return { success: false as const, error: safe.error, code: safe.code }
   }
 }
 
@@ -360,9 +379,10 @@ export async function clonePurchaseOrder(params: {
     paymentTerms: string
     shippingCost: number
   }>
-}): Promise<PurchaseOrderResponse<PurchaseOrderWithRelations> & {
+}): Promise<PurchaseOrderResponse<Pick<PurchaseOrderWithRelations, "id" | "orderNumber"> & { status: PurchaseOrderStatus | null }> & {
   failure?: "denied" | "unavailable" | "unknown"
   canEdit?: boolean
+  archived?: boolean
 }> {
   try {
     const actor = await scopedOrg(params.organizationId, "purchases.orders.create", {
@@ -370,20 +390,18 @@ export async function clonePurchaseOrder(params: {
       auditAllowed: true,
     })
     const parsed = ClonePurchaseOrderSchema.parse({ ...params, organizationId: actor.orgId })
-    // An uncertain legacy result must never fall through to another legacy
-    // create. Recovery can advance only a retained intent owned by this actor.
-    if (params.recoverOnly && (!params.requestId || !await hasRetainedPurchaseAuthoringIntent(actor.orgId, actor.userId, params.requestId))) {
-      throw new BusinessRuleError("The original creation outcome needs review.", "REVIEW_REQUIRED")
+    if (!params.requestId) throw new BusinessRuleError("Retain the original clone request before submitting.", "REVIEW_REQUIRED")
+    const durable = await durableCreationActor(actor)
+    const retained = await createPurchaseOrderFromLegacyIntent(durable, { id: params.requestId, kind: "clone", payload: parsed, recoverOnly: params.recoverOnly })
+    if (!retained) throw new BusinessRuleError("The original creation outcome needs review.", "REVIEW_REQUIRED")
+    revalidatePurchaseOrderWorkflow(actor.orgId, retained.orderId)
+    const cloned = await activeCreatedOrder(retained.orderId, actor.orgId)
+    if (!cloned) return {
+      ...response({ id: retained.orderId, orderNumber: retained.orderNumber, status: null }),
+      archived: true,
     }
-    const durable = await durableCreationActor(actor, params.requestId)
-    const retained = durable ? await createPurchaseOrderFromLegacyIntent(durable, { id: params.requestId!, kind: "clone", payload: parsed }) : null
-    const cloned = retained?.receipt
-      ? await getPurchaseOrderById(retained.receipt.orderId, actor.orgId)
-      : durable ? (() => { throw new BusinessRuleError("Recover the original clone request.", "REVIEW_REQUIRED") })()
-      : await clonePurchaseOrderService(parsed, actor.userId)
-    revalidatePurchaseOrderWorkflow(actor.orgId, cloned.id)
     return {
-      ...response(cloned as PurchaseOrderWithRelations),
+      ...response({ id: cloned.id, orderNumber: cloned.orderNumber, status: cloned.status }),
       canEdit: actor.permissions.includes("purchases.orders.update"),
     }
   } catch (error) {
@@ -397,7 +415,7 @@ export async function clonePurchaseOrder(params: {
         : "unknown"
     // Only a narrow presentation reason crosses this boundary. Internal
     // exception text and metadata remain on the server.
-    return { success: false, data: null as unknown as PurchaseOrderWithRelations, ...(safe.code === "FORBIDDEN" ? { code: "FORBIDDEN" as const } : {}), failure }
+    return { success: false, data: null as unknown as PurchaseOrderWithRelations, code: safe.code, failure }
   }
 }
 

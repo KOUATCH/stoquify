@@ -86,6 +86,7 @@ interface CustomerManagementDashboardProps {
   organizationId: string
   locale?: Locale
   basePath?: string
+  canCreate: boolean
   initialAction?: "create"
   initialEditId?: string
   initialAnalyticsId?: string
@@ -460,6 +461,7 @@ export default function CustomerManagementDashboard({
   organizationId,
   locale = "en",
   basePath = "/dashboard/customers",
+  canCreate,
   initialAction,
   initialEditId,
   initialAnalyticsId,
@@ -977,12 +979,14 @@ export default function CustomerManagementDashboard({
               <RefreshCw className={cn("h-4 w-4", isFetching && "animate-spin")} />
               {isFetching ? t.refreshing : t.refresh}
             </Button>
-            <Button asChild className="dashboard-button-create h-10 w-full rounded-lg sm:w-auto">
-              <Link href={`${basePath}/new`}>
-                <Plus className="h-4 w-4" />
-                {t.create}
-              </Link>
-            </Button>
+            {canCreate && (
+              <Button asChild className="dashboard-button-create h-10 w-full rounded-lg sm:w-auto">
+                <Link href={`${basePath}/new`}>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  {t.create}
+                </Link>
+              </Button>
+            )}
           </div>
         </div>
 

@@ -10,6 +10,8 @@ import { useOpenItemsDashboard } from "@/hooks/finance/useOpenItemsDashboard"
 import { formatSalesDecimal } from "@/lib/analytics/sales-performance-scope"
 import { dashboardPanelClass, dashboardControlClass } from "./finance-dashboard-theme"
 import type { OpenItemsScope } from "@/services/finance/open-items-dashboard.contract"
+import type { OpenItemsDocument } from "@/lib/finance/open-items-query-key"
+import { ReceivablesSnapshotControls } from "./ReceivablesSnapshotControls"
 import { OpenItemsFilters } from "./OpenItemsExplorer"
 import { OpenItemsInvoiceTable } from "./OpenItemsInvoiceTable"
 import { ReceivablesCollectionsPanel } from "./ReceivablesCollectionsPanel"
@@ -60,13 +62,13 @@ const copy = {
 }
 
 /** Current position, invoice review queues and independently scoped workflow activity. */
-export function OpenItemsDashboard({ view }: { view: OpenItemsScope["view"] }) {
+export function OpenItemsDashboard({ view, initialDocument }: { view: OpenItemsScope["view"]; initialDocument?: OpenItemsDocument }) {
   const locale = useLocale() === "fr" ? "fr" : "en"
   const t = copy[locale]
   const [scope, setScope, activity] = useOpenItemsScope(view, locale)
   const [receiptDraft, setReceiptDraft] = useState<{ key: string; start: string; end: string }>()
   const [searchDraft, setSearchDraft] = useState<{ key: string; value: string }>()
-  const query = useOpenItemsDashboard({ ...scope, view })
+  const query = useOpenItemsDashboard({ ...scope, view }, initialDocument)
   useEffect(() => { setReceiptDraft(undefined) }, [activity?.period?.start, activity?.period?.end, query.identity?.userId, query.identity?.organizationId])
   useEffect(() => { setSearchDraft(undefined) }, [scope.search, query.identity?.userId, query.identity?.organizationId])
   const report = query.data
@@ -78,12 +80,20 @@ export function OpenItemsDashboard({ view }: { view: OpenItemsScope["view"] }) {
     const timer = setTimeout(() => setLoadDelayed(true), 30_000)
     return () => clearTimeout(timer)
   }, [waitingForReport, view, query.identity?.userId, query.identity?.organizationId])
-  const history = openItemsHistoryHref(locale, scope, undefined, activity?.period)
+  const boundary = view === "receivables" ? report?.boundary : undefined
+  const displayedScope = boundary ? { ...scope, ...boundary } : scope
+  const changeFilter = (next: OpenItemsScope) => {
+    if (!boundary) return setScope(next)
+    const { after: _previousCursor, ...filters } = next
+    setScope({ ...filters, ...boundary })
+  }
+  const history = openItemsHistoryHref(locale, displayedScope, undefined, activity?.period)
   const permissions = query.identity?.enabled ? query.identity.permissionKey.split("|") : []
   const canHistory = canOpenItemsHistory(view, permissions)
-  const reset = () => setScope({ ...scope, page: 1, revision: undefined })
+  const reset = () => setScope({ ...scope, page: 1, revision: undefined, ...(scope.after ? { after: undefined } : {}) })
+  const liveScope = () => setScope({ ...scope, asOf: undefined, recordedThrough: undefined, after: undefined, revision: undefined, page: 1 })
   if (query.accessState) return <DashboardRouteState embedded kind={query.accessState} locale={locale} primaryHref={`/${locale}/dashboard`} primaryLabel={t.back} />
-  if (query.isError) return <DashboardRouteState embedded kind="error" locale={locale} title={t.error} message={query.error?.message || t.errorDetail} primaryHref={canHistory ? history : `/${locale}/dashboard`} primaryLabel={canHistory ? t.history : t.back} actions={<Button onClick={() => { if ((scope.page ?? 1) > 1 || scope.revision) reset(); else void query.refetch() }}>{t.retry}</Button>} />
+  if (query.isError) return <DashboardRouteState embedded kind="error" locale={locale} title={t.error} message={query.error?.message || t.errorDetail} primaryHref={canHistory ? history : `/${locale}/dashboard`} primaryLabel={canHistory ? t.history : t.back} actions={<><Button onClick={() => { if ((scope.page ?? 1) > 1 || scope.revision) reset(); else void query.refetch() }}>{t.retry}</Button>{(scope.asOf || scope.recordedThrough) && <Button variant="outline" onClick={liveScope}>{locale === "fr" ? "Revenir aux soldes actuels" : "Return to current balances"}</Button>}</>} />
   if (!report) return <div role={loadDelayed ? "alert" : undefined}><DashboardRouteState embedded kind={loadDelayed ? "error" : "loading"} locale={locale} title={loadDelayed ? t.delayed : undefined} message={loadDelayed ? t.delayedDetail : undefined} primaryHref={`/${locale}/dashboard`} primaryLabel={t.back} actions={loadDelayed ? <Button asChild><a href={openItemsHref(locale, scope, activity?.period)}>{t.reload}</a></Button> : undefined} /></div>
   const draftKey = `${query.identity?.userId}:${report.organization.id}`
   const receiptDraftKey = `${draftKey}:${activity?.period?.start ?? ""}:${activity?.period?.end ?? ""}`
@@ -93,9 +103,10 @@ export function OpenItemsDashboard({ view }: { view: OpenItemsScope["view"] }) {
       <Card className={dashboardPanelClass}>
         <CardHeader><h1 className="text-2xl font-semibold">{t[view]}</h1><p className="text-sm text-[var(--dash-text-soft)]">{t.scope}</p></CardHeader>
         <CardContent className="flex flex-wrap items-end gap-3">
-          <div className="min-w-0 basis-full text-sm xl:flex-1"><p>{report.organization.name} · {t.current}</p><p>{t.checked}: {new Intl.DateTimeFormat(locale, { timeZone: report.organization.timezone, dateStyle: "medium", timeStyle: "short" }).format(new Date(report.checkedAt))} · {report.organization.timezone}</p></div>
-          <label className="grid w-full min-w-0 gap-1 text-sm sm:w-auto">{t.location}<select className={`${dashboardControlClass} w-full max-w-full sm:max-w-xs`} value={scope.locationId ?? ""} onChange={event => setScope({ view, locationId: event.target.value || undefined })}><option value="">{t.all}</option>{report.locations.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
+          <div className="min-w-0 basis-full text-sm xl:flex-1"><p>{report.organization.name} · {scope.asOf ? (locale === "fr" ? "Situation des factures à la date choisie" : "Invoice position at the selected date") : t.current}</p><p>{t.checked}: {new Intl.DateTimeFormat(locale, { timeZone: report.organization.timezone, dateStyle: "medium", timeStyle: "short" }).format(new Date(report.checkedAt))} · {report.organization.timezone}</p></div>
+          <label className="grid w-full min-w-0 gap-1 text-sm sm:w-auto">{t.location}<select className={`${dashboardControlClass} w-full max-w-full sm:max-w-xs`} value={scope.locationId ?? ""} onChange={event => changeFilter({ view, locationId: event.target.value || undefined })}><option value="">{t.all}</option>{report.locations.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
           <Button className="dashboard-button-primary" disabled={query.isFetching} onClick={() => { if ((scope.page ?? 1) > 1 || scope.revision) reset(); else void query.refetch() }}>{query.isFetching ? t.refreshing : t.refresh}</Button>
+          {boundary && <ReceivablesSnapshotControls key={JSON.stringify([report.organization.id, scope.asOf, scope.recordedThrough])} boundary={boundary} pinned={Boolean(scope.asOf || scope.recordedThrough)} locale={locale} onChange={cutoffs => setScope({ ...scope, ...cutoffs, page: 1, revision: undefined, after: undefined })} />}
         </CardContent>
       </Card>
       <p role="status" className="text-sm text-[var(--dash-text-soft)]">{view === "receivables" ? t.posted : t.apProof}{report.coverage === "unverified" ? ` — ${t.incomplete}` : ""}</p>
@@ -113,16 +124,16 @@ export function OpenItemsDashboard({ view }: { view: OpenItemsScope["view"] }) {
           [locale === "fr" ? "Part du premier tiers" : "Largest counterparty share", group.performance?.largestCounterpartyShare],
           [locale === "fr" ? "Part des cinq premiers tiers" : "Top five counterparties share", group.performance?.topFiveShare],
         ]).map(([label, value]) => <div key={label}><dt className="text-sm">{label}</dt><dd className="tabular-nums">{value == null ? t.unavailable : `${formatSalesDecimal(value, locale)} %`}</dd></div>)}<div><dt className="text-sm">{locale === "fr" ? "À échéance de demain à 30 jours" : "Due tomorrow through 30 days"}</dt><dd>{money(group.due?.next30 ?? null, group.currency)}</dd></div></dl></CardContent></Card>
-        {group.topCounterparties && <div><h3 className="font-medium">{locale === "fr" ? "Les 5 tiers aux soldes les plus élevés" : "Top 5 counterparties by outstanding balance"}</h3><ul className="flex flex-wrap gap-3">{group.topCounterparties.map(party => <li key={party.id}><Button variant="outline" className="h-auto min-h-10 whitespace-normal text-left" onClick={() => setScope({ view, locationId: scope.locationId, currency: group.currency, counterpartyId: party.id })}>{party.name} · {money(party.outstanding, group.currency)} ({party.count})</Button></li>)}</ul></div>}
+        {group.topCounterparties && <div><h3 className="font-medium">{locale === "fr" ? "Les 5 tiers aux soldes les plus élevés" : "Top 5 counterparties by outstanding balance"}</h3><ul className="flex flex-wrap gap-3">{group.topCounterparties.map(party => <li key={party.id}><Button variant="outline" className="h-auto min-h-10 whitespace-normal text-left" onClick={() => changeFilter({ view, locationId: scope.locationId, currency: group.currency, counterpartyId: party.id })}>{party.name} · {money(party.outstanding, group.currency)} ({party.count})</Button></li>)}</ul></div>}
       </section>)}
       <Card className={dashboardPanelClass}><CardHeader><h2 className="font-semibold">{t.invoices}</h2></CardHeader><CardContent className="min-w-0">
-        <OpenItemsFilters scope={scope} report={report} locale={locale} onChange={setScope} search={searchDraft?.key === draftKey ? searchDraft.value : scope.search ?? ""} setSearch={value => setSearchDraft({ key: draftKey, value })}>
-          <OpenItemsInvoiceTable report={report} scope={scope} locale={locale} pending={Boolean(query.isFetching)} onChange={setScope} canHistory={canHistory} permissions={permissions} period={activity?.period} />
+        <OpenItemsFilters scope={displayedScope} report={report} locale={locale} onChange={changeFilter} search={searchDraft?.key === draftKey ? searchDraft.value : scope.search ?? ""} setSearch={value => setSearchDraft({ key: draftKey, value })}>
+          <OpenItemsInvoiceTable report={report} scope={displayedScope} locale={locale} pending={Boolean(query.usingInitialDocument || query.isFetching)} onChange={setScope} canHistory={canHistory} permissions={permissions} period={activity?.period} />
         </OpenItemsFilters>
       </CardContent></Card>
       {view === "receivables" ? <ReceivablesCollectionsPanel key={draftKey} identity={query.identity} organizationId={report.organization.id} locationId={scope.locationId} timezone={report.organization.timezone} checkedAt={report.checkedAt} locale={locale} period={activity?.period} onPeriodChange={period => activity?.setPeriod(period)} draft={receiptDraft?.key === receiptDraftKey ? receiptDraft : undefined} onDraftChange={draft => setReceiptDraft({ ...draft, key: receiptDraftKey })} /> : <PayablesWorkflowPanel identity={query.identity} organizationId={report.organization.id} timezone={report.organization.timezone} locale={locale} />}
       {view === "payables" && query.identity && <PayablesPaymentActivity key={draftKey} identity={query.identity} timezone={report.organization.timezone} checkedAt={report.checkedAt} locale={locale} selectedPeriod={activity?.period} onPeriodChange={activity?.setPeriod} returnTo={openItemsHref(locale, scope, activity?.period)} />}
-      <nav aria-label={t.history} className="flex flex-wrap gap-3"><>{canHistory && <Button asChild variant="outline"><Link href={history}>{t.history}</Link></Button>}</>{view === "payables" && hasRbacPermission(permissions, "purchasing.ap.invoice.view") && <Button asChild variant="outline"><Link href={`/${locale}/dashboard/purchases/payables`}>{t.workbench}</Link></Button>}</nav>
+      <nav aria-label={t.history} className="flex flex-wrap gap-3"><>{canHistory && <Button asChild variant="outline"><Link href={history} prefetch={view === "receivables" ? false : undefined}>{t.history}</Link></Button>}</>{view === "payables" && hasRbacPermission(permissions, "purchasing.ap.invoice.view") && <Button asChild variant="outline"><Link href={`/${locale}/dashboard/purchases/payables`}>{t.workbench}</Link></Button>}</nav>
       <p className="text-xs text-[var(--dash-text-soft)]">{t.broader} {locale === "fr" ? "Les exports contrôlés sont disponibles dans l’historique avec les droits requis et une authentification récente. Leur périmètre est celui de l’historique, pas la page de factures visible." : "Controlled exports are available in history with the required permissions and fresh authentication. Their scope follows history, not the visible invoice page."}</p>
       {view === "payables" && <p className="text-sm">{locale === "fr" ? "Couverture de financement indisponible : les échéances ne sont pas comparées à un solde bancaire disponible vérifié, aux fonds restreints ou aux engagements. Aucune remise pour paiement anticipé n’est estimée." : "Funding coverage unavailable: due obligations are not compared with a verified available bank balance, restricted funds or commitments. No early-payment discount is estimated."}</p>}
     </div>

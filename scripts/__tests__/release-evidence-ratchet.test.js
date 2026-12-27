@@ -22,6 +22,34 @@ afterEach(() => {
 });
 
 describe("release evidence ratchet", () => {
+  it("accepts the real split package wiring without releasing a candidate", () => {
+    const root = completeFixture();
+    const actual = JSON.parse(fs.readFileSync(path.join(__dirname, "../../package.json"), "utf8"));
+    writeJson(root, "package.json", actual);
+    const report = buildReleaseEvidence(root, { release: "on", environment: completeReleaseEnvironment() });
+    expect(report.checks.find(item => item.id === "prisma_migration_automation_is_wired")?.ready).toBe(true);
+  });
+
+  it.each([
+    ["build", "npm run release:secrets:preflight && npm run prisma:migrate:deploy:safe"],
+    ["build:linted", "npm run prisma:migrate:deploy && npm run build:app"],
+    ["prebuild", "prisma migrate deploy"],
+    ["postbuild:app", "node scripts/promote-release-schema.cjs"],
+    ["release:artifact", undefined],
+    ["release:artifact:verify", undefined],
+    ["release:schema:promote", undefined],
+    ["release:schema:promote", "prisma migrate deploy"],
+    ["prisma:migrate:deploy:safe", "echo skipped"],
+  ])("refuses an unsafe or missing %s command under forced release", (name, value) => {
+    const root = completeFixture();
+    const pkg = packageFixture();
+    pkg.scripts[name] = value;
+    writeJson(root, "package.json", pkg);
+    const report = buildReleaseEvidence(root, { release: "on", environment: completeReleaseEnvironment() });
+    expect(report.checks.find(item => item.id === "prisma_migration_automation_is_wired")?.ready).toBe(false);
+    expect(gateResultForReport(report, "fail").exitCode).toBe(1);
+  });
+
   it("distinguishes structurally clear evidence from release readiness", () => {
     expect(
       readinessSummaryIsClear({
@@ -237,17 +265,23 @@ function packageFixture() {
   ).join(" && ");
   return {
     scripts: {
-      build:
-        "npm run release:secrets:preflight && npm run prisma:migrate:deploy:safe",
+      "build": "npm run release:secrets:preflight && npm run build:linted",
+      "build:linted": "npm run lint && npm run build:app",
+      "build:app": "node scripts/build-app-safe.js",
+      "build:app:next": "next build",
+      "lint": "eslint app actions components config hooks lib services --ext .js,.jsx,.ts,.tsx",
+      "release:secrets:preflight": "node scripts/release-secret-preflight.js --mode fail --release auto --out what-next/release-secret-preflight.md --json-out what-next/release-secret-preflight.json",
+      "release:artifact": "node scripts/release-artifact.cjs prepare",
+      "release:artifact:verify": "node scripts/release-artifact.cjs verify",
+      "release:schema:promote": "node scripts/promote-release-schema.cjs",
+      "prisma:migrate:deploy:safe": "node scripts/prisma-production-migration-gate.js --mode execute --environment auto --out what-next/prisma-migration-deployment-readiness.md --json-out what-next/prisma-migration-deployment-readiness.json",
       "policy:gates": `${policyGates} && npm run release:secrets:preflight && npm run release:evidence:gate`,
       "verify:release":
         "npm run public-identity:abuse:gate:release && npm run receipt:token:config-gate:release && npm run release:secrets:preflight:release && npm run prisma:migration:release:preflight && npm run release:evidence:gate:release",
       "verify:ci": "npm run prisma:migrate:deploy && npm run verify:repo",
-      "release:secrets:preflight": "node preflight.js",
       "release:secrets:preflight:release": "node preflight.js --release",
       "prisma:migration:safety:gate": "node migration.js",
       "prisma:migration:release:preflight": "node migration.js --release",
-      "prisma:migrate:deploy:safe": "node migration.js --execute",
       "ci:release:gate": "node ci.js",
       "release:evidence:gate": "node evidence.js",
       "release:evidence:gate:release": "node evidence.js --release",

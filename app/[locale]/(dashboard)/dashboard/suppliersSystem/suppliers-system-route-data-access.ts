@@ -74,6 +74,20 @@ export const suppliersSystemRouteCatalog: SuppliersSystemRouteSurface[] = [
       accessIntent: "write",
     },
   },
+  {
+    key: "suppliers-system-bank",
+    route: "/dashboard/suppliersSystem/[id]/bank",
+    resource: "SupplierBankChangeRequest",
+    title: "Supplier payment destinations",
+    permissions: ["purchasing.supplier.bank.request", "purchasing.supplier.bank.approve"],
+    permissionMode: "any",
+    module: {
+      moduleSlug: "purchasing",
+      surface: "/dashboard/suppliersSystem/[id]/bank",
+      accessIntent: "read",
+      mode: "enforce",
+    },
+  },
 ]
 
 export const suppliersSystemRouteMap: Record<string, SuppliersSystemRouteSurface> = Object.fromEntries(

@@ -1,8 +1,10 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{PrismaClient}=require('@prisma/client'),argon2=require('argon2')
 const target=JSON.parse(fs.readFileSync(path.join(__dirname,'DATABASE_TARGET.json'),'utf8'))
 if(target.host!=='localhost'||target.user!=='retention_fixture'||!/^stoquify_pos_audit_20261018_[a-f0-9]+$/.test(target.database))throw Error('Invalid P08 target')
-const db=new PrismaClient({datasources:{db:{url:`postgresql://retention_fixture@localhost:${target.port}/${target.database}?schema=public`}}})
+const guard=require('../../../../../scripts/reviewed-stock-fixture-guards.cjs')
+const db=new PrismaClient({datasources:{db:{url:guard.retentionTarget(target)}}})
 async function main(){
+ await guard.assertDisposableDatabaseIdentity(db,target.database)
  const output=path.join(__dirname,'MANAGER_FIXTURE.json');if(fs.existsSync(output))throw Error('Preserve fixture')
  const suffix=crypto.randomBytes(6).toString('hex'),organizationId='p08-manager-'+suffix,locationId='p08-location-'+suffix,actors={}
  await db.organization.create({data:{id:organizationId,name:'Synthetic P08 manager shop',slug:organizationId,currency:'XAF',requestedModules:[]}})

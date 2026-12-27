@@ -5,6 +5,7 @@ const path = require("path")
 const {
   DEFAULT_BUILD_TIMEOUT_MS,
   cleanNextOutput,
+  excludeStandalonePrivateFiles,
   devProcessUsesBuildOutput,
   findOrphanedBuildProcesses,
   inferDevelopmentDistDir,
@@ -26,6 +27,88 @@ function writeFile(filePath, contents = "") {
 }
 
 describe("safe build app wrapper", () => {
+  it("removes traced development upload copies only from standalone and can run twice", () => {
+    const root = makeTempRoot()
+    const output = path.join(root, ".next-phase9-test")
+    const runtime = path.join(output, "standalone")
+    const files = ["public/uploads/org_A/a.png", "public/uploads/org_A/b.jpg", "public/uploads/org_B/b.webp"]
+    for (const file of files) {
+      writeFile(path.join(root, file), "synthetic")
+      writeFile(path.join(runtime, file), "synthetic")
+    }
+    writeFile(path.join(runtime, "public/brand.png"), "logo")
+    expect(excludeStandalonePrivateFiles(root, output)).toBe(3)
+    expect(excludeStandalonePrivateFiles(root, output)).toBe(0)
+    expect(fs.existsSync(path.join(runtime, "public/uploads"))).toBe(false)
+    for (const file of files) expect(fs.readFileSync(path.join(root, file), "utf8")).toBe("synthetic")
+    expect(fs.readFileSync(path.join(runtime, "public/brand.png"), "utf8")).toBe("logo")
+  })
+
+  it.each(["mismatch", "unknown", "junction", "hardlink"])("refuses %s uploads before removing any copy", mode => {
+    const root = makeTempRoot()
+    const output = path.join(root, ".next")
+    const runtime = path.join(output, "standalone")
+    const dir = "public/uploads/org_A"
+    const source = path.join(root, dir, "photo.png")
+    const copy = path.join(runtime, dir, "photo.png")
+    writeFile(path.join(root, ".env"), "synthetic")
+    writeFile(path.join(runtime, ".env"), "synthetic")
+    if (mode !== "unknown") writeFile(source, "original")
+    fs.mkdirSync(path.join(runtime, "public/uploads"), { recursive: true })
+    if (mode === "junction") fs.symlinkSync(path.dirname(source), path.dirname(copy), "junction")
+    else if (mode === "hardlink") {
+      fs.mkdirSync(path.dirname(copy))
+      fs.linkSync(source, copy)
+    } else writeFile(copy, "different")
+    expect(() => excludeStandalonePrivateFiles(root, output)).toThrow()
+    expect(fs.existsSync(copy)).toBe(true)
+    expect(fs.existsSync(path.join(runtime, ".env"))).toBe(true)
+    if (mode !== "unknown") expect(fs.readFileSync(source, "utf8")).toBe("original")
+  })
+
+  it("removes only matching standalone environment copies and preserves source files", async () => {
+    const root = makeTempRoot()
+    const output = path.join(root, ".next-phase9-test")
+    const names = [".env", ".env.production"]
+    for (const name of names) writeFile(path.join(root, name), "fixture-" + name)
+    const result = await runSafeBuild({
+      root, processRows: [], env: { NEXT_DIST_DIR: ".next-phase9-test" },
+      buildRunner: async () => {
+        for (const name of names) writeFile(path.join(output, "standalone", name), "fixture-" + name)
+        writeFile(path.join(output, "standalone/server.js"), "server")
+        writeFile(path.join(output, "BUILD_ID"), "test")
+        writeFile(path.join(output, "static/test/_ssgManifest.js"))
+        return { exitCode: 0 }
+      },
+    })
+    expect(result.status).toBe("passed")
+    for (const name of names) {
+      expect(fs.readFileSync(path.join(root, name), "utf8")).toBe("fixture-" + name)
+      expect(fs.existsSync(path.join(output, "standalone", name))).toBe(false)
+    }
+    expect(fs.readFileSync(path.join(output, "standalone/server.js"), "utf8")).toBe("server")
+  })
+
+  it.each(["different", "junction", "hardlink"])("fails closed on a %s environment copy", async mode => {
+    const root = makeTempRoot()
+    const output = path.join(root, ".next", "standalone")
+    const source = path.join(root, ".env")
+    writeFile(source, "fixture")
+    await expect(runSafeBuild({
+      root, processRows: [], env: {},
+      buildRunner: async () => {
+        fs.mkdirSync(path.dirname(output), { recursive: true })
+        if (mode === "junction") fs.symlinkSync(root, output, "junction")
+        else if (mode === "hardlink") {
+          fs.mkdirSync(output)
+          fs.linkSync(source, path.join(output, ".env"))
+        } else writeFile(path.join(output, ".env"), "foreign")
+        return { exitCode: 0 }
+      },
+    })).rejects.toThrow(/Unsafe standalone|Unexpected environment/)
+    expect(fs.readFileSync(source, "utf8")).toBe("fixture")
+  })
+
   it("rejects an absent output below an existing link outside the workspace", () => {
     const root = makeTempRoot()
     const outside = makeTempRoot()

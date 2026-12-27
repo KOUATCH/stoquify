@@ -15,6 +15,7 @@ import {
 import { notify } from "@/lib/notifications/notify"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { format } from "date-fns"
+import Image from "next/image"
 import { memo, useCallback, useEffect, useMemo, useState } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { Link } from "@/i18n/navigation"
@@ -152,7 +153,11 @@ const STOCK_FILTER_OPTIONS = [
   { value: "reserved", label: "Reserved" },
 ] as const
 
+type ServerPage = { page: number; pageSize: number; totalItems: number }
+
 interface ItemManagementProps {
+  serverPage?: ServerPage
+  stockVisible?: boolean
   title: string
   editingId: string
   organizationId: string
@@ -191,7 +196,9 @@ const getColumns = (
   handleDeleteClick: (item: ItemWithInventoryLevelsPayload) => void,
   isDeleting: boolean,
   itemToDelete: ItemWithInventoryLevelsPayload | null,
-  locale: Locale
+  locale: Locale,
+  serverPaged: boolean,
+  stockVisible: boolean,
 ): ColumnDef<ItemWithInventoryLevelsPayload>[] => [
     {
       id: "select",
@@ -220,9 +227,13 @@ const getColumns = (
         return (
           <div className="flex min-w-[220px] items-center gap-3">
             <div className="h-10 w-10 flex-shrink-0 overflow-hidden rounded-md border">
-              <img
+              <Image
+                unoptimized
+                width={40}
+                height={40}
+                loading="eager"
                 src={item.thumbnail || DEFAULT_IMAGE_URL}
-                alt={item.name}
+                alt={item.name ?? ""}
                 className="h-full w-full object-cover object-center"
               />
             </div>
@@ -257,6 +268,16 @@ const getColumns = (
       cell: ({ row }) => {
         const { stock: quantity, threshold } = getItemInventorySummary(row.original)
 
+        if (!stockVisible) return <span>{inventoryItemsText("Unavailable", locale)}</span>
+        if (serverPaged) {
+          const summary = row.original.siteStockSummary
+          if (!summary?.siteCount) return <span>{inventoryItemsText("No site stock record", locale)}</span>
+          return <div className="space-y-1">
+            <span className="tabular-nums">{quantity.toLocaleString(locale)} {inventoryItemsText("in stock", locale)}</span>
+            {summary.lowStockCount > 0 && <p className="text-xs text-[var(--dash-warning)]">{inventoryItemsText("Low-stock sites", locale)} · {summary.lowStockCount}</p>}
+            {summary.outOfStockCount > 0 && <p className="text-xs text-[var(--dash-danger)]">{inventoryItemsText("Stockout sites", locale)} · {summary.outOfStockCount}</p>}
+          </div>
+        }
         let status = "default"
         if (quantity <= 0) status = "destructive"
         else if (quantity <= threshold) status = "warning"
@@ -274,7 +295,7 @@ const getColumns = (
       header: inventoryItemsText("Total Value", locale),
       cell: ({ row }) => {
         const value = row.getValue<number>("value")
-        return <span className="font-medium">{formatCurrency(value)}</span>
+        return <span className="font-medium">{stockVisible ? formatCurrency(value) : inventoryItemsText("Unavailable", locale)}</span>
       },
     },
     {
@@ -336,6 +357,8 @@ const ModernItemTable = ({
   title,
   initialSearch = "",
   activeFilterChips = [],
+  serverPage,
+  stockVisible = true,
   locale = "en",
 }: {
   data: ItemWithInventoryLevelsPayload[]
@@ -346,6 +369,8 @@ const ModernItemTable = ({
   title: string
   initialSearch?: string
   activeFilterChips?: ActiveFilterChip[]
+  serverPage?: ServerPage
+  stockVisible?: boolean
   locale?: Locale
 }) => {
   const [sorting, setSorting] = useState<SortingState>([])
@@ -379,8 +404,8 @@ const ModernItemTable = ({
   }, [initialSearch])
 
   useEffect(() => {
-    setCanonicalSearch(globalFilter)
-  }, [globalFilter, setCanonicalSearch])
+    if (globalFilter !== initialSearch) setCanonicalSearch(globalFilter)
+  }, [globalFilter, initialSearch, setCanonicalSearch])
 
   useEffect(() => {
     setDateFilteredData(data)
@@ -401,7 +426,21 @@ const ModernItemTable = ({
       columnOrder,
       rowSelection,
       globalFilter,
+      ...(serverPage ? { pagination: { pageIndex: serverPage.page - 1, pageSize: serverPage.pageSize } } : {}),
     },
+    ...(serverPage ? {
+      manualPagination: true,
+      manualFiltering: true,
+      rowCount: serverPage.totalItems,
+      onPaginationChange: (update: import("@tanstack/react-table").Updater<import("@tanstack/react-table").PaginationState>) => {
+        const previous = { pageIndex: serverPage.page - 1, pageSize: serverPage.pageSize }
+        const next = typeof update === "function" ? update(previous) : update
+        const params = new URLSearchParams(searchParams)
+        params.set("page", String(next.pageSize === previous.pageSize ? next.pageIndex + 1 : 1))
+        params.set("pageSize", String(next.pageSize))
+        router.replace(pathname + "?" + params.toString(), { scroll: false })
+      },
+    } : {}),
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,
     onColumnVisibilityChange: setColumnVisibility,
@@ -489,7 +528,7 @@ const ModernItemTable = ({
             <div className="min-w-0">
               <h2 className="text-lg font-semibold text-[var(--dash-text)]">{tableTitle}</h2>
               <p className="mt-1 break-words text-sm text-[var(--dash-text-soft)]">
-                {locale === "fr" ? `${filteredRowCount.toLocaleString(locale)} articles affichés sur ${data.length.toLocaleString(locale)}` : `Showing ${filteredRowCount.toLocaleString(locale)} of ${data.length.toLocaleString(locale)} items`}
+                {locale === "fr" ? `${filteredRowCount.toLocaleString(locale)} articles affichés sur ${(serverPage?.totalItems ?? data.length).toLocaleString(locale)}` : `Showing ${filteredRowCount.toLocaleString(locale)} of ${(serverPage?.totalItems ?? data.length).toLocaleString(locale)} items`}
               </p>
             </div>
           </div>
@@ -588,7 +627,7 @@ const ModernItemTable = ({
               locale={locale}
               variant="landing"
             />
-            <Select value={stockFilter} onValueChange={handleStockFilterChange}>
+            <Select disabled={!stockVisible} value={stockFilter} onValueChange={handleStockFilterChange}>
               <SelectTrigger aria-label={inventoryItemsText("Stock status", locale)} className="dashboard-control h-9 w-full rounded-lg sm:w-[160px]">
                 <SelectValue placeholder={inventoryItemsText("Stock status", locale)} />
               </SelectTrigger>
@@ -785,6 +824,8 @@ const ItemManagement = memo<ItemManagementProps>(
     initialTaxRateData,
     initialSearch = "",
     activeFilterChips = [],
+    serverPage,
+    stockVisible = true,
     locale = "en",
     currency = "XAF",
   }) => {
@@ -810,7 +851,12 @@ const ItemManagement = memo<ItemManagementProps>(
     } = useItemManagement()
 
     // API hooks
-    const { refetch, isLoading, error } = useOrgItemsNew(organizationId)
+    const router = useRouter()
+    const { refetch: refetchLegacy, isLoading, error } = useOrgItemsNew(organizationId, { enabled: !serverPage })
+    const refetch = useCallback(async () => {
+      if (serverPage) router.refresh()
+      else await refetchLegacy()
+    }, [router, serverPage, refetchLegacy])
     const createItemMutation = useCreateItem()
     const deleteItemMutation = useDeleteItem()
 
@@ -861,8 +907,8 @@ const ItemManagement = memo<ItemManagementProps>(
             SKU: item.sku,
             "Cost Price": item.costPrice,
             "Selling Price": item.sellingPrice,
-            Stock: getItemInventorySummary(item).stock,
-            "Total Value": getItemInventorySummary(item).value,
+            Stock: stockVisible ? getItemInventorySummary(item).stock : undefined,
+            "Total Value": stockVisible ? getItemInventorySummary(item).value : undefined,
             "Date Added": formatDate(item.createdAt),
           }))
 
@@ -885,7 +931,7 @@ const ItemManagement = memo<ItemManagementProps>(
           })
         }
       },
-      [locale, organizationId],
+      [locale, organizationId, stockVisible],
     )
 
     // Form handlers
@@ -984,8 +1030,8 @@ const ItemManagement = memo<ItemManagementProps>(
 
     // Table columns
     const columns = useMemo(
-      () => getColumns(moneyFormatter.format, formatDisplayDate, handleEditClick, handleDeleteClick, deleteItemMutation.isPending, itemToDelete, locale),
-      [handleEditClick, handleDeleteClick, deleteItemMutation.isPending, itemToDelete, locale, moneyFormatter, formatDisplayDate]
+      () => getColumns(moneyFormatter.format, formatDisplayDate, handleEditClick, handleDeleteClick, deleteItemMutation.isPending, itemToDelete, locale, Boolean(serverPage), stockVisible),
+      [handleEditClick, handleDeleteClick, deleteItemMutation.isPending, itemToDelete, locale, moneyFormatter, formatDisplayDate, serverPage, stockVisible]
     )
 
     // Error state
@@ -1011,7 +1057,9 @@ const ItemManagement = memo<ItemManagementProps>(
         <ModernItemTable
           data={itemsArray}
           columns={columns}
-          isLoading={isLoading}
+          isLoading={!serverPage && isLoading}
+          serverPage={serverPage}
+          stockVisible={stockVisible}
           onRefresh={handleRefresh}
           onExport={handleExport}
           title={title || inventoryItemsText("Items Management", locale)}

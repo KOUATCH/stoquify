@@ -18,6 +18,9 @@ import {
 } from "@/services/inventory/inventory-read.service"
 import { postInventoryReservationBatch } from "@/services/inventory/inventory-stock-event.service"
 import { observeModuleAccess } from "@/services/modules/module-entitlement.service"
+import { stockSiteAccess } from "@/services/inventory/site-shortage-scope"
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
+import { transferSiteWhere } from "@/services/inventory/transfer-site-authority"
 import { createStockTransfer as createStockTransferService } from "@/services/inventory/inventory-transfer.service"
 import {
   createItem as createInventoryItem,
@@ -159,6 +162,8 @@ async function trustedInventoryContext(
     organizationId: ctx.orgId,
     userId: ctx.userId,
     permissions: ctx.permissions,
+    roles: ctx.roles,
+    isSuperUser: ctx.isSuperUser,
   }
 }
 
@@ -272,8 +277,11 @@ export const getInventoryLevels = inventoryAction(
       permission: "inventory.levels.read",
       resource: "InventoryLevel",
     })
-    const levels = await readInventoryLevels({ organizationId: ctx.organizationId, filters })
-    return { success: true, data: levels }
+    const sourcePicker = filters?.transferEligible && filters.locationId && !filters.lowStock && !filters.outOfStock
+      && hasRbacPermission(ctx.permissions, "inventory.stock.transfer")
+    const site = sourcePicker ? { visible: true, managerId: transferSiteWhere(ctx)?.managerId ?? null } : stockSiteAccess(ctx)
+    const levels = await readInventoryLevels({ organizationId: ctx.organizationId, filters, site })
+    return { success: true, data: sourcePicker ? levels.map(({ shortage, ...level }) => level) : levels }
   },
   {
     actionName: "getInventoryLevels",
@@ -421,7 +429,7 @@ export const getInventoryStats = inventoryAction(
       permission: "inventory.read",
       resource: "InventoryDashboard",
     })
-    const stats = await readInventoryStats(ctx.organizationId)
+    const stats = await readInventoryStats(ctx.organizationId, stockSiteAccess(ctx))
     return { success: true, data: stats as InventoryStats }
   },
   {
@@ -512,7 +520,13 @@ export const getStockTransfers = inventoryAction(
       permission: "TRANSFERS_READ",
       resource: "StockTransfer",
     })
-    const transfers = await listStockTransferRecords(ctx.organizationId)
+    const moduleDecision = await observeModuleAccess({
+      organizationId: ctx.organizationId, userId: ctx.userId, actorPermissions: ctx.permissions,
+      moduleSlug: "inventory", surfaceType: "action", surface: "actions/inventory/inventoryActions.ts:getStockTransfers",
+      accessIntent: "read", mode: "enforce", audit: true,
+    })
+    if (!moduleDecision.allowed) throw new ForbiddenError("Inventory module is not available for this organization")
+    const transfers = await listStockTransferRecords(ctx.organizationId, transferSiteWhere(ctx) ?? undefined)
     return { success: true, data: transfers }
   },
   {

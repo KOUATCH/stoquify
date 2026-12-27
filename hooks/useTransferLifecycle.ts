@@ -39,9 +39,10 @@ export function useTransferCommand() {
       pendingRequests.current.delete(signature)
       return response.data
     },
-    onSuccess: async () => {
+    onSuccess: async (_result, command) => {
       await Promise.all([
         client.invalidateQueries({ queryKey: TransferKeys.all }),
+        client.invalidateQueries({ queryKey: ["transfer-shortages", command.organizationId, command.transferId] }),
         client.invalidateQueries({ queryKey: ["inventory"] }),
       ])
     },

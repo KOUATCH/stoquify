@@ -74,21 +74,21 @@ async function evaluatePayrollRouteAccess(
   } catch (error) {
     if (error instanceof RbacError) {
       const noActiveOrg = error.code === "NO_ACTIVE_ORG"
+      const title = noActiveOrg
+        ? surface.noActiveOrgTitle ?? `${surface.title} ${NO_ACTIVE_ORG_TITLE_SUFFIX}`
+        : surface.permissionDeniedTitle ?? `${surface.title} ${PERMISSION_DENIED_TITLE_SUFFIX}`
+      const message = noActiveOrg
+        ? surface.noActiveOrgMessage ?? DEFAULT_NO_ACTIVE_ORG_MESSAGE
+        : surface.permissionDeniedMessage ?? DEFAULT_PERMISSION_DENIED_MESSAGE
+
       return {
         kind: "blocked",
         node: (
           <DashboardRouteState
             kind={noActiveOrg ? "no_active_org" : "permission_denied"}
-            title={
-              noActiveOrg
-                ? surface.noActiveOrgTitle ?? `${surface.title} ${NO_ACTIVE_ORG_TITLE_SUFFIX}`
-                : surface.permissionDeniedTitle ?? `${surface.title} ${PERMISSION_DENIED_TITLE_SUFFIX}`
-            }
-            message={
-              noActiveOrg
-                ? surface.noActiveOrgMessage ?? DEFAULT_NO_ACTIVE_ORG_MESSAGE
-                : surface.permissionDeniedMessage ?? DEFAULT_PERMISSION_DENIED_MESSAGE
-            }
+            locale={locale}
+            title={locale === "en" ? title : undefined}
+            message={locale === "en" ? message : undefined}
             primaryHref={localizePath(surface.primaryHref ?? "/dashboard", locale)}
           />
         ),
@@ -117,8 +117,9 @@ async function evaluatePayrollRouteAccess(
         node: (
           <DashboardRouteState
             kind="locked_module"
-            title={surface.module.moduleLockedTitle ?? `${surface.title} ${DEFAULT_MODULE_LOCKED_TITLE_SUFFIX}`}
-            message={surface.module.moduleLockedMessage ?? DEFAULT_MODULE_LOCKED_MESSAGE}
+            locale={locale}
+            title={locale === "en" ? surface.module.moduleLockedTitle ?? `${surface.title} ${DEFAULT_MODULE_LOCKED_TITLE_SUFFIX}` : undefined}
+            message={locale === "en" ? surface.module.moduleLockedMessage ?? DEFAULT_MODULE_LOCKED_MESSAGE : undefined}
             primaryHref={localizePath(surface.primaryHref ?? "/dashboard", locale)}
           />
         ),

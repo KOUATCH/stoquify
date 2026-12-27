@@ -1,6 +1,7 @@
 import "server-only"
 import { Prisma } from "@prisma/client"
 import { db } from "@/prisma/db"
+import { readARSalesPositionInTx, useCompleteARPortfolio } from "@/services/finance/ar-portfolio-aging.service"
 import { getCustomerAROpenItems } from "@/services/accounting/ar-open-item.service"
 import { BusinessRuleError } from "@/services/_shared/action-errors"
 import { reportDecimal } from "./completed-sales-evidence"
@@ -47,6 +48,8 @@ export async function getSalesCollections(input: SalesInsightsInput, options: { 
 export async function getSalesReceivables(input: SalesInsightsInput) {
   return db.$transaction(async tx => {
     const { scope, organization, now } = await salesInsightsScope(tx, input)
+    if (await useCompleteARPortfolio(tx, organization.id, scope.locationId, now, now))
+      return readARSalesPositionInTx(tx, organization.id, organization.timezone, scope.locationId, now)
     const report = await getCustomerAROpenItems({ organizationId: organization.id, locationId: scope.locationId, asOf: now, recordedThrough: now, maxDocuments: 1000, includeAllocations: false, client: tx })
     return { timezone: organization.timezone, checkedAt: report.recordedThrough, currencies: report.summariesByCurrency.map(row => {
       const open = report.items.filter(item => item.currency.trim().toUpperCase() === row.currency && ["open", "partial"].includes(item.status))

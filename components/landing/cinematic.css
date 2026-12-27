@@ -227,7 +227,7 @@
     box-shadow 0.35s;
   color: #fff;
 }
-.cinematic-home #header.scrolled {
+.cinematic-home #header[data-scrolled] {
   background: rgba(21, 32, 39, 0.95);
   backdrop-filter: blur(18px);
   box-shadow: 0 1px #ffffff0c;
@@ -592,40 +592,6 @@
   padding-top: 70px;
   padding-bottom: 100px;
   max-width: 1100px;
-}
-.cinematic-home .workflow-showcase[data-hero-handoff] {
-  --hero-preview-entry: clamp(0, calc((var(--hero-entry-opacity, 1) - 0.12) / 0.88), 1);
-  opacity: var(--hero-entry-opacity, 1);
-  transform: translateY(calc((1 - var(--hero-entry-opacity, 1)) * 20px));
-}
-/* The shared scroll fade and lift replace the children's entrance timing. */
-.cinematic-home .workflow-showcase[data-hero-handoff] .reveal {
-  opacity: 1;
-  transform: none;
-  transition: none;
-}
-/* Let the heading and copy lead the preview by a small part of the scroll fade. */
-.cinematic-home .workflow-showcase[data-hero-handoff] .demo-stage.reveal {
-  opacity: var(--hero-preview-entry);
-  transform: translateY(calc((1 - var(--hero-preview-entry)) * 8px));
-}
-.cinematic-home .workflow-showcase[data-mobile-preview] .product-copy.reveal {
-  opacity: var(--mobile-heading-opacity, 0);
-  transform: translateY(calc((1 - var(--mobile-heading-opacity, 0)) * 12px));
-}
-.cinematic-home .workflow-showcase[data-mobile-preview] .demo-stage.reveal {
-  opacity: var(--mobile-preview-opacity, 0);
-  transform: translateY(calc((1 - var(--mobile-preview-opacity, 0)) * 12px));
-}
-.cinematic-home .workflow-showcase[data-hero-handoff]:focus-within {
-  --hero-preview-entry: 1;
-  opacity: 1;
-  transform: none;
-}
-.cinematic-home .workflow-showcase[data-mobile-preview]:focus-within .demo-stage.reveal,
-.cinematic-home .workflow-showcase[data-mobile-preview]:focus-within .product-copy.reveal {
-  opacity: 1;
-  transform: none;
 }
 .cinematic-home .showcase-inner {
   gap: 85px;
@@ -3840,7 +3806,7 @@
   background: var(--raised);
 }
 .cinematic-home #header,
-.cinematic-home #header.scrolled,
+.cinematic-home #header[data-scrolled],
 .cinematic-home #header.light,
 .cinematic-home #header.menu-open {
   color: var(--ink);
@@ -4082,14 +4048,11 @@
     height: 430px;
     object-position: center;
   }
-  .cinematic-home .hero-aio .hero-shade {
+  :is(.cinematic-home[data-theme="light"], .cinematic-home) .hero-aio .hero-shade {
     top: auto;
     bottom: 0;
     height: 430px;
-    background: linear-gradient(180deg, var(--canvas), transparent 35%);
-  }
-  .cinematic-home[data-theme="light"] .hero-aio .hero-shade {
-    background: linear-gradient(180deg, var(--canvas), transparent 35%);
+    background: linear-gradient(180deg, var(--canvas), transparent 35% 82%, var(--canvas));
   }
   .cinematic-home .hero-aio .hero-note {
     bottom: 350px;
@@ -4122,6 +4085,10 @@
 .cinematic-home .hero-aio .hero-sticky {
   --hero-photo-height: max(620px, 100vh);
   container-type: inline-size;
+}
+.cinematic-home .hero-aio .zoom-preview[data-positioned] {
+  top: 0;
+  left: 0;
 }
 .cinematic-home .hero-aio .zoom-preview:not([data-positioned]) {
   --screen-unit: max(calc(100cqw / 1672), calc(var(--hero-photo-height) / 941));

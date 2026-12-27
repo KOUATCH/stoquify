@@ -21,6 +21,7 @@ const INPUT = {
 
 function mockTransaction() {
   return {
+    $queryRaw: jest.fn().mockResolvedValueOnce([{ id: "customer-1", currentBalance: decimal("100"), creditLimit: decimal("150"), isActive: true, currency: "XAF" }]).mockResolvedValueOnce([{ exposure: decimal("0"), mixedCurrency: false }]),
     customer: {
       findFirst: jest.fn().mockResolvedValue({
         id: "customer-1",
@@ -53,18 +54,8 @@ describe("customer ledger service-owned balance integrity kernel", () => {
       entryDate: "2026-08-08T08:00:00.000Z",
     })
 
-    expect(tx.customer.findFirst).toHaveBeenCalledWith({
-      where: {
-        id: "customer-1",
-        organizationId: "org-1",
-        deletedAt: null,
-      },
-      select: {
-        id: true,
-        currentBalance: true,
-        creditLimit: true,
-      },
-    })
+    expect(tx.$queryRaw.mock.calls[0].slice(1)).toEqual(["org-1", "customer-1"])
+    expect(tx.$queryRaw.mock.calls[0][0].join(" ")).toContain("FOR UPDATE OF c")
     expect(tx.customer.updateMany).toHaveBeenCalledWith({
       where: {
         id: "customer-1",

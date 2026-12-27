@@ -11,6 +11,7 @@ import {
   Building2,
 } from "lucide-react"
 import { Link } from "@/i18n/navigation"
+import { BakeryPhotoGallery } from "./bakery-photo-gallery"
 import { BusinessComputerPhoto, PhotoScreenButton } from "./photo-workspace"
 import { CinematicPeoplePayroll } from "./cinematic-people-payroll"
 import "./landing-sections.css"
@@ -116,6 +117,21 @@ export function CinematicBusinessStory() {
           </Link>
         </div>
       </article>
+
+      <section className="section bakery-feature" aria-labelledby="bakery-feature-title">
+        <div className="bakery-feature-panel">
+          <div className="bakery-feature-heading">
+            <h3 className="display" id="bakery-feature-title">
+              {t("At the bakery counter", "Au comptoir de la boulangerie")}
+            </h3>
+            <Link className="sme-link" href="/workflows?example=bakery">
+              {t("Follow the bakery workflow", "Suivre le parcours de la boulangerie")}{" "}
+              <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+          </div>
+          <BakeryPhotoGallery placement="landing" />
+        </div>
+      </section>
 
       <article className="section sme-editorial sme-editorial-reverse reveal" id="business-payments">
         <figure className="sme-photo">

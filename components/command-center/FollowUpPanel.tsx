@@ -60,7 +60,9 @@ const words = {
     narrow: "Refine your search to see more candidates.",
     history: "Recent history (up to 5 events)",
     episode: "Occurrence",
+    view: "Work view",
     mine: "Assigned to me",
+    waiting: "Waiting for a response",
     all: "All permitted follow-ups",
     noMatches: "No follow-ups match this filter.",
     active: "Source needs attention",
@@ -110,7 +112,9 @@ const words = {
     narrow: "Affinez la recherche pour afficher d’autres responsables.",
     history: "Historique récent (5 événements maximum)",
     episode: "Occurrence",
+    view: "Vue de travail",
     mine: "Attribués à moi",
+    waiting: "En attente d’une réponse",
     all: "Tous les suivis autorisés",
     noMatches: "Aucun suivi ne correspond à ce filtre.",
     active: "La source demande une intervention",
@@ -162,6 +166,8 @@ type Props = {
   locationId?: string | null;
   locale: "en" | "fr";
 };
+
+type WorkView = "mine" | "waiting" | "all";
 export function FollowUpPanel({
   center,
   periodStart,
@@ -169,19 +175,22 @@ export function FollowUpPanel({
   locationId,
   locale,
 }: Props) {
+  const defaultView: WorkView = center === "digest" ? "mine" : "all";
+  const [view, setView] = useState<WorkView>(defaultView);
   const [chosenLocation, setChosenLocation] = useState<string | null>(
     locationId ?? null,
   );
   useEffect(() => {
-    const restore = () =>
-      setChosenLocation(
-        locationId ??
-          new URL(window.location.href).searchParams.get("followUpLocation"),
-      );
+    const restore = () => {
+      const params = new URL(window.location.href).searchParams;
+      setChosenLocation(locationId ?? params.get("followUpLocation"));
+      const requested = params.get("followUpView");
+      setView(requested === "mine" || requested === "waiting" || requested === "all" ? requested : defaultView);
+    };
     restore();
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [locationId]);
+  }, [defaultView, locationId]);
   function chooseLocation(value: string) {
     const url = new URL(window.location.href);
     if (value) url.searchParams.set("followUpLocation", value);
@@ -193,6 +202,13 @@ export function FollowUpPanel({
     );
     setChosenLocation(value || null);
   }
+  function chooseView(value: WorkView) {
+    const url = new URL(window.location.href);
+    if (value === defaultView) url.searchParams.delete("followUpView");
+    else url.searchParams.set("followUpView", value);
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    setView(value);
+  }
   const effectiveLocation = locationId ?? chosenLocation;
   const query = useMemo<FollowUpQuery>(
     () => ({ center, periodStart, periodEnd, locationId: effectiveLocation }),
@@ -201,8 +217,7 @@ export function FollowUpPanel({
   const [data, setData] = useState<FollowUpData | null>(null),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
-    [retry, setRetry] = useState<Pending | null>(null),
-    [mine, setMine] = useState(center === "digest");
+    [retry, setRetry] = useState<Pending | null>(null);
   const generation = useRef(0),
     inFlight = useRef(false),
     pending = useRef<Pending | null>(null);
@@ -287,8 +302,11 @@ export function FollowUpPanel({
       }
     }
   }
-  const items =
-    data?.items.filter((item) => !mine || item.ownerId === data.actorId) ?? [];
+  const items = data?.items.filter((item) => {
+    if (view === "mine") return item.ownerId === data.actorId;
+    if (view === "waiting") return item.coordination === "WAITING";
+    return true;
+  }) ?? [];
   return (
     <section
       aria-label={t.title}
@@ -388,13 +406,17 @@ export function FollowUpPanel({
           {data.unavailable.length > 0 ? (
             <p className={`${dashboardMutedTextClass} text-sm`}>{t.limited}</p>
           ) : null}
-          <label className="flex gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={mine}
-              onChange={(event) => setMine(event.target.checked)}
-            />
-            {t.mine}
+          <label className="flex flex-wrap items-center gap-2 text-sm">
+            {t.view}
+            <select
+              className="dashboard-control max-w-full rounded-lg border border-[var(--dash-border-subtle)] bg-[var(--dash-surface)] px-3 py-2 text-[var(--dash-text)]"
+              value={view}
+              onChange={(event) => chooseView(event.target.value as WorkView)}
+            >
+              <option value="mine">{t.mine}</option>
+              <option value="waiting">{t.waiting}</option>
+              <option value="all">{t.all}</option>
+            </select>
           </label>
           {!items.length ? (
             <p className={dashboardMutedTextClass}>
@@ -417,7 +439,7 @@ export function FollowUpPanel({
           <div className="border-t border-[var(--dash-border-subtle)] pt-3">
             <p className={`${dashboardMutedTextClass} mb-2 text-sm`}>
               {t.reviewHelp}
-              {mine
+              {view !== "all"
                 ? " " +
                   (locale === "fr"
                     ? "Affichez tous les suivis autorisés pour enregistrer cette revue."
@@ -427,7 +449,7 @@ export function FollowUpPanel({
             <Button
               variant="outline"
               disabled={
-                mine ||
+                view !== "all" ||
                 busy ||
                 Boolean(retry) ||
                 data.review.current ||

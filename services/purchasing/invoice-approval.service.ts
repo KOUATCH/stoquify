@@ -77,6 +77,7 @@ async function plan(tx: Prisma.TransactionClient, draft: InvoiceApprovalDraft, s
   const accounts = rule ? await tx.chartOfAccount.findMany({ where: { organizationId: scope.organizationId, OR: [{ id: { in: rule.lines.map(line => line.accountId).filter((id): id is string => !!id) } }, { mappingKey: { in: rule.lines.map(line => line.mappingKey).filter((key): key is string => !!key) } }] }, include: { _count: { select: { children: true } } }, orderBy: { id: "asc" } }) : []
   const receipts = await tx.goodsReceiptLine.findMany({ where: { id: { in: invoice.lines.map(line => line.goodsReceiptLineId).filter((id): id is string => !!id) }, goodsReceipt: { organizationId: scope.organizationId } }, include: { goodsReceipt: true, purchaseOrderLine: { include: { purchaseOrder: true } } }, orderBy: { id: "asc" } })
   const revision = hashBusinessPayload({ version: 1, invoice, preparation, exceptions, exceptionEvents, receipts, receiptRecognition, organization, periods, country, rule, journals, accounts, blockers, postingWarnings })
+  const comparisons = preparationValid && !blockers.includes("SOURCE_REVIEW") ? source?.comparisonByLineId : null
   const preview: InvoiceApprovalPreview = {
     organizationId: scope.organizationId, actorId: scope.actorId, invoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber,
     supplierName: invoice.supplier.name, makerId: invoice.createdById, invoiceDate: invoice.invoiceDate.toISOString(), dueDate: invoice.dueDate?.toISOString() ?? null,
@@ -86,7 +87,7 @@ async function plan(tx: Prisma.TransactionClient, draft: InvoiceApprovalDraft, s
     periodName: periods.length === 1 ? period.name : null, ruleCode: rule?.code ?? null, journalCode: journals.length === 1 ? journals[0].code : null,
     countryPackVersion: country.countryPackVersion, matchExceptionId: source?.requiresMatchException ? exception?.id ?? null : null,
     blockers: [...new Set(blockers)], postingWarnings, requiresFreshAuth: !fresh, revision, checkedAt: now.toISOString(),
-    lines: invoice.lines.map(line => ({ id: line.id, description: line.description, receiptLineId: line.goodsReceiptLineId, quantity: line.quantity.toString(), unitCost: line.unitCost.toFixed(2), tax: line.taxAmount.toFixed(2), total: line.lineTotal.toFixed(2) })),
+    lines: invoice.lines.map(line => ({ id: line.id, description: line.description, receiptLineId: line.goodsReceiptLineId, quantity: line.quantity.toString(), unitCost: line.unitCost.toFixed(2), tax: line.taxAmount.toFixed(2), total: line.lineTotal.toFixed(2), matchComparison: comparisons?.get(line.id) ?? null })),
   }
   return { invoice, preview }
 }

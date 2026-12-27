@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import CustomerManagementDashboard from "@/components/customers/CustomerManagementDashboard";
 import { RbacError, requireAllPermissions } from "@/lib/security/rbac";
 import { observeModuleAccess } from "@/services/modules/module-entitlement.service";
+import { getModuleNavigationSnapshot } from "@/services/modules/module-navigation.service";
 
 import CustomerAnalyticsPage from "../[id]/page";
 import EditCustomerPage from "../[id]/edit/page";
@@ -26,6 +27,9 @@ jest.mock("@/lib/security/rbac", () => ({
 
 jest.mock("@/services/modules/module-entitlement.service", () => ({
   observeModuleAccess: jest.fn(),
+}));
+jest.mock("@/services/modules/module-navigation.service", () => ({
+  getModuleNavigationSnapshot: jest.fn(),
 }));
 
 jest.mock("@/services/organization/organization-settings.service", () => ({
@@ -128,6 +132,7 @@ jest.mock("@/components/customers/CustomerProfilePage", () => ({
 
 const mockRequireAllPermissions = requireAllPermissions as jest.Mock;
 const mockObserveModuleAccess = observeModuleAccess as jest.Mock;
+const mockGetModuleNavigationSnapshot = getModuleNavigationSnapshot as jest.Mock;
 const mockCustomerManagementDashboard =
   CustomerManagementDashboard as jest.Mock;
 
@@ -208,6 +213,27 @@ describe("customer dashboard server pages", () => {
     jest.clearAllMocks();
     mockRequireAllPermissions.mockResolvedValue(allowedContext);
     mockObserveModuleAccess.mockResolvedValue({ allowed: true });
+    mockGetModuleNavigationSnapshot.mockResolvedValue({
+      visibleModules: ["sales"],
+      writableModules: ["sales"],
+      routes: [{ prefix: "/dashboard/customers", moduleSlug: "sales" }],
+    });
+  });
+
+  it.each([
+    [true, true, true],
+    [true, false, false],
+    [false, true, false],
+  ])("derives list creation visibility for a create grant of %s and write access of %s", async (grant, write, canCreate) => {
+    if (!grant) mockRequireAllPermissions.mockResolvedValue({ ...allowedContext, permissions: ["customers.read"] });
+    if (!write) mockGetModuleNavigationSnapshot.mockResolvedValue({
+      visibleModules: ["sales"], writableModules: [], routes: [{ prefix: "/dashboard/customers", moduleSlug: "sales" }],
+    });
+    render(await CustomersPage({ params: Promise.resolve({ locale: "fr" }) }));
+    expect(mockCustomerManagementDashboard).toHaveBeenCalledWith(
+      expect.objectContaining({ canCreate, locale: "fr", basePath: "/fr/dashboard/customers" }),
+      undefined,
+    );
   });
 
   it.each([

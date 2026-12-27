@@ -4,6 +4,7 @@ import {
   invoiceLedgerRecoveryQuerySchema,
 } from "./invoice-ledger-recovery-contracts"
 import { z } from "zod"
+import type { InvoiceMatchComparison } from "./invoice-match-comparison"
 
 // Both operations return the same accounting references; their event types differ.
 export const invoiceApprovalCommandSchema = invoiceLedgerRecoveryCommandSchema
@@ -27,5 +28,5 @@ export type InvoiceApprovalPreview = {
   countryPackVersion: string | null; matchExceptionId: string | null;
   blockers: InvoiceApprovalBlocker[]; postingWarnings: Array<"RULE_UNAVAILABLE" | "JOURNAL_UNAVAILABLE">;
   requiresFreshAuth: boolean; revision: string; checkedAt: string;
-  lines: Array<{ id: string; description: string; receiptLineId: string | null; quantity: string; unitCost: string; tax: string; total: string }>;
+  lines: Array<{ id: string; description: string; receiptLineId: string | null; quantity: string; unitCost: string; tax: string; total: string; matchComparison: InvoiceMatchComparison[] | null }>;
 }

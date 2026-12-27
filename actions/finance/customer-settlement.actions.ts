@@ -70,10 +70,15 @@ const readWorkbench = protect<unknown, CustomerSettlementWorkbench>(
       audit: true,
     })
     if (!decision.allowed) throw new ForbiddenError("Finance module is not available.")
+    const canCollect = result.canCollect && hasRbacPermission(current.permissions, "finance.receivables.collect")
+    const { nextReceiptPage, ...workbench } = result
     return {
-      ...result,
-      canCollect: result.canCollect && hasRbacPermission(current.permissions, "finance.receivables.collect"),
-      providerReceipts: result.canCollect && hasRbacPermission(current.permissions, "finance.receivables.collect") ? result.providerReceipts : [],
+      ...workbench,
+      retryPermissions: { collect: hasRbacPermission(current.permissions, "finance.receivables.collect"),
+        reverse: hasRbacPermission(current.permissions, "finance.receivables.reverse") },
+      canCollect,
+      ...(canCollect && nextReceiptPage ? { nextReceiptPage } : {}),
+      providerReceipts: canCollect ? result.providerReceipts : [],
       settlements: result.settlements.map(settlement => ({
         ...settlement,
         canReverse: settlement.canReverse && hasRbacPermission(current.permissions, "finance.receivables.reverse"),

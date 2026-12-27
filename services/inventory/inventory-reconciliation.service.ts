@@ -14,6 +14,7 @@ import {
   NotFoundError,
 } from "@/services/_shared/action-errors";
 import { hashBusinessPayload } from "@/services/events/business-event.service";
+import { readTransferCustodyValuation } from "./transfer-custody-valuation.service";
 
 import {
   reconcileInventoryClass3InputSchema,
@@ -45,6 +46,7 @@ export type InventoryClass3ReconciliationResult = {
   periodStart: string | null;
   periodEnd: string | null;
   inventoryValue: string;
+  transferCustody?: { inTransitValue: string; quarantinedValue: string };
   ledgerClass3Value: string;
   driftAmount: string;
   rollForward: {
@@ -132,6 +134,7 @@ const outboundValueTypes = [
 const inventoryAccountingSourceTypes = [
   AccountingSourceType.OPENING_BALANCE,
   AccountingSourceType.GOODS_RECEIPT,
+  AccountingSourceType.GOODS_RECEIPT_CORRECTION,
   AccountingSourceType.PURCHASE_RETURN,
   AccountingSourceType.STOCK_ADJUSTMENT,
   AccountingSourceType.STOCK_COUNT,
@@ -241,6 +244,8 @@ function expectedBusinessSource(
       return AccountingSourceType.STOCK_ADJUSTMENT;
     case TransactionReferenceType.GOODS_RECEIPT:
       return AccountingSourceType.GOODS_RECEIPT;
+    case TransactionReferenceType.GOODS_RECEIPT_CORRECTION:
+      return AccountingSourceType.GOODS_RECEIPT_CORRECTION;
     case TransactionReferenceType.PRODUCTION_BATCH:
       return AccountingSourceType.PRODUCTION_BATCH;
     case TransactionReferenceType.MANUAL:
@@ -378,6 +383,11 @@ export async function reconcileInventoryClass3(
   input: ReconcileInventoryClass3Input,
   client: DbClient = db,
 ): Promise<InventoryClass3ReconciliationResult> {
+  if (client === db) {
+    return db.$transaction(tx => reconcileInventoryClass3(input, tx), {
+      isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 120000,
+    });
+  }
   const startedAt = new Date();
   const parsed = reconcileInventoryClass3InputSchema.parse(input);
   const recordedThrough = parsed.recordedThrough ?? startedAt;
@@ -492,9 +502,9 @@ export async function reconcileInventoryClass3(
     : movementClass3Promise;
 
   const [
-    openingInventory,
-    movementInventory,
-    closingInventory,
+    openingSaleable,
+    movementSaleable,
+    closingSaleable,
     openingClass3,
     movementClass3,
     closingClass3,
@@ -508,6 +518,7 @@ export async function reconcileInventoryClass3(
     stockBusinessEventCount,
     orphanClass3Count,
     orphanClass3Sample,
+    custody,
   ] = await Promise.all([
     openingInventoryPromise,
     movementInventoryPromise,
@@ -592,8 +603,16 @@ export async function reconcileInventoryClass3(
       },
       orderBy: { id: "asc" },
     }),
+    readTransferCustodyValuation(client, {
+      organizationId: parsed.organizationId, currency, locationId: parsed.locationId,
+      start: period?.startDate, end: period?.endDate ?? recordedThrough, recordedThrough,
+    }),
   ]);
 
+  const retained = custody.opening.plus(custody.movement);
+  const openingInventory = { ...openingSaleable, value: openingSaleable.value.plus(custody.opening) };
+  const movementInventory = { ...movementSaleable, value: movementSaleable.value.plus(custody.movement) };
+  const closingInventory = { ...closingSaleable, value: closingSaleable.value.plus(retained) };
   const continuity = await inspectMovementEventContinuity(
     client,
     closingInventoryWhere,
@@ -720,6 +739,9 @@ export async function reconcileInventoryClass3(
     periodStart: period?.startDate.toISOString() ?? null,
     periodEnd: period?.endDate.toISOString() ?? null,
     inventoryValue: money(closingInventory.value),
+    ...(custody.count ? { transferCustody: {
+      inTransitValue: money(retained.minus(custody.quarantine)), quarantinedValue: money(custody.quarantine),
+    } } : {}),
     ledgerClass3Value: money(closingClass3.value),
     driftAmount: money(driftAmount),
     rollForward,
@@ -758,6 +780,7 @@ export async function reconcileInventoryClass3(
       select: { id: true, itemId: true, locationId: true }, ...fingerprintPage(cursor),
     })),
   ]);
+  if (custody.fingerprint) sourceFingerprints.push(custody.fingerprint);
   const { recordedThrough: observationCutoff, ...businessReport } = report;
   const evidenceHash = `sha256:${hashBusinessPayload({ version: 1, ...businessReport, locationId: parsed.locationId ?? null, toleranceValue: toleranceValue.toString(), sourceFingerprints })}`;
 

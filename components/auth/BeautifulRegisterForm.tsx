@@ -200,9 +200,9 @@ export default function BeautifulRegisterForm() {
   return (
     <AuthFormCard className="flex flex-col">
       <div className="mb-5">
-        <h1 className="text-2xl font-bold text-[#111a20] dark:text-white">{copy.title}</h1>
-        <p className="mt-2 text-sm leading-6 text-[#58707a] dark:text-[#9fb4bb]">{copy.subtitle}</p>
-        <p className="mt-3 text-sm leading-6 text-[#58707a] dark:text-[#9fb4bb]">{copy.blueprintBody}</p>
+        <h1 className="text-balance text-2xl font-semibold leading-tight tracking-tight text-[var(--auth-text)] sm:text-3xl">{copy.title}</h1>
+        <p className="mt-2 text-sm leading-6 text-[var(--auth-text-muted)]">{copy.subtitle}</p>
+        <p className="mt-3 text-sm leading-6 text-[var(--auth-text-muted)]">{copy.blueprintBody}</p>
       </div>
 
       <div className="mb-6">

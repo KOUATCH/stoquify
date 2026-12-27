@@ -1,5 +1,19 @@
+jest.mock("../delivery-authority", () => ({ authorizeDeliveryInTx: jest.fn(async () => ({ permissions: ["sales.orders.read"] })) }))
+jest.mock("../delivery-credit.service", () => ({
+  reviewDeliveryCreditInTx: jest.fn(async () => ({ evidence: {}, hold: null })),
+  persistDeliveryCreditInTx: jest.fn(), requireIssuedCreditInTx: jest.fn(),
+}))
+
+jest.mock("../delivery-invoice-origin.service", () => ({ retainDeliveryInvoiceOriginInTx: jest.fn() }))
+
 jest.mock("@/prisma/db", () => ({
   db: { $transaction: jest.fn() },
+}))
+
+jest.mock("../delivery-tracked-picks", () => ({
+  resolveTradeSelections: jest.fn(async () => []), reserveTradePicks: jest.fn(),
+  prepareTradeIssue: jest.fn(async () => new Map()), consumeTradePick: jest.fn(),
+  readDeliveryPicks: jest.fn(async () => []), linkTradePicksToInvoice: jest.fn(), releaseTradePicks: jest.fn(),
 }))
 
 jest.mock("@/services/modules/module-admission.service", () => ({ assertModuleNewWorkInTx: jest.fn() }))
@@ -37,6 +51,7 @@ jest.mock("@/services/compliance/country-pack-hooks", () => ({
   resolveEInvoicingMetadata: jest.fn(),
 }))
 
+import { retainDeliveryInvoiceOriginInTx } from "../delivery-invoice-origin.service"
 import { Prisma, SalesOrderStatus } from "@prisma/client"
 import { db } from "@/prisma/db"
 import { assertModuleNewWorkInTx } from "@/services/modules/module-admission.service"
@@ -60,6 +75,7 @@ import {
   createDeliveryOrder,
   createDeliveryBillingOutcome,
   postDeliveryGoodsIssue,
+  recordCommandEvent,
 } from "../delivery-order.service"
 
 const mockDb = db as unknown as { $transaction: jest.Mock }
@@ -74,6 +90,7 @@ const mockEnsureReceivable = ensurePostedCustomerReceivableDocumentInTx as jest.
 const mockCreateLedgerEntry = createCustomerLedgerEntry as jest.Mock
 
 const mockTx = {
+  $queryRaw: jest.fn(async () => [{ locationId: "loc-1" }]),
   businessEvent: { findUnique: jest.fn() },
   salesOrder: { findFirst: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
   salesOrderLine: { update: jest.fn() },
@@ -84,6 +101,15 @@ const mockTx = {
   deliveryBillingOutcome: { create: jest.fn(), update: jest.fn() },
   auditLog: { create: jest.fn() },
 }
+
+test("keeps ordinary delivery receipts out of the external-reference claim namespace", async () => {
+  mockRecordEvent.mockClear()
+  await expect(recordCommandEvent(mockTx as never, { organizationId: "org-1", actorId: "sales-1", locationId: "loc-1",
+    salesOrderId: "order-1", eventType: "delivery.shipment.dispatched", outboxEventName: "delivery.shipment.dispatched",
+    commandId: "delivery-order:external-reference:reserved-key", payload: {},
+  })).rejects.toThrow(/invalid delivery command reference/i)
+  expect(mockRecordEvent).not.toHaveBeenCalled()
+})
 
 function line() {
   return {
@@ -136,7 +162,7 @@ function order(status: SalesOrderStatus, version: number) {
     lines: [line()],
     deliveryReservations: [],
     deliveryGoodsIssues: [],
-    deliveryBillingOutcome: null,
+    deliveryBillingOutcomes: [],
   }
 }
 
@@ -158,7 +184,7 @@ describe("governed delivery order service", () => {
   it("stops a new delivery order before creating or reserving anything", async () => {
     ;(assertModuleNewWorkInTx as jest.Mock).mockRejectedValueOnce(new Error("New work stopped"))
     await expect(createDeliveryOrder({
-      organizationId: "org-1", actorId: "actor-1", commandId: "create-1",
+      organizationId: "org-1", actorId: "actor-1", sessionId: "session-1", sessionToken: "token-1", commandId: "create-1",
       customerId: "customer-1", locationId: "loc-1", lines: [{ itemId: "item-1", quantity: "2" }],
     })).rejects.toThrow("New work stopped")
     expect(assertModuleNewWorkInTx).toHaveBeenCalledWith(mockTx, {
@@ -170,10 +196,11 @@ describe("governed delivery order service", () => {
 
   it("returns an existing creation command before considering a new-work stop", async () => {
     const input = {
-      organizationId: "org-1", actorId: "actor-1", commandId: "create-1",
+      organizationId: "org-1", actorId: "actor-1", sessionId: "session-1", sessionToken: "token-1", commandId: "create-1",
       customerId: "customer-1", locationId: "loc-1", lines: [{ itemId: "item-1", quantity: "2" }],
     }
     mockTx.businessEvent.findUnique.mockResolvedValue({
+      actorId: "actor-1",
       id: "event-existing", eventType: "delivery.order.created", status: "APPLIED", sourceId: "order-1",
       payloadHash: mockHash({ commandType: "CREATE_DELIVERY_ORDER", schemaVersion: 1, commandId: "create-1",
         customerId: "customer-1", locationId: "loc-1", dueDate: null, deliveryAddress: null, notes: null, lines: input.lines }),
@@ -193,6 +220,7 @@ describe("governed delivery order service", () => {
       expectedVersion: 0,
     }
     mockTx.businessEvent.findUnique.mockResolvedValue({
+      actorId: "actor-1",
       id: "event-existing",
       eventType: "delivery.order.confirmed",
       status: "APPLIED",
@@ -203,7 +231,7 @@ describe("governed delivery order service", () => {
 
     const result = await confirmDeliveryOrder({
       organizationId: "org-1",
-      actorId: "actor-1",
+      actorId: "actor-1", sessionId: "session-1", sessionToken: "token-1",
       commandId: "confirm-1",
       salesOrderId: "order-1",
       expectedVersion: 0,
@@ -219,6 +247,7 @@ describe("governed delivery order service", () => {
 
   it("rejects a command key reused with a different payload before any stock change", async () => {
     mockTx.businessEvent.findUnique.mockResolvedValue({
+      actorId: "actor-1",
       id: "event-existing",
       eventType: "delivery.order.confirmed",
       status: "APPLIED",
@@ -232,7 +261,7 @@ describe("governed delivery order service", () => {
     await expect(
       confirmDeliveryOrder({
         organizationId: "org-1",
-        actorId: "actor-1",
+        actorId: "actor-1", sessionId: "session-1", sessionToken: "token-1",
         commandId: "confirm-conflict",
         salesOrderId: "order-1",
         expectedVersion: 0,
@@ -252,7 +281,7 @@ describe("governed delivery order service", () => {
 
     await confirmDeliveryOrder({
       organizationId: "org-1",
-      actorId: "actor-1",
+      actorId: "actor-1", sessionId: "session-1", sessionToken: "token-1",
       commandId: "confirm-2",
       salesOrderId: "order-1",
       expectedVersion: 0,
@@ -289,7 +318,7 @@ describe("governed delivery order service", () => {
 
     await postDeliveryGoodsIssue({
       organizationId: "org-1",
-      actorId: "actor-1",
+      actorId: "actor-1", sessionId: "session-1", sessionToken: "token-1",
       commandId: "issue-1",
       salesOrderId: "order-1",
       expectedVersion: 1,
@@ -326,7 +355,7 @@ describe("governed delivery order service", () => {
 
     await createDeliveryBillingOutcome({
       organizationId: "org-1",
-      actorId: "actor-1",
+      actorId: "actor-1", sessionId: "session-1", sessionToken: "token-1",
       commandId: "bill-1",
       salesOrderId: "order-1",
       expectedVersion: 2,
@@ -343,7 +372,9 @@ describe("governed delivery order service", () => {
       organizationId: "org-1",
       salesOrderId: "order-1",
       initialUnpaidAmount: new Prisma.Decimal("12.00"),
+      deliveryBillingOutcomeId: "billing-1",
     }))
+    expect(retainDeliveryInvoiceOriginInTx).toHaveBeenCalledWith(mockTx, { organizationId: "org-1", billingOutcomeId: "billing-1" })
     expect(mockCreateLedgerEntry).toHaveBeenCalledWith(mockTx, expect.objectContaining({
       debit: new Prisma.Decimal("12.00"),
       referenceId: "ar-1",

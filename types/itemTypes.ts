@@ -1,3 +1,4 @@
+import type { SiteShortage } from "@/services/inventory/site-shortage";
   import { ItemSupplier } from "@prisma/client";
 
 export interface BriefItemData {
@@ -79,7 +80,14 @@ export type ItemPayload = {
 
 }
 // Fixed type definition
+export type SiteStockSummary = {
+  stock: number; available: number; reserved: number; value: number;
+  quarantinedValue?: number;
+  lowStockCount: number; outOfStockCount: number; normalCount: number; siteCount: number;
+};
+
 export type ItemWithInventoryLevelsPayload = {
+  siteStockSummary?: SiteStockSummary;
   id: string;
   nameEn: string;
   nameFr?: string | null;
@@ -115,6 +123,9 @@ export type ItemWithInventoryLevelsPayload = {
   categoryId?: string | null | undefined;
   inventoryLevels: {  // Changed from inventoryLevels? to inventoryLevels (removed optional)
     id: string;
+    locationId?: string;
+    locationName?: string;
+    shortage?: SiteShortage;
     quantityOnHand: number;
     quantityReserved: number;
     quantityAvailable: number;
@@ -122,6 +133,7 @@ export type ItemWithInventoryLevelsPayload = {
     quantityOnOrder: number;
     reorderPoint: number;
     totalValue: number;
+    quarantinedValue?: number;
   }[];  // Made it an array with []
 };
 export type ItemWithSupplierDTO = {

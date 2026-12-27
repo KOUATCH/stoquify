@@ -16,6 +16,7 @@ const mockGet = jest.fn()
 const mockHistory = jest.fn()
 const mockResume = jest.fn()
 const mockStepUp = jest.fn()
+const mockActivate = jest.fn()
 let mockLocale = "en"
 
 jest.mock("lucide-react", () => {
@@ -37,6 +38,7 @@ jest.mock("@/actions/modules/module-composition.actions", () => ({
   resumeModuleCompositionAction: (...args: unknown[]) => mockResume(...args),
 }))
 jest.mock("@/actions/security/step-up-auth.actions", () => ({ stepUpWithPasswordAction: (...args: unknown[]) => mockStepUp(...args) }))
+jest.mock("@/actions/modules/module-control.actions", () => ({ activateTenantModuleAction: (...args: unknown[]) => mockActivate(...args) }))
 jest.mock("next-intl/routing", () => ({ defineRouting: (configuration: unknown) => configuration }))
 jest.mock("next-intl", () => ({
   useLocale: () => mockLocale,
@@ -129,6 +131,79 @@ it("searches localized outcomes and distinguishes empty search from a failed que
   expect(screen.getByRole("heading", { name: "No matching capabilities" })).toBeVisible()
   await user.click(screen.getByRole("button", { name: "Clear filters" }))
   expect(screen.getByRole("checkbox", { name: "Inventory" })).toBeVisible()
+})
+
+it.each([
+  { module: "purchasing", locale: "en", eligible: true, canOpen: true, copy: en.moduleComposition },
+  { module: "purchasing", locale: "fr", eligible: false, canOpen: false, copy: fr.moduleComposition },
+  { module: "commercial_agents", locale: "en", eligible: true, canOpen: true, copy: en.moduleComposition },
+  { module: "commercial_agents", locale: "fr", eligible: true, canOpen: false, copy: fr.moduleComposition },
+  { module: "commercial_agents", locale: "fr", eligible: false, canOpen: false, copy: fr.moduleComposition },
+] as const)("opens the $module card without selecting it for $locale, eligible=$eligible, canOpen=$canOpen", async ({ module, locale, eligible, canOpen, copy }) => {
+  mockLocale = locale
+  const data = fixture()
+  const destination = module === "purchasing" ? "/dashboard/purchase-orders" : "/dashboard/commercial-agents"
+  data.catalog = data.catalog.map(item => {
+    if (item.slug !== module) return item
+    if (!eligible) return { ...item, eligible: false, grantStatus: null, grantSource: null }
+    return { ...item, canOpen, href: canOpen ? destination : null }
+  })
+
+  render(<ModuleCompositionWorkbench initialData={data} userId="user-one" focusModule={module} />)
+
+  expect(screen.getByRole("tab", { name: copy.tabs.build })).toHaveAttribute("aria-selected", "true")
+  expect(screen.getByRole("textbox", { name: copy.search })).toHaveValue(copy.modules[module].name)
+  const card = screen.getByRole("article", { name: copy.modules[module].name })
+  await waitFor(() => expect(card).toHaveFocus())
+  expect(within(card).getByRole("checkbox")).not.toBeChecked()
+  expect(within(card).getByText(eligible ? copy.status.active : copy.status.none)).toBeVisible()
+  const openLink = within(card).queryByRole("link", { name: copy.open.replace("{module}", copy.modules[module].name) })
+  if (canOpen) expect(openLink).toHaveAttribute("href", `/${locale}${destination}`)
+  else expect(openLink).not.toBeInTheDocument()
+  expect(within(card).queryByRole("button", { name: copy.legacyActivation.button.replace("{module}", copy.modules[module].name) })).not.toBeInTheDocument()
+  expect(mockPreview).not.toHaveBeenCalled()
+  expect(mockSave).not.toHaveBeenCalled()
+  expect(mockApply).not.toHaveBeenCalled()
+  expect(mockActivate).not.toHaveBeenCalled()
+})
+
+it.each(["purchasing", "commercial_agents"] as const)("enables %s through confirmed legacy activation only", async module => {
+  const data = fixture()
+  data.source = "legacy"
+  data.catalog = data.catalog.map(item => item.slug === module ? { ...item, eligible: false, grantStatus: null, grantSource: null } : item)
+  const name = en.moduleComposition.modules[module].name
+  const confirm = jest.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true)
+  mockActivate.mockResolvedValueOnce(success({}))
+  try {
+    render(<ModuleCompositionWorkbench initialData={data} userId="user-one" focusModule={module} />)
+
+    const card = screen.getByRole("article", { name })
+    const activate = within(card).getByRole("button", { name: `Enable ${name}` })
+    expect(mockActivate).not.toHaveBeenCalled()
+    await userEvent.click(activate)
+    expect(mockActivate).not.toHaveBeenCalled()
+    await userEvent.click(activate)
+    await waitFor(() => expect(mockActivate).toHaveBeenCalledWith({ moduleSlug: module }))
+    expect(within(card).getByRole("status")).toHaveTextContent("Module access enabled.")
+    expect(mockApply).not.toHaveBeenCalled()
+  } finally {
+    confirm.mockRestore()
+  }
+})
+
+it("uses the refreshed legacy selection after activation without overwriting a pending selection", async () => {
+  const data = fixture()
+  data.source = "legacy"
+  const activated = { ...data, selectedModules: [...data.selectedModules, "purchasing" as const] }
+  const next = { ...activated, selectedModules: [...activated.selectedModules, "commercial_agents" as const] }
+  const { rerender } = render(<ModuleCompositionWorkbench initialData={data} userId="user-one" />)
+
+  rerender(<ModuleCompositionWorkbench initialData={activated} userId="user-one" />)
+  expect(screen.getByRole("checkbox", { name: "Purchasing" })).toBeChecked()
+  await userEvent.click(screen.getByRole("checkbox", { name: "Inventory" }))
+  rerender(<ModuleCompositionWorkbench initialData={next} userId="user-one" />)
+  expect(screen.getByRole("checkbox", { name: "Inventory" })).toBeChecked()
+  expect(screen.getByRole("checkbox", { name: "Commercial agents" })).not.toBeChecked()
 })
 
 it("applies only a server-reviewed revision and preserves the idempotency key through fresh-auth", async () => {

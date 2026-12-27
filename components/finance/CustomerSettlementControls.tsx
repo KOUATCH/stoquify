@@ -7,10 +7,13 @@ import {
   reverseCustomerSettlementAction,
 } from "@/actions/finance/customer-settlement.actions"
 import { stepUpWithPasswordAction } from "@/actions/security/step-up-auth.actions"
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import type { CustomerSettlementWorkbench } from "@/services/accounting/customer-settlement-workbench.service"
-import type { CollectCustomerSettlementInput, ReverseCustomerSettlementInput } from "@/services/accounting/customer-settlement.schemas"
+import type { CustomerReceiptLookup, CustomerSettlementWorkbench } from "@/services/accounting/customer-settlement-workbench.service"
+import { CustomerReceiptAllocations, previewReceiptAllocations, type ReceivableChoice, type ReceiptAmounts } from "./CustomerReceiptAllocations"
+import { readSettlementRetry, type PendingSettlement as Pending } from "./customer-settlement-retry"
+import type { CollectCustomerSettlementInput } from "@/services/accounting/customer-settlement.schemas"
 
 const copy = {
   en: {
@@ -25,6 +28,9 @@ const copy = {
     collected: "Customer payment recorded. The invoice and accounting entries have been updated.", reversedDone: "Customer payment reversed. The allocated debt has been restored.",
     identity: "Confirm your identity", identityHelp: "Enter your current password, then retry the payment action. Identity verification does not execute it.", password: "Current password", verify: "Verify identity", verified: "Identity verified. Retry the payment action to continue.", identityFailed: "Identity could not be verified. Check your password and try again.",
     fileFailed: "Choose a readable, non-empty supporting file of at most 10 MB.", validation: "The request was declined. Check the amount, date, reference and accounting setup before trying again.", amountInvalid: "Enter a positive amount with at most two decimal places.", fixed: "These details are held for an exact retry. Refresh payments to review the current result before retrying.",
+    retryStorage: "The payment reference could not be retained. Check payments before trying again.",
+    split: "Allocate across invoices", allocationInvalid: "Check each invoice amount and allocate the full receipt before confirming.",
+    findReceipt: "Find receipts", receiptReference: "Bank or provider reference", olderReceipts: "Older receipts", firstReceipts: "Back to first results",
     providerReceipt: "Confirmed provider receipt (optional)", selectedReceipt: "Selected confirmation", manualReceipt: "Record manually with supporting evidence", manualHelp: "Manual recording does not link a provider confirmation.", receiptHelp: "Choose a matching confirmation to link it to this payment. It is checked again when you save and is not reserved by this selection.", noReceipts: "No matching unclaimed confirmation is available in this preview.", previousReceipt: "Previously selected confirmation",
   },
   fr: {
@@ -39,18 +45,30 @@ const copy = {
     collected: "Paiement client enregistré. La facture et les écritures comptables sont actualisées.", reversedDone: "Paiement client annulé. La créance affectée est rétablie.",
     identity: "Confirmez votre identité", identityHelp: "Saisissez votre mot de passe actuel, puis réessayez l’action de paiement. La vérification d’identité ne l’exécute pas.", password: "Mot de passe actuel", verify: "Vérifier l’identité", verified: "Identité vérifiée. Réessayez l’action de paiement pour continuer.", identityFailed: "Impossible de vérifier votre identité. Vérifiez votre mot de passe et réessayez.",
     fileFailed: "Choisissez un justificatif lisible, non vide, de 10 Mo maximum.", validation: "La demande a été refusée. Vérifiez le montant, la date, la référence et la configuration comptable avant de réessayer.", amountInvalid: "Saisissez un montant positif avec deux décimales au maximum.", fixed: "Ces données sont conservées pour réessayer à l’identique. Actualisez les paiements pour consulter le résultat actuel avant de réessayer.",
+    retryStorage: "La référence du paiement n’a pas pu être conservée. Vérifiez les paiements avant de réessayer.",
+    split: "Répartir entre les factures", allocationInvalid: "Vérifiez les montants par facture et affectez tout l’encaissement avant de confirmer.",
+    findReceipt: "Rechercher des encaissements", receiptReference: "Référence bancaire ou du prestataire", olderReceipts: "Encaissements plus anciens", firstReceipts: "Revenir aux premiers résultats",
     providerReceipt: "Confirmation du prestataire (facultatif)", selectedReceipt: "Confirmation sélectionnée", manualReceipt: "Enregistrer manuellement avec un justificatif", manualHelp: "La saisie manuelle ne lie aucune confirmation du prestataire.", receiptHelp: "Choisissez une confirmation correspondante pour la lier à ce paiement. Elle sera revérifiée à l’enregistrement ; cette sélection ne la réserve pas.", noReceipts: "Aucune confirmation correspondante non utilisée n’est disponible dans cet aperçu.", previousReceipt: "Confirmation sélectionnée précédemment",
   },
 }
 
 type Props = {
+  otherInvoices?: ReceivableChoice[]
+  receiptCredit?: {
+    canPropose: boolean
+    settlementIds: string[]
+    review: (preview: ReceiptCreditProposal) => void
+  }
   customerId: string
   referenceId: string
   locale: string
   onChanged: () => unknown
   scope: { userId: string; organizationId: string; permissions: readonly string[] } | null
 }
-type Pending = { kind: "collect"; input: CollectCustomerSettlementInput } | { kind: "reverse"; input: ReverseCustomerSettlementInput }
+export type ReceiptCreditProposal = {
+  paymentTransactionId: string; receiptReference: string; effectiveDate: string; amount: string; currency: string
+  allocatedAmount: string; remaining: string; allocations: Array<{ documentId: string; documentNumber: string; amount: string }>
+}
 type ProviderReceipt = CustomerSettlementWorkbench["providerReceipts"][number]
 const secondaryButtonClass = "h-auto min-h-11 whitespace-normal border-[var(--dash-border)] bg-[var(--dash-surface)] text-[var(--dash-text)] hover:bg-[var(--dash-surface-raised)]"
 const reversalButtonClass = "border border-[var(--dash-danger)] bg-[var(--dash-danger-soft)] text-[var(--dash-text)] hover:bg-[var(--dash-surface-raised)]"
@@ -66,9 +84,10 @@ export function CustomerSettlementControls(props: Props) {
   return <SettlementWorkspace key={scope} {...props} userId={authority.userId} organizationId={authority.organizationId} />
 }
 
-function SettlementWorkspace({ customerId, referenceId, locale, onChanged, userId, organizationId }: Props & { userId: string; organizationId: string }) {
+function SettlementWorkspace({ customerId, referenceId, locale, onChanged, userId, organizationId, scope, otherInvoices = [], receiptCredit }: Props & { userId: string; organizationId: string }) {
   const t = copy[locale === "fr" ? "fr" : "en"]
   const id = useId()
+  const retryKey = "stoquify:ar-payment:" + JSON.stringify([organizationId, userId, customerId, referenceId])
   const [data, setData] = useState<CustomerSettlementWorkbench | null>(null)
   const [loading, setLoading] = useState(true)
   const [readFailed, setReadFailed] = useState(false)
@@ -77,6 +96,11 @@ function SettlementWorkspace({ customerId, referenceId, locale, onChanged, userI
   const [method, setMethod] = useState<CollectCustomerSettlementInput["method"]>("BANK_TRANSFER")
   const [date, setDate] = useState(today())
   const [reference, setReference] = useState("")
+  const [allocations, setAllocations] = useState<ReceiptAmounts | null>(null)
+  const invoices = data ? [data.document, ...otherInvoices.filter(invoice => invoice.referenceId !== data.document.referenceId)] : []
+  const allocationPreview = allocations ? previewReceiptAllocations(amount, allocations, invoices) : null
+  const [receiptSearch, setReceiptSearch] = useState("")
+  const receiptLookup = useRef<CustomerReceiptLookup | undefined>(undefined)
   const [providerReceipt, setProviderReceipt] = useState<ProviderReceipt | null>(null)
   const [notes, setNotes] = useState("")
   const [reason, setReason] = useState("")
@@ -99,37 +123,66 @@ function SettlementWorkspace({ customerId, referenceId, locale, onChanged, userI
   const returnActionFocus = useRef(false)
   const errorRef = useRef<HTMLParagraphElement>(null)
 
-  useEffect(() => { active.current = true; void load(); return () => { active.current = false; request.current++ } }, [])
+  // The workspace key remounts on scope changes. Form edits must not restart the initial read.
+  const initialLoad = useRef(load)
+  useEffect(() => {
+    active.current = true
+    void initialLoad.current()
+    const invalidate = () => { active.current = false; request.current++ }
+    return invalidate
+  }, [])
   useEffect(() => { if (needsAuth) passwordRef.current?.focus() }, [needsAuth])
   useEffect(() => { if (!needsAuth && !authBusy && returnActionFocus.current) { returnActionFocus.current = false; actionRef.current?.focus() } }, [needsAuth, authBusy])
   useEffect(() => { if (error) errorRef.current?.focus() }, [error])
 
-  async function load() {
+  async function load(query = receiptLookup.current, browsing = false) {
+    const lookup = allocations && query ? { ...query, wholeReceipt: true } : query
+    receiptLookup.current = lookup
     const current = ++request.current
     setLoading(true)
     setReadFailed(false)
-    setData(null)
-    if (!pending) setProviderReceipt(null)
+    if (!browsing) setData(null)
+    if (!browsing && !pending) setProviderReceipt(null)
     try {
-      const result = await getCustomerSettlementWorkbenchAction({ customerId, referenceId })
+      const result = await getCustomerSettlementWorkbenchAction({ customerId, referenceId, ...(lookup ? { receiptLookup: lookup } : {}) })
       if (!active.current || current !== request.current) return
       if (!result.success || result.data.scope.organizationId !== organizationId || result.data.scope.actorUserId !== userId || result.data.document.customerId !== customerId || result.data.document.referenceId !== referenceId) {
-        setReadFailed(true)
+        setData(null); setReadFailed(true)
         return
       }
-      if (!result.data.canCollect && form === "collect") clearPrivateForm()
+      const permissions = scope?.permissions ?? []
+      const replay = result.data.retryPermissions
+      let saved: Pending | null = null
+      if (!browsing && !pending && (replay?.collect || replay?.reverse)) {
+        try { saved = readSettlementRetry(retryKey) } catch { setError(t.retryStorage) }
+      }
+      if (pending && replay && !replay[pending.kind]) clearPrivateForm()
+      if (saved?.kind === "collect" && saved.input.customerId === customerId && replay?.collect && hasRbacPermission(permissions, "finance.receivables.collect")) {
+        setPending(saved); setForm("collect"); uncertain.current = true
+        setAmount(String(saved.input.amount)); setMethod(saved.input.method)
+        setDate(new Date(saved.input.settlementDate).toISOString().slice(0, 10))
+        setReference(saved.input.externalReference ?? ""); setNotes(saved.input.notes ?? "")
+        if (saved.input.allocations.length > 1) setAllocations(Object.fromEntries(saved.input.allocations
+          .filter(line => line.customerReceivableDocumentId).map(line => [line.customerReceivableDocumentId!, String(line.amount)])))
+      } else if (saved?.kind === "reverse" && replay?.reverse && hasRbacPermission(permissions, "finance.receivables.reverse") &&
+        result.data.settlements.some(row => row.id === saved.input.customerSettlementId)) {
+        setPending(saved); setForm(saved.input.customerSettlementId); uncertain.current = true
+        setReason(saved.input.reason); setDate(new Date(saved.input.reversalDate).toISOString().slice(0, 10))
+      } else if (!result.data.canCollect && form === "collect" && !pending) clearPrivateForm()
       setData(result.data)
-    } catch { if (active.current && current === request.current) setReadFailed(true) }
+    } catch { if (active.current && current === request.current) { setData(null); setReadFailed(true) } }
     finally { if (active.current && current === request.current) setLoading(false) }
   }
 
   function openForm(value: string) {
+    setAllocations(null); setReceiptSearch(""); receiptLookup.current = undefined
     setForm(value); setAmount(data?.document.openAmount ?? ""); setDate(today()); setFile(null); setFileKey(key => key + 1)
     setReason(""); setNotes(""); setReference(""); setProviderReceipt(null); setConfirmed(false); setError(null); setMessage(null)
     uncertain.current = false
   }
 
   function clearPrivateForm() {
+    setAllocations(null); setReceiptSearch(""); receiptLookup.current = undefined
     setForm(null); setPending(null); setProviderReceipt(null); setAmount(""); setReference(""); setNotes(""); setReason("")
     setFile(null); setFileKey(key => key + 1); setNeedsAuth(false); setPassword(""); setMessage(null); setError(null)
   }
@@ -149,19 +202,28 @@ function SettlementWorkspace({ customerId, referenceId, locale, onChanged, userI
       let command = pending
       if (!command) {
         if (form === "collect" && (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,2})?$/.test(amount.trim()) || !/[1-9]/.test(amount))) { setError(t.amountInvalid); return }
+        if (form === "collect" && allocationPreview && !allocationPreview.complete) { setError(t.allocationInvalid); return }
         if (!file || file.size === 0 || file.size > 10 * 1024 * 1024) { setError(t.fileFailed); return }
         const documentHash = await digest(await file.arrayBuffer())
         if (!active.current) return
         const identity = { idempotencyKey: `ar-${crypto.randomUUID()}`, correlationId: `ar-${crypto.randomUUID()}` }
         if (form === "collect") {
-          const allocation = { ...(data.document.salesOrderId ? { salesOrderId: data.document.salesOrderId } : { customerReceivableDocumentId: data.document.referenceId }), amount: amount.trim() }
-          const intent = { customerId, method, amount: amount.trim(), settlementDate: `${date}T00:00:00.000Z`, externalReference: reference.trim(), ...(providerReceipt ? { paymentTransactionId: providerReceipt.id } : {}), ...(notes.trim() ? { notes: notes.trim() } : {}), allocations: [allocation], documentHash }
+          const applied = allocations ? Object.entries(allocations).map(([customerReceivableDocumentId, value]) => ({
+            customerReceivableDocumentId, amount: value.trim(),
+          })) : [{ customerReceivableDocumentId: data.document.referenceId, amount: amount.trim() }]
+          const intent = { customerId, method, amount: amount.trim(), settlementDate: `${date}T00:00:00.000Z`, externalReference: reference.trim(), ...(providerReceipt ? { paymentTransactionId: providerReceipt.id } : {}), ...(notes.trim() ? { notes: notes.trim() } : {}), allocations: applied, documentHash }
           command = { kind: "collect", input: { ...intent, ...identity, evidenceHash: await digest(new TextEncoder().encode(JSON.stringify(intent))) } }
         } else {
-          const intent = { customerSettlementId: form, reversalDate: `${date}T00:00:00.000Z`, reason: reason.trim(), documentHash }
+          const payment = data.settlements.find(row => row.id === form)
+          if (!payment) { setError(t.denied); return }
+          const reversalDate = payment.settlementDate.slice(0, 10) === date
+            ? payment.settlementDate
+            : `${date}T00:00:00.000Z`
+          const intent = { customerSettlementId: form, reversalDate, reason: reason.trim(), documentHash }
           command = { kind: "reverse", input: { ...intent, ...identity, evidenceHash: await digest(new TextEncoder().encode(JSON.stringify(intent))) } }
         }
         if (!active.current) return
+        try { sessionStorage.setItem(retryKey, JSON.stringify(command)) } catch { setError(t.retryStorage); return }
         setPending(command)
       }
       const result = command.kind === "collect" ? await collectCustomerSettlementAction(command.input) : await reverseCustomerSettlementAction(command.input)
@@ -169,11 +231,12 @@ function SettlementWorkspace({ customerId, referenceId, locale, onChanged, userI
       if (!result.success) {
         if (result.code === "FRESH_AUTH_REQUIRED") { setPassword(""); setNeedsAuth(true) }
         else if (result.code === "FORBIDDEN" || result.code === "AUTH_REQUIRED" || result.code === "TENANT_SCOPE_VIOLATION") { clearPrivateForm(); setData(null); setReadFailed(true); setError(t.denied) }
-        else if (!uncertain.current && (result.code === "VALIDATION_ERROR" || result.code === "BUSINESS_RULE_VIOLATION")) { setPending(null); setError(t.validation) }
+        else if (!uncertain.current && (result.code === "VALIDATION_ERROR" || result.code === "BUSINESS_RULE_VIOLATION")) { sessionStorage.removeItem(retryKey); setPending(null); setError(t.validation) }
         else setError(result.code === "SOD_VIOLATION" ? t.denied : t.actionFailed)
         if (result.code === "INTERNAL_ERROR") uncertain.current = true
         return
       }
+      sessionStorage.removeItem(retryKey)
       setMessage(command.kind === "collect" ? t.collected : t.reversedDone)
       setPending(null); setForm(null); setProviderReceipt(null); setFile(null); setFileKey(key => key + 1); setNeedsAuth(false); setPassword("")
       await load()
@@ -198,8 +261,20 @@ function SettlementWorkspace({ customerId, referenceId, locale, onChanged, userI
 
   const collecting = form === "collect"
   const electronic = method === "CARD" || method === "MOBILE_MONEY" || method === "BANK_TRANSFER"
-  const providerReceipts = data?.providerReceipts?.filter(receipt => receipt.method === method) ?? []
-  const retainedSelection = providerReceipt && pending?.kind === "collect" && !providerReceipts.some(receipt => receipt.id === providerReceipt.id) ? providerReceipt : null
+  const providerReceipts = data?.providerReceipts?.filter(receipt => receipt.method === method &&
+    (allocations !== null || Number(receipt.amount) <= Number(data.document.openAmount))) ?? []
+  const retainedSelection = providerReceipt && !providerReceipts.some(receipt => receipt.id === providerReceipt.id) ? providerReceipt : null
+  const proposalAvailable = Boolean(receiptCredit?.canPropose && providerReceipt?.method === "BANK_TRANSFER" && allocations && allocationPreview?.positiveRemainder &&
+    allocations[data?.document.referenceId ?? ""])
+  function reviewCredit() {
+    if (!proposalAvailable || !receiptCredit || !providerReceipt || !allocations || !allocationPreview?.remainder) return
+    receiptCredit.review({ paymentTransactionId: providerReceipt.id, receiptReference: providerReceipt.providerReference,
+      currency: providerReceipt.currency, effectiveDate: date, amount: providerReceipt.amount, remaining: allocationPreview.remainder,
+      allocatedAmount: allocationPreview.allocated, allocations: Object.entries(allocations).map(([documentId, value]) => ({
+        documentId, documentNumber: invoices.find(invoice => invoice.referenceId === documentId)?.documentNumber ?? documentId, amount: value,
+      })) })
+    setForm(null)
+  }
   return <section aria-labelledby={`${id}-title`} className="space-y-4 rounded-lg border border-[var(--dash-border)] p-4">
     <h3 id={`${id}-title`} className="font-semibold">{t.title}</h3>
     {message && <p role="status" className="text-sm">{message}</p>}
@@ -218,19 +293,33 @@ function SettlementWorkspace({ customerId, referenceId, locale, onChanged, userI
           <p className="tabular-nums">{formatMoney(payment.amount, locale, payment.currency)} · {new Intl.DateTimeFormat(locale).format(new Date(payment.settlementDate))}</p>
           <p>{t.allocated}: {formatMoney(payment.allocatedAmount, locale, payment.currency)}</p>
           {payment.externalReference && <p className="break-words">{payment.externalReference}</p>}
-          {payment.canReverse && !form && <Button type="button" variant="outline" className={secondaryButtonClass} onClick={() => openForm(payment.id)}>{t.reverse}</Button>}
+          {payment.canReverse && !receiptCredit?.settlementIds.includes(payment.id) && !form && <Button type="button" variant="outline" className={secondaryButtonClass} onClick={() => openForm(payment.id)}>{t.reverse}</Button>}
         </li>)}
       </ul>}
       {form && (pending || (collecting ? data.canCollect : data.settlements.some(payment => payment.id === form && payment.canReverse))) && <form onSubmit={submit} className="space-y-3" aria-label={collecting ? t.collect : t.reverseTitle}>
         <h4 className="font-medium">{collecting ? t.collect : t.reverseTitle}</h4>
         {pending && <p className="text-sm">{t.fixed}</p>}
-        <fieldset disabled={busy || Boolean(pending) || needsAuth || authBusy} className="min-w-0 space-y-3">
+        <fieldset disabled={busy || loading || Boolean(pending) || needsAuth || authBusy} className="min-w-0 space-y-3">
           {collecting && <>
             <label className="block space-y-1 text-sm" htmlFor={`${id}-amount`}><span>{t.amount} ({data.document.currency})</span><Input id={`${id}-amount`} required inputMode="decimal" pattern="(?:0|[1-9][0-9]*)(?:\.[0-9]{1,2})?" maxLength={32} value={amount} onChange={event => { setAmount(event.target.value); setProviderReceipt(null) }} className="min-h-11" /></label>
             <div className="space-y-1 text-sm"><label className="block" htmlFor={`${id}-method`}>{t.method}</label><select id={`${id}-method`} className="dashboard-control min-h-11 w-full rounded-md border px-3" value={method} onChange={event => { setMethod(event.target.value as CollectCustomerSettlementInput["method"]); setProviderReceipt(null) }}>
               {([['CASH', t.cash], ['CARD', t.card], ['MOBILE_MONEY', t.mobile], ['BANK_TRANSFER', t.bank], ['CHEQUE', t.cheque]] as const).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select></div>
-            {electronic && <div className="space-y-1 text-sm">
+            {allocations ? <CustomerReceiptAllocations invoices={invoices} amounts={allocations} onChange={setAllocations}
+              total={amount} currency={data.document.currency} locale={locale} /> : (receiptCredit?.canPropose || otherInvoices.some(invoice => Number(invoice.openAmount) > 0)) && <Button type="button" variant="outline" onClick={() => {
+                setAllocations({ [data.document.referenceId]: amount })
+                void load({ search: receiptSearch.trim(), wholeReceipt: true }, true)
+              }}>{t.split}</Button>}
+            {electronic && !(pending?.kind === "collect" && pending.input.paymentTransactionId && !providerReceipt) && <div className="space-y-1 text-sm">
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="grid gap-1" htmlFor={`${id}-receipt-search`}>{t.receiptReference}
+                  <Input id={`${id}-receipt-search`} value={receiptSearch} maxLength={160} onChange={event => setReceiptSearch(event.target.value)}
+                    onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void load({ search: receiptSearch.trim() }, true) } }} />
+                </label>
+                <Button type="button" variant="outline" onClick={() => void load({ search: receiptSearch.trim() }, true)}>{t.findReceipt}</Button>
+                {receiptLookup.current?.after && <Button type="button" variant="outline" onClick={() => void load({ search: receiptLookup.current?.search }, true)}>{t.firstReceipts}</Button>}
+                {data.nextReceiptPage && <Button type="button" variant="outline" onClick={() => void load({ search: receiptLookup.current?.search, after: data.nextReceiptPage }, true)}>{t.olderReceipts}</Button>}
+              </div>
               <label className="block" htmlFor={`${id}-provider-receipt`}>{t.providerReceipt}</label>
               <select id={`${id}-provider-receipt`} value={providerReceipt?.id ?? ""} onChange={event => selectProviderReceipt(event.target.value)} aria-describedby={`${id}-provider-help`} className="dashboard-control min-h-11 w-full min-w-0 max-w-full rounded-md border px-3">
                 <option value="">{t.manualReceipt}</option>
@@ -252,7 +341,8 @@ function SettlementWorkspace({ customerId, referenceId, locale, onChanged, userI
           {!collecting && <label className="flex items-start gap-3 text-sm"><input type="checkbox" required checked={confirmed} onChange={event => setConfirmed(event.target.checked)} className="mt-1 h-5 w-5 shrink-0" /><span>{t.confirm}</span></label>}
         </fieldset>
         <div className="flex flex-wrap gap-2">
-          <Button ref={actionRef} type="submit" variant={collecting ? "default" : "destructive"} disabled={busy || needsAuth || authBusy} className={`h-auto min-h-11 whitespace-normal ${collecting ? "" : reversalButtonClass}`}>{busy ? t.pending : collecting ? pending ? t.retry : t.submit : pending ? t.reverseRetry : t.reverseSubmit}</Button>
+          {proposalAvailable && !pending && <Button type="button" disabled={busy || loading} onClick={reviewCredit} className="h-auto min-h-11 whitespace-normal">{locale === "fr" ? "Examiner le crédit client" : "Review customer credit"}</Button>}
+          {(!proposalAvailable || pending) && <Button ref={actionRef} type="submit" variant={collecting ? "default" : "destructive"} disabled={busy || needsAuth || authBusy} className={`h-auto min-h-11 whitespace-normal ${collecting ? "" : reversalButtonClass}`}>{busy ? t.pending : collecting ? pending ? t.retry : t.submit : pending ? t.reverseRetry : t.reverseSubmit}</Button>}
           {!pending && <Button type="button" variant="outline" disabled={busy || authBusy} onClick={() => setForm(null)} className={secondaryButtonClass}>{t.cancel}</Button>}
         </div>
       </form>}

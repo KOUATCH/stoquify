@@ -32,7 +32,8 @@ export function PurchaseOrderAmendmentDialog({orderId,proposalId,organizationId,
     try{const raw=sessionStorage.getItem(key);if(raw&&raw.length<2000){const parsed=purchaseAmendmentCommandSchema.safeParse(JSON.parse(raw));if(parsed.success&&parsed.data.orderId===orderId)command=parsed.data}}catch{setError(text.current('storage'))}
     if(command){setActive({orderId:command.orderId,proposalId:command.proposalId});setPending(command);setError(text.current('unknown'))}
     else{const query=proposalId?{orderId,proposalId}:null;setActive(query);if(query)void loader.current(query)}
-    return()=>{++generation.current}
+    const invalidate=()=>{++generation.current}
+    return invalidate
   },[orderId,proposalId,organizationId,actorId,key])
   async function confirm(){
     if(!active||inFlight.current||!pending&&!preview)return

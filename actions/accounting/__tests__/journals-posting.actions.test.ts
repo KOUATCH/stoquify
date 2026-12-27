@@ -6,7 +6,7 @@ import { observeModuleAccess } from "@/services/modules/module-entitlement.servi
 import { revalidatePath } from "next/cache"
 
 jest.mock("next/cache", () => ({ revalidatePath: jest.fn() }))
-jest.mock("@/lib/logger", () => ({ logger: { error: jest.fn() } }))
+jest.mock("@/lib/logger", () => ({ logger: { error: jest.fn(), warn: jest.fn() } }))
 jest.mock("@/lib/security/auth-session", () => ({
   FreshAuthRequiredError: class FreshAuthRequiredError extends Error {}, requireFreshAuth: jest.fn(),
 }))
@@ -54,9 +54,18 @@ describe("manual posting action authority", () => {
     }))
   })
 
+  it("returns only the posting confirmation for a commercial agent receipt", async () => {
+    post.mockResolvedValueOnce({ id: "entry", entryNumber: "JE-1", status: "POSTED",
+      lines: [{ metadata: { agentReceiptKey: "source", cashierId: "cashier" }, debit: { toFixed: jest.fn() } }] })
+    const result = await postJournalEntryAction({ journalEntryId: "entry" })
+    expect(result.data).toEqual({ id: "entry", entryNumber: "JE-1", status: "POSTED" })
+  })
+
   it("refuses mismatched initial fresh-session identity before the posting owner", async () => {
     fresh.mockResolvedValue({ claims: { ...claims(Date.now()), tenantId: "foreign" } })
-    expect(await postJournalEntryAction({ journalEntryId: "entry" })).toMatchObject({ success: false, status: 401 })
+    expect(await postJournalEntryAction({ journalEntryId: "entry" })).toMatchObject({
+      success: false, data: null, status: 403, code: "FRESH_AUTH_REQUIRED",
+    })
     expect(post).not.toHaveBeenCalled()
   })
 

@@ -23,7 +23,12 @@ export function PurchaseOrderDecisionHistory({ organizationId, actorId, orderId 
     finally { if (current === generation.current) setBusy(false) }
   }, [organizationId, actorId, t])
   const currentLoad = useRef(load); currentLoad.current = load
-  useEffect(() => { ++generation.current; setLookup(orderId); setHistory(null); setError(""); setBusy(false); if (orderId) void currentLoad.current(orderId); return () => { ++generation.current } }, [organizationId, actorId, orderId])
+  useEffect(() => {
+    ++generation.current; setLookup(orderId); setHistory(null); setError(""); setBusy(false)
+    if (orderId) void currentLoad.current(orderId)
+    const invalidate = () => { ++generation.current }
+    return invalidate
+  }, [organizationId, actorId, orderId])
   return <section aria-label={t("history.title")} className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
     <p className="text-sm text-[var(--dash-text-soft)]">{t("history.scope")}</p>
     {!orderId && <form onSubmit={event => { event.preventDefault(); if (lookup.trim()) void load(lookup) }} className="space-y-2"><Label htmlFor="purchase-history-lookup">{t("history.lookup")}</Label><Input id="purchase-history-lookup" value={lookup} maxLength={191} onChange={event => setLookup(event.target.value)} /><Button className="dashboard-button-primary" disabled={busy || !lookup.trim()}>{t("history.find")}</Button></form>}

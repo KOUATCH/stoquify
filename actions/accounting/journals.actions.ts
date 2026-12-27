@@ -127,6 +127,11 @@ const postJournalProtected = protect<unknown, unknown>(
       },
     })
     revalidateAccountingPaths()
+    // The journal queue only needs confirmation. Keep agent proof, cashier IDs
+    // and Prisma decimal values on the server when posting a receipt.
+    if (entry?.lines?.some(line => line.metadata && typeof line.metadata === "object" && "agentReceiptKey" in line.metadata)) {
+      return { id: entry.id, entryNumber: entry.entryNumber, status: entry.status }
+    }
     return entry
   },
 )

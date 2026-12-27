@@ -15,6 +15,13 @@ export function hasValidManualProposalReplacement(alias: "s" | "proposal") {
       AND marker."matchedById" = ${original}."matchedById" AND marker."currencyCode" = ${original}."currencyCode"
       AND marker."status" = 'VOIDED' AND marker."rule" = 'MANUAL'
       AND marker."correctionReason" = 'REPLACED_BY_CURRENT_EVIDENCE_PROPOSAL'
+      AND marker."reconciliationRunId" = replacement."reconciliationRunId"
+      AND nullif(marker."metadata"->>'exceptionId', '') = replacement."metadata"->>'exceptionId'
+      AND (
+        (${original}."reconciliationRunId" = replacement."reconciliationRunId"
+          AND ${original}."metadata"->>'exceptionId' = replacement."metadata"->>'exceptionId')
+        OR (${original}."reconciliationRunId" IS NULL AND ${original}."metadata"->>'exceptionId' IS NULL)
+      )
       AND marker."paymentTransactionId" IS NULL AND marker."providerEventId" IS NULL
       AND marker."statementLineId" IS NULL AND marker."amountMatched" IS NULL
       AND replacement."id" <> ${original}."id" AND replacement."status" = 'PROPOSED' AND replacement."rule" = 'MANUAL'

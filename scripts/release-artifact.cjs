@@ -52,7 +52,8 @@ function filesUnder(root, prefix = '') {
   return names.flatMap(name => {
     const relative = prefix ? `${prefix}/${name}` : name;
     assertSafePath(relative);
-    if (/^\.env(?:\.|$)/.test(name) || /\.(pem|key|pfx)$/i.test(name)) throw new Error('Secret-shaped file in artifact');
+    if (/^(\.env.*|\.npmrc|\.pgpass|\.netrc|\.git|\.aws|\.ssh)$/i.test(name) ||
+        /\.(pem|key|pfx|p12|jks|dump|bak|sqlite|db|sql|log)$/i.test(name)) throw new Error('Secret-shaped file in artifact');
     const stat = fs.lstatSync(path.join(root, relative));
     if (stat.isSymbolicLink()) throw new Error('Artifact links are not supported');
     if (stat.isDirectory()) return filesUnder(root, relative);
@@ -73,12 +74,23 @@ function uploadLocation(relative) {
     !/\.(jpe?g|png|gif|webp)$/i.test(tail[1])) throw new Error('Unsupported legacy upload path');
   return { kind: parts[index].toLowerCase(), tail: tail.join('/'), index };
 }
+function tracedUploadCopies(root, standalone) {
+  const directory = path.join(standalone, 'public/uploads');
+  assertNoLinks(directory, true);
+  if (!fs.existsSync(directory)) return [];
+  return filesUnder(directory).map(file => {
+    const name = 'public/uploads/' + file.path;
+    uploadLocation(name);
+    assertNoLinks(path.join(root, name));
+    return name;
+  });
+}
 function legacyMappings(publicFiles) {
   return publicFiles.flatMap(file => {
     const source = `public/${file.path}`, location = uploadLocation(source);
     if (!location) return [];
     if (location.kind !== 'public' || location.index !== 0) throw new Error('Unexpected legacy upload source');
-    return [{ source, destination: `runtime/.private/uploads/${location.tail}`, sha256: file.sha256 }];
+    return [{ source, sha256: file.sha256 }];
   });
 }
 function privateAliasMappings(root, publicFiles, legacyUploads) {
@@ -93,10 +105,16 @@ function privateAliasMappings(root, publicFiles, legacyUploads) {
     if (!/^public\/images\/[a-zA-Z0-9._-]+\.(jpe?g|png|gif|webp)$/i.test(alias.source) ||
       !alias.source.startsWith('public/images/') || alias.source.includes('..') ||
       !/^[a-f0-9]{64}$/.test(alias.sha256)) throw new Error('Invalid private upload alias policy');
-    const original = legacyUploads.find(file => file.source === alias.uploadSource);
-    const publicFile = publicFiles.find(file => 'public/' + file.path === alias.source);
-    if (!original || !publicFile || original.sha256 !== alias.sha256 || publicFile.sha256 !== alias.sha256) throw new Error('Private upload alias source/hash mismatch');
-    return { source: alias.source, uploadSource: alias.uploadSource, sha256: alias.sha256, destination: original.destination };
+    const location = uploadLocation(alias.uploadSource);
+    if (location?.index !== 0 || !alias.uploadSource.startsWith('public/uploads/')) throw new Error('Invalid private upload alias source');
+    const original = legacyUploads.find(file => file.source.toLowerCase() === alias.uploadSource.toLowerCase());
+    const publicFile = publicFiles.find(file => 'public/' + file.path.toLowerCase() === alias.source.toLowerCase());
+    // A media-free source keeps the policy entry and its excluded digest.
+    // Any present copy must still match the approved path and bytes.
+    if ((!publicFile && original) ||
+        (publicFile && ('public/' + publicFile.path !== alias.source || publicFile.sha256 !== alias.sha256)) ||
+        (original && (original.source !== alias.uploadSource || original.sha256 !== alias.sha256))) throw new Error('Private upload alias source/hash mismatch');
+    return { source: alias.source, uploadSource: alias.uploadSource, sha256: alias.sha256 };
   });
   assertUniquePaths(aliases.map(alias => ({ path: alias.source })));
   return aliases;
@@ -104,24 +122,42 @@ function privateAliasMappings(root, publicFiles, legacyUploads) {
 function matchingPrivateAlias(relative, aliases) {
   return aliases.find(alias => relative.toLowerCase().endsWith('/' + alias.source.toLowerCase()));
 }
-function planCopies(root) {
+function excludedDigests(root, uploads, aliases) {
+  const digests = new Set([...uploads, ...aliases].map(file => file.sha256));
+  const privateDir = path.join(root, '.private');
+  assertNoLinks(privateDir, true);
+  if (fs.existsSync(privateDir)) for (const file of filesUnder(privateDir)) digests.add(file.sha256);
+  // Catch accidental whole-file copies even under unrelated filenames.
+  for (const name of fs.readdirSync(root).filter(n => /^\.env(?:\.|$)/i.test(n) && !/\.example$/i.test(n))) {
+    const file = path.join(root, name);
+    assertNoLinks(file);
+    if (fs.statSync(file).size) digests.add(hash(fs.readFileSync(file)));
+  }
+  return digests;
+}
+function privatePath(relative) {
+  return /(^|\/)\.private(\/|$)/i.test(relative);
+}
+function planCopies(root, dist = '.next') {
   const publicFiles = filesUnder(path.join(root, 'public'));
+  const publicPaths = new Set(publicFiles.map(file => 'public/' + file.path));
   const legacyUploads = legacyMappings(publicFiles);
   const privateUploadAliases = privateAliasMappings(root, publicFiles, legacyUploads);
   const legacyByKey = new Map(legacyUploads.map(file => [uploadLocation(file.source).tail.toLowerCase(), file]));
-  const legacyHashes = new Set(legacyUploads.map(file => file.sha256));
-  const sources = [['.next/standalone', 'runtime'], ['.next/static', 'runtime/.next/static']];
+  const legacyHashes = excludedDigests(root, legacyUploads, privateUploadAliases);
+  const sources = [[dist + '/standalone', 'runtime'], [dist + '/static', 'runtime/' + dist + '/static']];
   const inputs = sources.flatMap(([from, to]) => filesUnder(path.join(root, from)).map(file => ({ from: `${from}/${file.path}`, to: `${to}/${file.path}`, sha256: file.sha256 })));
   inputs.push(...publicFiles.map(file => ({ from: `public/${file.path}`, to: `runtime/public/${file.path}`, sha256: file.sha256 })));
   const copies = inputs.filter(file => {
     const alias = matchingPrivateAlias(file.to, privateUploadAliases);
-    if (alias && (file.from === alias.source || file.from.startsWith('.next/standalone/'))) {
-      if (!file.to.endsWith('/' + alias.source) || file.sha256 !== alias.sha256) throw new Error('Private upload alias duplicate/path mismatch');
+    if (alias && (file.from === alias.source || file.from.startsWith(dist + '/standalone/'))) {
+      if (!publicPaths.has(alias.source) || !file.to.endsWith('/' + alias.source) || file.sha256 !== alias.sha256) throw new Error('Private upload alias duplicate/path mismatch');
       return false;
     }
     if (alias) throw new Error('Private upload alias outside approved input path');
     const location = uploadLocation(file.to);
     if (!location) {
+      if (privatePath(file.to)) throw new Error('Private directory in build output');
       if (legacyHashes.has(file.sha256)) throw new Error('Legacy upload bytes outside private mapping');
       return true;
     }
@@ -130,37 +166,50 @@ function planCopies(root) {
     if (location.tail !== uploadLocation(original.source).tail) throw new Error('Ambiguous legacy upload path case');
     return false;
   });
-  copies.push(...legacyUploads.map(file => ({ from: file.source, to: file.destination, sha256: file.sha256 })));
   assertUniquePaths(copies.map(file => ({ path: file.to })));
   return { copies, legacyUploads, privateUploadAliases };
 }
+function releaseSource(entries, aliases) {
+  return entries.filter(file => !privatePath(file.path) && !file.path.toLowerCase().startsWith('public/uploads/') &&
+    !matchingPrivateAlias('/' + file.path, aliases));
+}
 function verifyLegacyUploads(root, files, manifest) {
   if (files.some(file => uploadLocation(file.path)?.kind === 'public')) throw new Error('Public legacy uploads are forbidden in artifacts');
-  if (manifest.version === 2) {
-    if (!Array.isArray(manifest.legacyUploads)) throw new Error('Missing legacy upload mapping');
-    for (const file of manifest.legacyUploads) {
-      assertSafePath(file.source); assertSafePath(file.destination);
-      if (!/^[a-f0-9]{64}$/.test(file.sha256)) throw new Error('Invalid legacy upload digest');
-    }
-  }
+  if (files.some(file => privatePath(file.path))) throw new Error('Private files are forbidden in artifacts');
   const publicFiles = filesUnder(path.join(root, 'public'));
   const expected = legacyMappings(publicFiles);
-  const privateUploadAliases = privateAliasMappings(root, publicFiles, expected);
-  if (files.some(file => matchingPrivateAlias(file.path, privateUploadAliases))) throw new Error('Public private-upload aliases are forbidden in artifacts');
-  if (privateUploadAliases.length || manifest.privateUploadAliases !== undefined) {
-    if (JSON.stringify(privateUploadAliases) !== JSON.stringify(manifest.privateUploadAliases)) throw new Error('Private upload alias mapping mismatch');
+  const aliases = privateAliasMappings(root, publicFiles, expected);
+  if (files.some(file => matchingPrivateAlias(file.path, aliases))) throw new Error('Public private-upload aliases are forbidden in artifacts');
+  const excluded = excludedDigests(root, expected, aliases);
+  if (files.some(file => excluded.has(file.sha256))) throw new Error('Legacy upload bytes outside private mapping');
+  if (manifest.version < 3) {
+    if (expected.length || aliases.length || manifest.privateUploadAliases !== undefined ||
+        (manifest.version === 1 ? manifest.legacyUploads !== undefined : JSON.stringify(manifest.legacyUploads) !== '[]')) {
+      throw new Error('Rebuild legacy upload artifacts without private media');
+    }
+  } else {
+    if (manifest.legacyUploads !== undefined || manifest.privateUploadAliases !== undefined) throw new Error('Private mappings are forbidden in artifacts');
+    if (manifest.aliasPolicySha256 !== hash(JSON.stringify(aliases))) throw new Error('Private upload alias policy mismatch');
+    if (manifest.excludedUploadsSha256 !== hash(JSON.stringify(expected))) throw new Error('Legacy upload source/mapping mismatch');
   }
-  const privateFiles = files.filter(file => uploadLocation(file.path)?.kind === '.private');
-  const legacyHashes = new Set(expected.map(file => file.sha256));
-  if (files.some(file => !privateFiles.includes(file) && legacyHashes.has(file.sha256))) throw new Error('Legacy upload bytes outside private mapping');
-  // v1 remains valid only when it contains no legacy bytes and needs no mapping.
-  if (manifest.version === 1) {
-    if (expected.length || privateFiles.length || manifest.legacyUploads !== undefined || manifest.privateUploadAliases !== undefined) throw new Error('Legacy uploads require artifact manifest v2');
-    return;
+  return aliases;
+}
+function copyRuntime(root, destination, copies) {
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.mkdirSync(destination);
+  for (const file of copies) {
+    assertNoLinks(path.join(root, file.from));
+    const bytes = fs.readFileSync(path.join(root, file.from));
+    if (hash(bytes) !== file.sha256) throw new Error('Build output changed while sealing');
+    const target = path.join(destination, file.to);
+    assertNoLinks(target, true);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, bytes, { flag: 'wx' });
   }
-  if (JSON.stringify(expected) !== JSON.stringify(manifest.legacyUploads)) throw new Error('Legacy upload source/mapping mismatch');
-  const mappedFiles = expected.map(file => ({ path: file.destination, sha256: file.sha256 })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  if (JSON.stringify(mappedFiles) !== JSON.stringify(privateFiles)) throw new Error('Legacy upload private files/mapping mismatch');
+  const files = filesUnder(destination);
+  const expected = new Map(copies.map(file => [file.to, file.sha256]));
+  if (files.length !== expected.size || files.some(file => expected.get(file.path) !== file.sha256)) throw new Error('Unexpected runtime assets');
+  return files;
 }
 function runScript(name, { root = process.cwd(), env = process.env, signal } = {}) {
   if (!env.npm_execpath || !fs.existsSync(env.npm_execpath)) throw new Error('Invoke through the named npm script');
@@ -203,17 +252,12 @@ async function prepare(root, destination, options = {}) {
   const { copies, legacyUploads, privateUploadAliases } = planCopies(root);
   if (JSON.stringify(legacyBefore) !== JSON.stringify(legacyUploads)) throw new Error('Legacy upload sources changed during build');
   if (JSON.stringify(aliasesBefore) !== JSON.stringify(privateUploadAliases)) throw new Error('Private upload alias policy changed during build');
-  fs.mkdirSync(destination, { recursive: true });
-  for (const file of copies) {
-    assertNoLinks(path.join(root, file.from));
-    const bytes = fs.readFileSync(path.join(root, file.from));
-    if (hash(bytes) !== file.sha256) throw new Error('Build output changed while sealing');
-    const target = path.join(destination, file.to);
-    fs.mkdirSync(path.dirname(target), { recursive: true }); assertNoLinks(target, true);
-    fs.writeFileSync(target, bytes, { flag: 'wx' });
-  }
-  const manifest = { version: 2, buildId, node: process.version, source: before, files: filesUnder(destination), legacyUploads, promotion: 'Requires separate target preflight, serialized schema promotion and deployment approval' };
-  if (privateUploadAliases.length) manifest.privateUploadAliases = privateUploadAliases;
+  const manifest = {
+    version: 3, buildId, node: process.version, source: releaseSource(before, privateUploadAliases),
+    files: copyRuntime(root, destination, copies),
+    excludedUploadsSha256: hash(JSON.stringify(legacyUploads)), aliasPolicySha256: hash(JSON.stringify(privateUploadAliases)),
+    promotion: 'Requires separate target preflight, serialized schema promotion and deployment approval',
+  };
   verifyLegacyUploads(root, manifest.files, manifest);
   const bytes = Buffer.from(JSON.stringify(manifest, null, 2) + '\n');
   fs.writeFileSync(path.join(destination, 'artifact.json'), bytes, { flag: 'wx' });
@@ -225,13 +269,47 @@ function verify(root, destination, expectedDigest, options = {}) {
   const bytes = fs.readFileSync(path.join(destination, 'artifact.json'));
   if (hash(bytes) !== expectedDigest) throw new Error('Artifact manifest digest mismatch');
   const manifest = JSON.parse(bytes);
-  if (![1, 2].includes(manifest.version) || !manifest.buildId || !Array.isArray(manifest.files) || !Array.isArray(manifest.source)) throw new Error('Invalid artifact manifest');
+  if (![1, 2, 3].includes(manifest.version) || !manifest.buildId || !Array.isArray(manifest.files) || !Array.isArray(manifest.source)) throw new Error('Invalid artifact manifest');
   assertUniquePaths(manifest.files);
   const files = filesUnder(destination).filter(file => file.path !== 'artifact.json');
-  verifyLegacyUploads(root, files, manifest);
+  const aliases = verifyLegacyUploads(root, files, manifest);
   if (JSON.stringify(files) !== JSON.stringify(manifest.files)) throw new Error('Artifact bytes changed');
-  if (JSON.stringify((options.sourceIdentity || sourceIdentity)(root)) !== JSON.stringify(manifest.source)) throw new Error('Artifact source/migration identity mismatch');
+  const source = (options.sourceIdentity || sourceIdentity)(root);
+  if (JSON.stringify(releaseSource(source, aliases)) !== JSON.stringify(manifest.source)) throw new Error('Artifact source/migration identity mismatch');
   return manifest;
+}
+// Exercise the same copy policy on an isolated production-mode build. No
+// artifact.json is created, so this output cannot authorize schema promotion.
+function siteRuntime(root, expectedDigest) {
+  const dist = '.next-phase9-pilot';
+  const build = path.join(root, dist);
+  const dir = path.join(build, 'site-preview');
+  const receipt = path.join(dir, 'local-only.json');
+  assertNoLinks(build);
+  assertNoLinks(receipt, true);
+  const verifyOnly = expectedDigest !== undefined;
+  if (verifyOnly && !/^[a-f0-9]{64}$/.test(expectedDigest)) throw new Error('Expected local runtime digest required');
+  if (!verifyOnly && fs.existsSync(dir)) throw new Error('Site preview must be new');
+  const idFile = path.join(build, 'BUILD_ID');
+  assertNoLinks(idFile);
+  const buildId = fs.readFileSync(idFile, 'utf8').trim();
+  const { copies } = planCopies(root, dist);
+  const inputs = new Map(copies.map(file => [file.to, file.sha256]));
+  const outputId = 'runtime/' + dist + '/BUILD_ID';
+  if (!buildId || inputs.get(outputId) !== hash(fs.readFileSync(idFile)) ||
+      !['server.js', 'node_modules/next/package.json', 'node_modules/react/package.json', 'node_modules/react-dom/package.json',
+        dist + '/server/app-paths-manifest.json', dist + '/static/' + buildId + '/_ssgManifest.js'].every(file => inputs.has('runtime/' + file))) {
+    throw new Error('Incomplete site build');
+  }
+  const files = verifyOnly
+    ? filesUnder(dir).filter(file => file.path !== 'local-only.json')
+    : copyRuntime(root, dir, copies);
+  if (files.length !== inputs.size || files.some(file => inputs.get(file.path) !== file.sha256)) throw new Error('Site runtime changed');
+  const scope = { scope: 'LOCAL_PILOT_ONLY', liveRelease: 'HOLD', siteCertification: 'PENDING', buildId };
+  const bytes = Buffer.from(JSON.stringify({ ...scope, files }, null, 2) + '\n');
+  if (!verifyOnly) fs.writeFileSync(receipt, bytes, { flag: 'wx' });
+  if ((verifyOnly && hash(bytes) !== expectedDigest) || !fs.readFileSync(receipt).equals(bytes)) throw new Error('Site runtime digest mismatch');
+  return { ...scope, sha256: hash(bytes), files: files.length };
 }
 if (require.main === module) {
   const [mode, destination, digest] = process.argv.slice(2);
@@ -241,4 +319,4 @@ if (require.main === module) {
     throw new Error('Usage: prepare <new-directory> | verify <directory> <trusted-sha256>');
   }).then(result => console.log(JSON.stringify(result))).catch(error => { console.error(error.message); process.exitCode = 1; });
 }
-module.exports = { prepare, verify, runScript, sourceIdentity, filesUnder };
+module.exports = { prepare, verify, runScript, sourceIdentity, filesUnder, siteRuntime, tracedUploadCopies };

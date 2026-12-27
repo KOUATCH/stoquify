@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { getCountryPacks } from "@/services/regulatory/country-packs/registry"
+import { getCountryPacks } from "@/services/regulatory/regulatory-capability.service"
 import type { ObligationCode, ObligationItem, ObligationSource } from "./obligation-register.contract"
 
 export const obligationHash = (value: unknown) => "sha256:" + createHash("sha256").update(JSON.stringify(value)).digest("hex")

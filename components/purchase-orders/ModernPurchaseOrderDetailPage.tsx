@@ -1,5 +1,6 @@
 "use client"
 import { PurchaseReceivingWorkbench } from "./PurchaseReceivingWorkbench"
+import type { PurchaseOrderJourneyAccess } from "./PurchaseOrderJourney"
 import { PurchaseOrderApprovalDialog } from "./PurchaseOrderApprovalDialog"
 
 import { useNotifications } from "@/components/notifications/NotificationProvider"
@@ -65,6 +66,10 @@ interface ModernPurchaseOrderDetailPageProps {
   id: string
   organizationId?: string
   requestedAction?: "receive"
+  initialTab?: "receipts"
+  initialReceiptId?: string
+  canPrepareInvoice?: boolean
+  journey?: PurchaseOrderJourneyAccess
 }
 
 // Status configuration with modern styling
@@ -184,6 +189,10 @@ export default function ModernPurchaseOrderDetailPage({
   id,
   organizationId,
   requestedAction,
+  initialTab,
+  initialReceiptId,
+  canPrepareInvoice,
+  journey,
 }: ModernPurchaseOrderDetailPageProps) {
   const router = useRouter()
   const pathname = usePathname()
@@ -192,7 +201,7 @@ export default function ModernPurchaseOrderDetailPage({
   const { data: session } = useSession()
   const currentUserId = session?.user?.id ?? ""
   const { info } = useNotifications()
-  const [activeTab, setActiveTab] = useState("overview")
+  const [activeTab, setActiveTab] = useState(initialTab ?? "overview")
   const [showApproveDialog, setShowApproveDialog] = useState(false)
   const [showReceiveDialog, setShowReceiveDialog] = useState(false)
   // Hooks for data and mutations
@@ -785,7 +794,17 @@ export default function ModernPurchaseOrderDetailPage({
 
               {/* Keep the receiving controller mounted so pending requests survive tab changes. */}
               <TabsContent value="receipts" forceMount className={activeTab === "receipts" ? "mt-0" : "hidden"}>
-                {organizationId && currentUserId && <PurchaseReceivingWorkbench orderId={id} organizationId={organizationId} actorId={currentUserId} open={showReceiveDialog} onOpenChange={setShowReceiveDialog} onChanged={() => { void refetch() }} />}
+                {organizationId && currentUserId && <PurchaseReceivingWorkbench
+                  orderId={id}
+                  organizationId={organizationId}
+                  actorId={currentUserId}
+                  open={showReceiveDialog}
+                  onOpenChange={setShowReceiveDialog}
+                  onChanged={() => { void refetch() }}
+                  invoiceSupplierId={canPrepareInvoice && typeof purchaseOrder.supplier?.id === "string" ? purchaseOrder.supplier.id : undefined}
+                  focusedReceiptId={initialReceiptId}
+                  journey={journey}
+                />}
               </TabsContent>
 
               {/* Inventory Tab */}

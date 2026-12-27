@@ -46,7 +46,7 @@ jest.mock("@/lib/security/rbac", () => {
 })
 
 jest.mock("@/lib/logger", () => ({
-  logger: { error: jest.fn() },
+  logger: { error: jest.fn(), warn: jest.fn() },
 }))
 
 jest.mock("@/services/modules/module-entitlement.service", () => ({
@@ -56,6 +56,7 @@ jest.mock("@/services/modules/module-entitlement.service", () => ({
 jest.mock("@/services/compliance", () => ({
   enqueueComplianceSubmission: jest.fn(),
   getComplianceCenterKernelSnapshot: jest.fn(),
+  getComplianceSubmissionQueue: jest.fn(),
   getEInvoicingMetadataReadiness: jest.fn(),
   createFiscalDocumentFromPostedSource: jest.fn(),
 }))
@@ -67,6 +68,7 @@ import {
   createFiscalDocumentFromPostedSource,
   enqueueComplianceSubmission,
   getComplianceCenterKernelSnapshot,
+  getComplianceSubmissionQueue,
   getEInvoicingMetadataReadiness,
 } from "@/services/compliance"
 
@@ -74,6 +76,7 @@ import {
   createFiscalDocumentFromPostedSourceAction,
   enqueueComplianceSubmissionAction,
   getComplianceCenterKernelSnapshotAction,
+  getComplianceSubmissionQueueAction,
   resolveEInvoicingMetadataAction,
 } from "../compliance-center.actions"
 
@@ -81,6 +84,7 @@ const mockRequireFreshAuth = requireFreshAuth as jest.Mock
 const mockRequirePermission = requirePermission as jest.Mock
 const mockObserveModuleAccess = observeModuleAccess as jest.Mock
 const mockGetKernelSnapshot = getComplianceCenterKernelSnapshot as jest.Mock
+const mockGetSubmissionQueue = getComplianceSubmissionQueue as jest.Mock
 const mockResolveMetadata = getEInvoicingMetadataReadiness as jest.Mock
 const mockCreateFiscalDocument = createFiscalDocumentFromPostedSource as jest.Mock
 const mockEnqueueSubmission = enqueueComplianceSubmission as jest.Mock
@@ -152,7 +156,7 @@ const enqueueSubmissionInput = {
 describe("compliance center actions", () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    mockRequireFreshAuth.mockResolvedValue({ claims: { lastAuthAt: Date.now() } })
+    mockRequireFreshAuth.mockResolvedValue({ claims: { userId: "operator-1", tenantId: "org-1", lastAuthAt: Date.now() } })
     mockRequirePermission.mockImplementation(async (permission: string) => ({
       orgId: "org-1",
       userId: "operator-1",
@@ -164,9 +168,33 @@ describe("compliance center actions", () => {
     }))
     mockObserveModuleAccess.mockResolvedValue({ allowed: true, wouldBlock: false })
     mockGetKernelSnapshot.mockResolvedValue({ organizationId: "org-1", documentCounts: {} })
+    mockGetSubmissionQueue.mockResolvedValue({ organizationId: "org-1", total: 0, page: 1, pageSize: 50, rows: [] })
     mockResolveMetadata.mockReturnValue({ countryCode: "CM", state: "READY" })
     mockCreateFiscalDocument.mockResolvedValue({ id: "fiscal-doc-1", organizationId: "org-1" })
     mockEnqueueSubmission.mockResolvedValue({ id: "submission-1", organizationId: "org-1" })
+  })
+
+  it("authorizes the submission queue action and uses the session organization for paging", async () => {
+    const result = await getComplianceSubmissionQueueAction({ organizationId: "spoofed", status: "exceptions", search: " older row ", page: 2 })
+
+    expect(result).toMatchObject({ success: true })
+    expect(mockRequirePermission).toHaveBeenCalledWith("compliance.documents.read", {
+      resource: "ComplianceSubmission",
+      auditAllowed: false,
+    })
+    expectComplianceModuleGate({
+      surface: "actions/compliance/compliance-center.actions.ts:getComplianceSubmissionQueueAction",
+      permission: "compliance.documents.read",
+      accessIntent: "read",
+    })
+    expect(mockGetSubmissionQueue).toHaveBeenCalledWith({ organizationId: "org-1", status: "exceptions", search: "older row", page: 2 })
+  })
+
+  it("blocks the submission queue read when the compliance module is unavailable", async () => {
+    mockObserveModuleAccess.mockResolvedValue({ allowed: false, wouldBlock: true, result: "deny" })
+
+    await expect(getComplianceSubmissionQueueAction({})).resolves.toMatchObject({ success: false, status: 403 })
+    expect(mockGetSubmissionQueue).not.toHaveBeenCalled()
   })
 
   it("enforces compliance module access before reading the compliance center snapshot", async () => {

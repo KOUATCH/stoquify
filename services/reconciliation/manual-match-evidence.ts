@@ -1,7 +1,31 @@
 import { MatchStatus, Prisma, type MatchRecord, type PaymentTransaction, type ProviderAccount, type ProviderEvent, type StatementLine } from "@prisma/client"
 import { BusinessRuleError, ConflictError } from "@/services/_shared/action-errors"
+import { isFinalProviderSuccess } from "./payment-provider-outcome"
 
 export const MANUAL_ALLOCATION_STATUSES = [MatchStatus.AUTO_MATCHED, MatchStatus.APPROVED, MatchStatus.CORRECTED]
+export function manualExceptionScope(organizationId: string, providerAccountId?: string): Prisma.PaymentExceptionWhereInput {
+  return {
+    organizationId, providerAccountId: providerAccountId ?? { not: null }, sourceType: "ReconciliationRun",
+    status: { in: ["OPEN", "ASSIGNED", "ACKNOWLEDGED", "ESCALATED", "RESOLUTION_PROPOSED", "REOPENED"] },
+    reconciliationRun: { is: { organizationId, providerAccountId, signedAt: null, voidedAt: null,
+      status: { in: ["NEEDS_REVIEW", "BLOCKED", "READY_FOR_SIGNOFF"] } } },
+  }
+}
+
+export const manualOriginSelect = {
+  id: true, sourceId: true, reconciliationRunId: true, updatedAt: true,
+  reconciliationRun: { select: { id: true, providerAccountId: true, periodStart: true, periodEnd: true, updatedAt: true } },
+} satisfies Prisma.PaymentExceptionSelect
+
+export function manualOriginInScope(
+  origin: Prisma.PaymentExceptionGetPayload<{ select: typeof manualOriginSelect }>,
+  providerAccountId: string, paymentDate: Date | null, externalDate: Date | null, receivedAt?: Date,
+) {
+  const run = origin.reconciliationRun
+  if (!run || run.id !== origin.reconciliationRunId || run.id !== origin.sourceId || run.providerAccountId !== providerAccountId) return false
+  const inPeriod = (date?: Date | null) => !!date && date >= run.periodStart && date < run.periodEnd
+  return inPeriod(paymentDate) && (inPeriod(externalDate) || inPeriod(receivedAt))
+}
 export type ManualEvidenceReason = "EVIDENCE_SELECTION_REQUIRED" | "EVIDENCE_UNAVAILABLE" | "PROVIDER_UNAVAILABLE" | "PAYMENT_STATE" | "PROVIDER_EVIDENCE_INVALID" | "STATEMENT_EVIDENCE_INVALID" | "CURRENCY_MISMATCH" | "AMOUNT_UNAVAILABLE" | "ALLOCATION_INVALID" | "FULLY_ALLOCATED" | "READY"
 export class ManualEvidenceError extends BusinessRuleError {
   constructor(public readonly reason: ManualEvidenceReason, message: string) { super(message) }
@@ -14,10 +38,10 @@ export function manualMatchAmount(value: Prisma.Decimal.Value | null | undefined
 }
 
 type Evidence = {
-  provider: Pick<ProviderAccount, "status" | "archivedAt" | "currencyCode">
-  payment: Pick<PaymentTransaction, "state" | "direction" | "currencyCode" | "amount">
-  event: Pick<ProviderEvent, "status" | "signatureValid" | "archivedAt" | "direction" | "currencyCode" | "amount"> | null
-  line: Pick<StatementLine, "status" | "archivedAt" | "direction" | "currencyCode" | "amount"> | null
+  provider: Pick<ProviderAccount, "providerCode" | "status" | "archivedAt" | "currencyCode">
+  payment: Pick<PaymentTransaction, "state" | "direction" | "currencyCode" | "amount" | "providerTransactionId">
+  event: Pick<ProviderEvent, "eventType" | "status" | "signatureValid" | "archivedAt" | "direction" | "currencyCode" | "amount" | "providerTransactionId"> | null
+  line: Pick<StatementLine, "status" | "archivedAt" | "direction" | "currencyCode" | "amount" | "providerTransactionId"> | null
   currencyCode?: string
 }
 
@@ -27,13 +51,18 @@ export function validateManualMatchEvidence({ provider, payment, event, line, cu
   if (Boolean(event) === Boolean(line)) throw new ManualEvidenceError("EVIDENCE_SELECTION_REQUIRED", "Manual match requires exactly one provider event or statement line.")
   if (provider.status !== "ACTIVE" || provider.archivedAt) throw new ManualEvidenceError("PROVIDER_UNAVAILABLE", "An active provider account is required.")
   if (!["CONFIRMED", "SETTLED"].includes(payment.state)) throw new ManualEvidenceError("PAYMENT_STATE", "Only confirmed or settled internal payments can be matched.")
-  if (event && (!event.signatureValid || event.archivedAt || !["VERIFIED", "PROCESSED"].includes(event.status) || event.direction !== payment.direction)) {
+  if (event && (!event.signatureValid || event.archivedAt || !["VERIFIED", "PROCESSED"].includes(event.status)
+    || !isFinalProviderSuccess(provider.providerCode, event.eventType) || event.direction !== payment.direction)) {
     throw new ManualEvidenceError("PROVIDER_EVIDENCE_INVALID", "Provider evidence must be verified, current and agree with the payment direction.")
   }
   if (line && (line.archivedAt || line.status !== "UNMATCHED" || !(
     (payment.direction === "INBOUND" && line.direction === "CREDIT") || (payment.direction === "OUTBOUND" && line.direction === "DEBIT")
   ))) throw new ManualEvidenceError("STATEMENT_EVIDENCE_INVALID", "Statement evidence must be available and agree with the payment direction.")
   const external = event ?? line!
+  const internalId = payment.providerTransactionId?.trim().toUpperCase()
+  const externalId = external.providerTransactionId?.trim().toUpperCase()
+  if (internalId && externalId && internalId !== externalId)
+    throw new ManualEvidenceError("EVIDENCE_UNAVAILABLE", "Conflicting provider transaction IDs require source review before matching.")
   if ([provider.currencyCode, payment.currencyCode, external.currencyCode].some(currency => currency !== currencyCode)) throw new ManualEvidenceError("CURRENCY_MISMATCH", "Manual match evidence must use the same currency.")
   try { return { currencyCode, internalAmount: manualMatchAmount(payment.amount), externalAmount: manualMatchAmount(external.amount) } }
   catch (error) {

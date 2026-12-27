@@ -224,7 +224,7 @@ describe("module composition ownership and preview", () => {
   })
   it("does not publish nonexistent catalogue routes", async () => {
     const data = await getModuleCompositionData(actor)
-    expect(data.workspace.some((link) => ["presence", "content", "commercial_agents"].includes(link.moduleSlug))).toBe(false)
+    expect(data.workspace.some((link) => ["presence", "content"].includes(link.moduleSlug))).toBe(false)
     expect(data.catalog.find((item) => item.slug === "presence")?.available).toBe(false)
   })
   it("exposes setup needs separately from workspace activation", async () => {

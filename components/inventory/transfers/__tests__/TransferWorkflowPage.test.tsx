@@ -1,9 +1,14 @@
 import { render, screen, within, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TransferWorkflowPage } from "../TransferWorkflowPage"
+import { receiptSelection } from "../TransferTrackingFields"
+import type { TransferTrackingRow } from "@/types/transferLifecycle"
 import en from "@/messages/en.json"
 import fr from "@/messages/fr.json"
 
+jest.mock("../TransferDamagePanel", () => ({ TransferDamagePanel: () => null }))
+jest.mock("../TransferShortagePanel", () => ({ TransferShortagePanel: () => null }))
+jest.mock("../TransferCustodyPanel", () => ({ TransferCustodyPanel: () => <p>Custody review panel</p> }))
 jest.mock("lucide-react", () => ({ ArrowLeft: () => null, ArrowRight: () => null, CheckCircle2: () => null, RefreshCw: () => null, Truck: () => null }))
 jest.mock("@/i18n/routing", () => ({ pickLocale: (locale: string) => locale, localizePath: (path: string, locale: string) => "/" + locale + path }))
 let mockLocale = "en"
@@ -15,8 +20,8 @@ jest.mock("@/hooks/useTransferLifecycle", () => ({
 }))
 jest.mock("next-intl", () => ({
   useLocale: () => mockLocale,
-  useTranslations: () => {
-    const lookup = (key: string) => key.split(".").reduce((value: any, part) => value?.[part], (mockLocale === "fr" ? fr : en).inventoryTransferLifecycle)
+  useTranslations: (namespace: string) => {
+    const lookup = (key: string) => (namespace.endsWith(".tracking") ? "tracking." + key : key).split(".").reduce((value: any, part) => value?.[part], (mockLocale === "fr" ? fr : en).inventoryTransferLifecycle)
     const translate = (key: string, values: Record<string, string | number> = {}) => String(lookup(key)).replace(/\{(\w+)\}/g, (_, name) => String(values[name]))
     translate.has = (key: string) => Boolean(lookup(key))
     return translate
@@ -144,4 +149,132 @@ it("submits valid dispatch with the reviewed revision and source confirmation", 
   await userEvent.click(within(form).getByRole("checkbox"))
   await userEvent.click(save)
   expect(mockMutate).toHaveBeenCalledWith(expect.objectContaining({ operation: "DISPATCH", locationId: "source", expectedUpdatedAt: "2026-09-12T10:01:00.000Z" }))
+})
+
+it.each(["en", "fr"])("identifies a blocked tracked SKU before dispatch in %s", locale => {
+  mockLocale = locale
+  const copy = (locale === "fr" ? fr : en).inventoryTransferLifecycle
+  mockQuery.data.transfer.status = "APPROVED"
+  mockQuery.data.transfer.lines[0].item.trackSerialNumbers = true
+  mockQuery.data.allowedOperations = ["CANCEL"]
+  render(<TransferWorkflowPage organizationId="org" transferId="transfer" />)
+  expect(screen.getByText(copy.custody.hold.replace("{items}", "SKU"))).toBeVisible()
+  expect(screen.queryByRole("button", { name: copy.operation.DISPATCH })).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: copy.operation.CANCEL })).toBeVisible()
+})
+
+it("directs an operator with movement-only access to an independent approver", () => {
+  const copy = en.inventoryTransferLifecycle
+  mockQuery.data.transfer.status = "SUBMITTED"
+  mockQuery.data.allowedOperations = ["CANCEL"]
+  render(<TransferWorkflowPage organizationId="org" transferId="transfer" />)
+  expect(screen.getByText(copy.independentApproval)).toBeVisible()
+  expect(screen.queryByRole("button", { name: copy.operation.APPROVE })).not.toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: copy.operation.REJECT })).not.toBeInTheDocument()
+})
+
+it.each(["current", "retained"])("routes a line with %s tracking evidence to review while the ordinary remainder can still be received", async evidence => {
+  if (evidence === "retained") mockQuery.data.retainedCustodyLineIds = ["tracked"]
+  mockQuery.data.transfer.lines.push({
+    id: "tracked", item: { name: "Lot item", sku: "LOT", trackBatches: evidence === "current" },
+    requestedQuantity: 3, shippedQuantity: 3, receivedQuantity: 0,
+  })
+  render(<TransferWorkflowPage organizationId="org" transferId="transfer" />)
+  expect(screen.getByText("Custody review panel")).toBeVisible()
+  await userEvent.click(screen.getByRole("button", { name: en.inventoryTransferLifecycle.operation.RECEIVE }))
+  expect(screen.getAllByRole("spinbutton")).toHaveLength(1)
+  expect(screen.getByRole("spinbutton")).toHaveAccessibleName(/Test item/)
+})
+
+it("requires distinct selected identities before a tracked submission", async () => {
+  const { transfer } = mockQuery.data
+  transfer.status = "DRAFT"
+  Object.assign(transfer.lines[0], { requestedQuantity: 2, shippedQuantity: 0, receivedQuantity: 0 })
+  Object.assign(transfer.lines[0].item, { trackSerialNumbers: true, trackBatches: true, trackExpiry: true })
+  mockQuery.data.trackedDispatchEnabled = true
+  mockQuery.data.allowedOperations = ["SUBMIT"]
+  render(<TransferWorkflowPage organizationId="org" transferId="transfer" />)
+  const label = en.inventoryTransferLifecycle.operation.SUBMIT
+  await userEvent.click(screen.getByRole("button", { name: label }))
+  const form = within(screen.getByRole("region", { name: label }))
+  await userEvent.type(form.getByLabelText("Lot number"), "LOT")
+  await userEvent.type(form.getByLabelText("Expiry date"), "2030-01-01")
+  const serials = form.getByLabelText("Serial numbers, one per line")
+  await userEvent.type(serials, "S1{enter}S1")
+  expect(form.getByRole("button", { name: label })).toBeDisabled()
+  await userEvent.clear(serials)
+  await userEvent.type(serials, "S1{enter}S2")
+  await userEvent.click(form.getByRole("button", { name: label }))
+  await waitFor(() => expect(mockMutate).toHaveBeenCalledWith(expect.objectContaining({
+    operation: "SUBMIT", lines: [{ lineId: "line", quantity: 2, allocations: [
+      { quantity: 2, serialNumbers: ["S1", "S2"], batchNumber: "LOT", expiryDate: "2030-01-01" },
+    ] }],
+  })))
+})
+
+it("receives only selected in-transit identities when new tracked dispatch is paused", async () => {
+  const { transfer } = mockQuery.data
+  Object.assign(transfer.lines[0], { requestedQuantity: 2, shippedQuantity: 2, receivedQuantity: 1 })
+  transfer.lines[0].item.trackSerialNumbers = true
+  mockQuery.data.trackedDispatchEnabled = false
+  const balances = { lineId: "line", itemId: "item", batchNumber: "LOT", expiryDate: "2030-01-01", currency: "XAF", siteCurrency: "XAF",
+    dispatchedQuantity: 1, dispatchedValue: "100.00", sourceQuantity: 1, sourceValue: "100.00", destinationQuantity: 1, destinationValue: "100.00" }
+  mockQuery.data.tracking = [
+    { ...balances, allocationId: "a", serialNumber: "S1", inTransitQuantity: 0, inTransitValue: "0.00", receivedQuantity: 1, receivedValue: "100.00" },
+    { ...balances, allocationId: "b", serialNumber: "S2", inTransitQuantity: 1, inTransitValue: "100.00", receivedQuantity: 0, receivedValue: "0.00" },
+  ]
+  render(<TransferWorkflowPage organizationId="org" transferId="transfer" />)
+  const label = en.inventoryTransferLifecycle.operation.RECEIVE
+  await userEvent.click(screen.getByRole("button", { name: label }))
+  const form = within(screen.getByRole("region", { name: label }))
+  expect(form.queryByRole("checkbox", { name: /S1/ })).not.toBeInTheDocument()
+  await userEvent.click(form.getByRole("checkbox", { name: /S2/ }))
+  await userEvent.click(form.getByRole("checkbox", { name: /Shop/ }))
+  await userEvent.click(form.getByRole("button", { name: label }))
+  await waitFor(() => expect(mockMutate).toHaveBeenCalledWith(expect.objectContaining({ operation: "RECEIVE",
+    lines: [{ lineId: "line", quantity: 1, allocations: [{ quantity: 1, serialNumbers: ["S2"], batchNumber: "LOT", expiryDate: "2030-01-01" }] }],
+  })))
+})
+
+const nativeLot: TransferTrackingRow = {
+  allocationId: "live", lineId: "line", itemId: "item", batchNumber: "LIVE", serialNumber: null,
+  expiryDate: "2030-01-01", currency: "XAF", siteCurrency: "XAF", dispatchedQuantity: 1, dispatchedValue: "100.00",
+  receivedQuantity: 0, receivedValue: "0.00", inTransitQuantity: 1, inTransitValue: "100.00",
+  sourceQuantity: null, sourceValue: null, destinationQuantity: 1, destinationValue: "100.00",
+  movements: [{ id: "posted-movement", kind: "DISPATCH", occurredAt: "2026-01-02T00:00:00Z", quantity: 1, value: "100.00" }],
+}
+
+it.each(["en", "fr"])("shows held allocation reasons and only authorized site totals in %s, including when no action is available", async locale => {
+  mockLocale = locale
+  const copy = (locale === "fr" ? fr : en).inventoryTransferLifecycle
+  const held = { ...nativeLot, allocationId: "expired", batchNumber: "EXPIRED", receiptHold: "EXPIRED" }
+  const mismatch = { ...nativeLot, allocationId: "currency", batchNumber: "FOREIGN", receiptHold: "CURRENCY_CHANGED" }
+  mockQuery.data.transfer.lines[0].item.trackBatches = true
+  mockQuery.data.tracking = [held, mismatch]
+  mockQuery.data.allowedOperations = []
+  const view = render(<TransferWorkflowPage organizationId="org" transferId="transfer" />)
+  const region = within(screen.getByRole("region", { name: copy.tracking.balances }))
+  expect(region.getByText(copy.tracking.expiredHold)).toBeVisible()
+  expect(region.getByText(copy.tracking.currencyHold)).toBeVisible()
+  expect(region.queryByText(/Warehouse/)).not.toBeInTheDocument()
+  expect(region.getByText(/Shop/)).toBeVisible()
+  expect(region.getAllByText(/posted-movement/)).toHaveLength(2)
+  expect(screen.queryByRole("button", { name: copy.operation.RECEIVE })).not.toBeInTheDocument()
+  mockQuery.data.tracking.push(nativeLot)
+  mockQuery.data.allowedOperations = ["RECEIVE"]
+  view.rerender(<TransferWorkflowPage organizationId="org" transferId="transfer" />)
+  await userEvent.click(screen.getByRole("button", { name: copy.operation.RECEIVE }))
+  const form = within(screen.getByRole("region", { name: copy.operation.RECEIVE }))
+  expect(form.getAllByRole("spinbutton")).toHaveLength(1)
+  expect(form.getByRole("spinbutton")).toHaveAccessibleName(/LIVE/)
+})
+
+it("ignores stale held selections and valid explicit zero lots while validating and submitting eligible quantities", () => {
+  const held = { ...nativeLot, allocationId: "held", receiptHold: "EXPIRED" as const }
+  const zero = { ...nativeLot, allocationId: "zero", batchNumber: "ZERO" }
+  const rows = [held, zero, nativeLot]
+  expect(receiptSelection(rows, { held: "1", zero: "0.000", live: "0.625" })).toEqual([{
+    lineId: "line", quantity: 0.625, allocations: [{ quantity: 0.625, batchNumber: "LIVE", expiryDate: "2030-01-01" }],
+  }])
+  expect(receiptSelection(rows, { zero: "0.0000", live: "0.625" })).toBeNull()
 })

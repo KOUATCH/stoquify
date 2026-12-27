@@ -99,6 +99,20 @@ export const salesPermissions = [
   "sales.reports.export",
 ] as const;
 
+export const commercialAgentPermissions = [
+  "COMMERCIAL_AGENTS_READ",
+  "COMMERCIAL_AGENTS_CREATE",
+  "COMMERCIAL_AGENTS_UPDATE",
+  "AGENT_TRANSACTIONS_CREATE",
+  "AGENT_SETTLEMENTS_READ",
+  "AGENT_SETTLEMENTS_CREATE",
+  "AGENT_TRANSACTIONS_RECONCILE",
+  "commercial-agents.finance.read",
+  "commercial-agents.finance.post",
+  "commercial-agents.finance.reconcile",
+  "commercial-agents.finance.commission",
+] as const;
+
 // Purchase permissions
 export const purchasePermissions = [
   "purchases.read",
@@ -117,6 +131,8 @@ export const purchasePermissions = [
   "purchases.suppliers.update",
   "purchases.suppliers.delete",
   "purchasing.ap.invoice.view",
+  "purchasing.ap.invoice.prepare",
+  "purchasing.ap.invoice.approve",
   "purchasing.ap.invoice.post",
   "purchasing.ap.credit.post",
   "purchasing.ap.match.review",
@@ -377,8 +393,10 @@ export const adminPermissions = [
   ...profilePermissions,
   ...rolePermissions,
   ...inventoryPermissions,
+  "inventory.replenishment.manage",
   ...locationPermissions,
   ...salesPermissions,
+  ...commercialAgentPermissions,
   ...purchasePermissions,
   ...financialPermissions,
   ...accountingPermissions,
@@ -407,6 +425,7 @@ export const managerPermissions = [
   ...inventoryPermissions,
   ...locationPermissions,
   ...salesPermissions,
+  ...commercialAgentPermissions,
   ...purchasePermissions,
   "finance.read",
   "finance.payables.read",
@@ -538,9 +557,10 @@ export const permissionCategories = {
   "User Management": userPermissions,
   "Profile Management": profilePermissions,
   "Role Management": rolePermissions,
-  "Inventory Management": inventoryPermissions,
+  "Inventory Management": [...inventoryPermissions, "inventory.replenishment.manage"] as const,
   "Location Management": locationPermissions,
   "Sales Management": salesPermissions,
+  "Commercial Agents": commercialAgentPermissions,
   "Purchase Management": purchasePermissions,
   "Financial Management": financialPermissions,
   "Accounting Backbone": accountingPermissions,

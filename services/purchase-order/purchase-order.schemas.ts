@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { purchaseLifecycleRequestSchema } from "./purchase-order-lifecycle-contracts"
 import { purchaseQuantitySchema } from "./purchase-quantity"
+import { supplierDeliveryReferenceSchema } from "./supplier-delivery-reference"
 
 export const PurchaseOrderStatusEnum = z.enum([
   "DRAFT", "SUBMITTED", "APPROVED",
@@ -71,6 +72,7 @@ export const ReceiveItemsSchema = z.object({
     .max(191)
     .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/, "Receipt idempotency key has an invalid format"),
   locationId: z.string().min(1).max(191).optional(),
+  supplierDeliveryReference: supplierDeliveryReferenceSchema.optional(),
   notes: z.string().max(2000).optional(),
   inspectionOutcome: GoodsReceiptInspectionOutcomeSchema,
   inspectionReason: z.string().trim().max(2000).optional(),

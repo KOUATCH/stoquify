@@ -1,9 +1,9 @@
 import "server-only"
-import { PaymentExceptionStatus, Prisma } from "@prisma/client"
+import { Prisma } from "@prisma/client"
 import { db } from "@/prisma/db"
 import { ApplicationError, BusinessRuleError, ConflictError, NotFoundError } from "@/services/_shared/action-errors"
 import { evaluateModuleEntitlement, getManagedModuleState } from "@/services/modules/module-entitlement.service"
-import { MANUAL_ALLOCATION_STATUSES, ManualEvidenceError, getManualRemainingAmounts, validateManualMatchEvidence, type ManualEvidenceReason } from "./manual-match-evidence"
+import { MANUAL_ALLOCATION_STATUSES, manualExceptionScope, manualOriginInScope, manualOriginSelect, ManualEvidenceError, getManualRemainingAmounts, validateManualMatchEvidence, type ManualEvidenceReason } from "./manual-match-evidence"
 
 export type ManualMatchCandidate = {
   exceptionId: string; providerAccountId: string; providerAccountName: string; paymentTransactionId: string
@@ -17,7 +17,6 @@ export type ManualCandidateReadModel = {
   candidates: ManualMatchCandidate[]; hasMore: boolean; limit: number; checkedAt: string; writeAllowed: boolean
 }
 const PAGE_SIZE = 12
-const openStatuses = [PaymentExceptionStatus.OPEN, PaymentExceptionStatus.ASSIGNED, PaymentExceptionStatus.ACKNOWLEDGED, PaymentExceptionStatus.ESCALATED, PaymentExceptionStatus.RESOLUTION_PROPOSED, PaymentExceptionStatus.REOPENED]
 const ids = (values: Array<string | null>) => [...new Set(values.filter((value): value is string => Boolean(value)))]
 const index = <T extends { id: string }>(rows: T[]) => new Map(rows.map(row => [row.id, row]))
 function mask(value: string | null | undefined) {
@@ -41,20 +40,20 @@ export async function getManualMatchCandidates(organizationId: string): Promise<
     if (!evaluateModuleEntitlement({ ...access, accessIntent: "read" }).allowed) throw new ApplicationError("FORBIDDEN", "Reconciliation evidence is unavailable for this organization.", 403)
     const writeAllowed = evaluateModuleEntitlement({ ...access, accessIntent: "write" }).allowed
     const found = await tx.paymentException.findMany({ where: {
-      organizationId, status: { in: openStatuses }, providerAccountId: { not: null }, paymentTransactionId: { not: null },
+      ...manualExceptionScope(organizationId), paymentTransactionId: { not: null },
       OR: [{ providerEventId: { not: null } }, { statementLineId: { not: null } }],
     }, orderBy: [{ severity: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: PAGE_SIZE + 1,
-    select: { id: true, type: true, severity: true, providerAccountId: true, paymentTransactionId: true, providerEventId: true, statementLineId: true } })
+    select: { ...manualOriginSelect, type: true, severity: true, providerAccountId: true, paymentTransactionId: true, providerEventId: true, statementLineId: true } })
     const candidates = found.slice(0, PAGE_SIZE), hasMore = found.length > PAGE_SIZE
     if (!candidates.length) return { candidates: [], hasMore, limit: PAGE_SIZE, checkedAt: checkedAt.toISOString(), writeAllowed }
     const providerIds = ids(candidates.map(row => row.providerAccountId)), paymentIds = ids(candidates.map(row => row.paymentTransactionId))
     const eventIds = ids(candidates.map(row => row.providerEventId)), lineIds = ids(candidates.map(row => row.statementLineId))
     const [providerRows, paymentRows, eventRows, lineRows, allocations] = await Promise.all([
-      tx.providerAccount.findMany({ where: { organizationId, id: { in: providerIds } }, select: { id: true, displayName: true, status: true, archivedAt: true, currencyCode: true } }),
+      tx.providerAccount.findMany({ where: { organizationId, id: { in: providerIds } }, select: { id: true, providerCode: true, displayName: true, status: true, archivedAt: true, currencyCode: true } }),
       tx.paymentTransaction.findMany({ where: { organizationId, id: { in: paymentIds } }, select: { id: true, providerAccountId: true, state: true, direction: true, amount: true, currencyCode: true, providerReference: true, providerTransactionId: true, occurredAt: true } }),
-      tx.providerEvent.findMany({ where: { organizationId, id: { in: eventIds } }, select: { id: true, providerAccountId: true, status: true, signatureValid: true, archivedAt: true, direction: true, amount: true, currencyCode: true, providerReference: true, providerTransactionId: true, occurredAt: true } }),
+      tx.providerEvent.findMany({ where: { organizationId, id: { in: eventIds } }, select: { id: true, providerAccountId: true, status: true, signatureValid: true, eventType: true, receivedAt: true, archivedAt: true, direction: true, amount: true, currencyCode: true, providerReference: true, providerTransactionId: true, occurredAt: true } }),
       tx.statementLine.findMany({ where: { organizationId, id: { in: lineIds } }, select: { id: true, providerAccountId: true, status: true, archivedAt: true, direction: true, amount: true, currencyCode: true, providerReference: true, providerTransactionId: true, occurredAt: true } }),
-      tx.matchRecord.findMany({ where: { organizationId, providerAccountId: { in: providerIds }, status: { in: MANUAL_ALLOCATION_STATUSES }, OR: [{ paymentTransactionId: { in: paymentIds } }, { providerEventId: { in: eventIds } }, { statementLineId: { in: lineIds } }] }, select: { providerAccountId: true, paymentTransactionId: true, providerEventId: true, statementLineId: true, amountMatched: true, currencyCode: true } }),
+      tx.matchRecord.findMany({ where: { organizationId, providerAccountId: { in: providerIds }, status: { in: MANUAL_ALLOCATION_STATUSES }, OR: [{ paymentTransactionId: { in: paymentIds } }, { providerEventId: { in: eventIds } }, { statementLineId: { in: lineIds } }] }, select: { rule: true, reconciliationRunId: true, providerAccountId: true, paymentTransactionId: true, providerEventId: true, statementLineId: true, amountMatched: true, currencyCode: true } }),
     ])
     const providers = index(providerRows), payments = index(paymentRows), events = index(eventRows), lines = index(lineRows)
     const result = candidates.map((candidate): ManualMatchCandidate => {
@@ -69,11 +68,19 @@ export async function getManualMatchCandidates(organizationId: string): Promise<
         internalAmount: observedAmount(payment?.amount), externalAmount: observedAmount(external?.amount), currencyCode: payment?.currencyCode ?? "", externalCurrencyCode: external?.currencyCode ?? null,
         internalRemaining: null, externalRemaining: null, availableAmount: null, eligibility: "EVIDENCE_UNAVAILABLE", occurredAt: (external?.occurredAt ?? payment?.occurredAt)?.toISOString() ?? null,
       }
-      if (Boolean(candidate.providerEventId) === Boolean(candidate.statementLineId)) { row.eligibility = "EVIDENCE_SELECTION_REQUIRED"; return row }
-      if (!provider || !payment || !external) return row
+      // An exception spanning two external records cannot authorize a subset.
+      if (Boolean(candidate.providerEventId) === Boolean(candidate.statementLineId)) return row
+      if (!provider || !payment || !external || !manualOriginInScope(candidate, provider.id, payment.occurredAt, external.occurredAt, event?.receivedAt)) return row
+      const relevant = allocations.filter(allocation => allocation.providerAccountId === candidate.providerAccountId &&
+        (allocation.paymentTransactionId === row.paymentTransactionId || (row.providerEventId && allocation.providerEventId === row.providerEventId)
+          || (row.statementLineId && allocation.statementLineId === row.statementLineId)))
+      if (relevant.some(allocation => allocation.rule === "MANUAL" && !allocation.reconciliationRunId)) {
+        row.eligibility = "ALLOCATION_INVALID"
+        return row
+      }
       try {
         const evidence = validateManualMatchEvidence({ provider, payment, event, line })
-        const remaining = getManualRemainingAmounts(row, evidence, allocations.filter(allocation => allocation.providerAccountId === candidate.providerAccountId))
+        const remaining = getManualRemainingAmounts(row, evidence, relevant)
         row.internalRemaining = remaining.internalRemaining.toFixed(2); row.externalRemaining = remaining.externalRemaining.toFixed(2); row.availableAmount = remaining.availableAmount.toFixed(2)
         row.eligibility = remaining.availableAmount.gt(0) ? "READY" : "FULLY_ALLOCATED"
       } catch (error) {

@@ -11,6 +11,8 @@ import {
 } from "@prisma/client"
 
 import { db } from "@/prisma/db"
+import { isTransformationConfiguredInTx } from "@/services/modules/transformation-access.service"
+import { assertStockReservationFloor } from "./stock-reservation-floor"
 import { assertStockAdjustmentAdmissionInTx } from "@/services/modules/module-inventory-continuation.service"
 import { createLedgerPostingBatch } from "@/services/accounting/posting.service"
 import { getOpenPeriodForDate } from "@/services/accounting/periods.service"
@@ -99,6 +101,7 @@ type ManualAdjustmentItem = Prisma.ItemGetPayload<{
 }>
 
 type AdjustmentPlan = {
+  enforceFloor: boolean
   line: StockAdjustmentWithLines["lines"][number]
   level: Prisma.InventoryLevelGetPayload<{}> | null
   quantityDelta: Prisma.Decimal
@@ -431,7 +434,10 @@ async function loadAdjustmentPlans(
     const signedValueDelta = money(unitCost.times(quantityDelta))
     const absoluteValue = signedValueDelta.abs().toDecimalPlaces(2)
 
-    if (quantityDelta.lt(0) && !adjustment.location.allowNegativeStock) {
+    if (level) assertStockReservationFloor(level)
+    const enforceFloor = quantityDelta.lt(0) && (!adjustment.location.allowNegativeStock || level?.quantityReserved.gt(0) ||
+      await isTransformationConfiguredInTx(tx, { organizationId: adjustment.organizationId, locationId: adjustment.locationId, capability: "stock_claims" }))
+    if (enforceFloor) {
       const decrease = quantityDelta.abs().toDecimalPlaces(3)
       if (currentOnHand.lt(decrease) || currentAvailable.lt(decrease)) {
         throw new InsufficientStockError(
@@ -468,6 +474,7 @@ async function loadAdjustmentPlans(
     plans.push({
       line,
       level,
+      enforceFloor,
       quantityDelta,
       unitCost,
       signedValueDelta,
@@ -502,9 +509,9 @@ async function postAdjustmentPlan(
       version: plan.level.version,
     }
 
-    if (plan.quantityDelta.lt(0) && !adjustment.location.allowNegativeStock) {
+    if (plan.enforceFloor) {
       const decrease = plan.quantityDelta.abs().toDecimalPlaces(3)
-      guard.quantityOnHand = { gte: decrease }
+      guard.quantityOnHand = { gte: decrease.plus(plan.level.quantityReserved) }
       guard.quantityAvailable = { gte: decrease }
     }
 

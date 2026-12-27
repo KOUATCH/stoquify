@@ -5,6 +5,7 @@ import en from "@/messages/en.json"
 
 let mockLocale = "en"
 const mockRequests = jest.fn()
+jest.mock("../TransferCustodyPanel", () => ({ TransferCustodyQueue: () => null }))
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock("next-intl", () => ({ useLocale: () => mockLocale, useTranslations: (namespace: string) => (key: string) => (en as any)[namespace]?.[key] ?? key }))
 jest.mock("@/i18n/routing", () => ({ pickLocale: (value: string) => value, localizePath: (path: string) => path }))

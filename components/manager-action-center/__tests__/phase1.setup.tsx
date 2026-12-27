@@ -8,4 +8,9 @@ jest.mock("next/link", () => ({
 }))
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 jest.mock("next-intl/routing", () => ({ defineRouting: (config: unknown) => config }))
+jest.mock("next/navigation", () => ({
+  ...jest.requireActual("next/navigation"),
+  useRouter: () => ({ refresh: jest.fn() }),
+}))
+jest.mock("@/components/command-center/FollowUpPanel", () => ({ FollowUpPanel: () => null }))
 beforeEach(() => window.history.replaceState({}, "", "/en/dashboard/manager-action-center"))

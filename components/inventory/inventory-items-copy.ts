@@ -1,4 +1,9 @@
 const french: Record<string, string> = {
+  "Low-stock sites": "Sites en stock faible",
+  "Stockout sites": "Sites en rupture",
+  "Cost across authorized sites": "Coût sur les sites autorisés",
+  "Item-site pairs in this search": "Couples article-site de cette recherche",
+  "No site stock record": "Aucun relevé de stock sur un site",
   "Select all": "Tout sélectionner",
   "Select row": "Sélectionner la ligne",
   "Name": "Nom",

@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client"
 
 import { db } from "@/prisma/db"
+import { assertStockReservationFloor } from "./stock-reservation-floor"
 import { assertModuleNewWorkInTx } from "@/services/modules/module-admission.service"
 import { getOpenPeriodForDate } from "@/services/accounting/periods.service"
 import {
@@ -14,7 +15,10 @@ import {
   markBusinessEventAppliedInTx,
   recordBusinessEventInTx,
 } from "@/services/events/business-event.service"
+import { assertTransferSiteAuthorityInTx } from "./transfer-site-authority"
+import { assertQuantityOnlyTransferInTx } from "./transfer-item-custody-policy"
 import { recordInventoryValuationCloseInvalidationInTx } from "./inventory-close-invalidation.service"
+import { denyLegacyGroupedReplenishmentPostingInTx, lockReplenishmentDonorSitesInTx } from "./branch-replenishment-donor"
 
 import {
   createStockTransferInputSchema,
@@ -79,6 +83,9 @@ export const transferInclude = {
           isDiscontinued: true,
           deletedAt: true,
           trackInventory: true,
+          trackSerialNumbers: true,
+          trackBatches: true,
+          trackExpiry: true,
           costPrice: true,
         },
       },
@@ -143,18 +150,22 @@ function transferEventIdempotencyKey(transferId: string) {
 }
 
 async function generateTransferNumber(tx: Prisma.TransactionClient, organizationId: string): Promise<string> {
-  const lastTransfer = await tx.stockTransfer.findFirst({
-    where: { organizationId },
-    orderBy: { createdAt: "desc" },
-    select: { transferNumber: true },
-  })
-
-  const lastNumber = lastTransfer
-    ? Number.parseInt(lastTransfer.transferNumber.replace("TR-", ""), 10)
-    : 0
-  const nextNumber = Number.isFinite(lastNumber) ? lastNumber + 1 : 1
-
+  const key = JSON.stringify(["stock-transfer-number", organizationId])
+  await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))::text`)
+  // A waiting transaction's creation timestamp may precede earlier allocations.
+  const [last] = await tx.$queryRaw<{ number: string | null }[]>(Prisma.sql`
+    SELECT max(substring("transferNumber" from 4)::numeric)::text AS number FROM stock_transfers
+    WHERE "organizationId" = ${organizationId} AND "transferNumber" ~ '^TR-[0-9]+$'`)
+  const nextNumber = BigInt(last?.number ?? "0") + BigInt(1)
   return `TR-${nextNumber.toString().padStart(6, "0")}`
+}
+
+function isRetryableTransferCreationError(error: unknown) {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false
+  if (error.code === "P2034") return true
+  const target = error.meta?.target
+  return error.code === "P2002" && (Array.isArray(target) ? target.includes("transferNumber") :
+    typeof target === "string" && target.includes("transferNumber"))
 }
 
 function buildTransferDocumentPayload(transfer: StockTransferWithLines) {
@@ -256,12 +267,8 @@ function assertTransferCanPost(transfer: StockTransferWithLines, approvedById: s
     throw new BusinessRuleError("Transfer requires at least one stock line.")
   }
 
-  if (
-    transfer.createdById &&
-    transfer.createdById === approvedById &&
-    (transfer.fromLocation.requiresApproval || transfer.toLocation.requiresApproval)
-  ) {
-    throw new BusinessRuleError("A separate approver is required for transfers involving approval-controlled locations.")
+  if (!transfer.createdById || transfer.createdById === approvedById) {
+    throw new BusinessRuleError("A recorded creator and a separate approver are required before posting a transfer.")
   }
 }
 
@@ -305,6 +312,7 @@ async function loadPostingPlans(
       })
     }
 
+    assertStockReservationFloor(source)
     const sourceOnHand = decimal3(source.quantityOnHand)
     const sourceAvailable = decimal3(source.quantityAvailable)
     if (sourceOnHand.lt(quantity) || sourceAvailable.lt(quantity)) {
@@ -406,7 +414,7 @@ async function postPlan(
     where: {
       id: plan.source.id,
       version: plan.source.version,
-      quantityOnHand: { gte: plan.quantity },
+      quantityOnHand: { gte: plan.quantity.plus(plan.source.quantityReserved) },
       quantityAvailable: { gte: plan.quantity },
     },
     data: {
@@ -441,6 +449,7 @@ async function postPlan(
   let nextDestinationValue = plan.lineValue
 
   if (plan.destination) {
+    assertStockReservationFloor(plan.destination)
     const destinationOnHand = decimal3(plan.destination.quantityOnHand)
     const destinationReserved = decimal3(plan.destination.quantityReserved)
     const destinationValue = money(plan.destination.totalValue)
@@ -567,6 +576,8 @@ export async function createStockTransfer(
       throw new BusinessRuleError("Destination location is not active.")
     }
 
+    await assertTransferSiteAuthorityInTx(tx, parsed.organizationId, parsed.createdById, fromLocation.id, toLocation.id, "source")
+
     const requestedByItem = new Map<string, Prisma.Decimal>()
     for (const line of parsed.lines) {
       const quantity = decimal3(line.requestedQuantity)
@@ -611,6 +622,7 @@ export async function createStockTransfer(
       }
     }
 
+    await lockReplenishmentDonorSitesInTx(tx, parsed.organizationId, parsed.fromLocationId, itemIds)
     for (const [itemId, requestedQuantity] of requestedByItem.entries()) {
       const inventory = await tx.inventoryLevel.findUnique({
         where: {
@@ -683,6 +695,9 @@ export async function createStockTransfer(
 
       return { transfer }
     } catch (error) {
+      // A caller composing this draft with another write owns the transaction and its retry.
+      if (isRetryableTransferCreationError(error) || (!hasTransaction(client) && error instanceof Prisma.PrismaClientKnownRequestError
+        && error.code === "P2002")) throw error
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
         throw new ConflictError("A transfer with the generated number already exists. Please retry.")
       }
@@ -696,8 +711,14 @@ export async function createStockTransfer(
     }
   }
 
-  if (hasTransaction(client)) return client.$transaction(run)
-  return run(client)
+  if (!hasTransaction(client)) return run(client)
+  for (let attempt = 0; ; attempt++) {
+    try { return await client.$transaction(run) }
+    catch (error) {
+      if (!isRetryableTransferCreationError(error)) throw error
+      if (attempt >= 2) throw new ConflictError("Stock transfer numbering changed. Refresh and retry.")
+    }
+  }
 }
 
 export async function postStockTransfer(
@@ -707,7 +728,10 @@ export async function postStockTransfer(
   const parsed = postStockTransferInputSchema.parse(input)
   const run = async (tx: Prisma.TransactionClient): Promise<PostStockTransferResult> => {
     const idempotencyKey = parsed.idempotencyKey ?? transferEventIdempotencyKey(parsed.transferId)
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "stock_transfers"
+      WHERE "organizationId" = ${parsed.organizationId} AND "id" = ${parsed.transferId} AND "deletedAt" IS NULL FOR UPDATE`)
     const transfer = await loadTransferForReplay(tx, parsed.organizationId, parsed.transferId)
+    await assertTransferSiteAuthorityInTx(tx, parsed.organizationId, parsed.approvedById, transfer.fromLocationId, transfer.toLocationId, "both", true)
 
     const existingEvent = await tx.businessEvent.findUnique({
       where: {
@@ -728,8 +752,17 @@ export async function postStockTransfer(
         throw new ConflictError("Stock transfer idempotency key is already used by another business event.")
       }
 
-      if (transfer.approvedById && transfer.approvedById !== parsed.approvedById) {
+      if (transfer.approvedById !== parsed.approvedById) {
         throw new ConflictError("Stock transfer idempotency key was replayed by a different approver.")
+      }
+
+      if (existingEvent.status !== "APPLIED" || transfer.status !== "COMPLETED") {
+        throw new ConflictError("The original transfer posting is incomplete. Reconcile its evidence before retrying.")
+      }
+
+      if ((parsed.documentHash && parsed.documentHash !== existingEvent.documentHash) ||
+          (parsed.occurredAt && parsed.occurredAt.getTime() !== existingEvent.occurredAt.getTime())) {
+        throw new ConflictError("Stock transfer idempotency key was replayed with different posting details.")
       }
 
       return {
@@ -743,9 +776,11 @@ export async function postStockTransfer(
       }
     }
 
+    await denyLegacyGroupedReplenishmentPostingInTx(tx, parsed.organizationId, transfer.id)
     assertTransferCanPost(transfer, parsed.approvedById)
     const occurredAt = parsed.occurredAt ?? transfer.transferDate
     const period = await assertTransferAccountingPeriodOpen(tx, parsed.organizationId, occurredAt)
+    await assertQuantityOnlyTransferInTx(tx, transfer, transfer.lines)
 
     const plans = await loadPostingPlans(tx, transfer)
     const documentHash = parsed.documentHash ?? defaultDocumentHash(transfer)
@@ -788,15 +823,7 @@ export async function postStockTransfer(
     })
 
     if (!eventResult.created) {
-      return {
-        transfer,
-        eventId: eventResult.event.id,
-        idempotencyKey,
-        documentHash,
-        movementTransactionIds: [],
-        valuationMethod: "WEIGHTED_AVERAGE",
-        replayed: true,
-      }
+      throw new ConflictError("The original transfer posting changed. Refresh the transfer before retrying.")
     }
 
     const now = new Date()

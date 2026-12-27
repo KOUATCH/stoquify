@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 import { ArrowLeft, ChevronRight, CircleAlert, Clock3, DoorClosed, DoorOpen, ReceiptText, RotateCcw, SearchX, Wallet, XCircle } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { posOfflineRecoveryHref } from "@/lib/pos/offline-recovery-navigation"
 import { cn } from "@/lib/utils"
 import type { POSActivityDetail, POSActivityPage, POSActivityRow } from "@/services/pos/pos-activity.types"
 
@@ -212,7 +213,7 @@ export function POSActivityView({ locale, activity, detail, detailError, current
             )}
             {filters.view === "all" && (
               <div className="border-t border-[var(--dash-border-subtle)] px-3 sm:px-4">
-                <Link href={`/${language}/dashboard/pos`} prefetch={false} className={cn(activityLinkClass, "inline-flex min-h-11 items-center py-2 text-sm text-[var(--dash-text-soft)] hover:text-[var(--dash-text)] hover:underline")}>
+                <Link href={posOfflineRecoveryHref(`/${language}/dashboard/pos`, filters)} prefetch={false} className={cn(activityLinkClass, "inline-flex min-h-11 items-center py-2 text-sm text-[var(--dash-text-soft)] hover:text-[var(--dash-text)] hover:underline")}>
                   {copy.offlineHelp}
                 </Link>
               </div>

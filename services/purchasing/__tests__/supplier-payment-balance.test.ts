@@ -6,7 +6,7 @@ jest.mock("@/prisma/db", () => ({ db: {} }))
 const money = (n: string) => new Prisma.Decimal(n)
 const invoice = { id: "i", organizationId: "o", supplierId: "s", currency: "XAF", total: money("100.25"), amountPaid: money("30.25") }
 const credit = { id: "c", organizationId: "o", supplierId: "s", supplierInvoiceId: "i", currency: "XAF", total: money("20"), direction: "CORRECTION", reversalOfSupplierCreditNoteId: null, postedBusinessEventId: "event" }
-const run = (credits: unknown[], invoices = [invoice], currency = "XAF") => readSupplierPaymentBalances({supplierCreditNote:{findMany:jest.fn().mockResolvedValue(credits)}} as never,"o",invoices,currency)
+const run = (credits: unknown[], invoices = [invoice], currency = "XAF") => readSupplierPaymentBalances({supplierInvoiceCredit: { findMany: jest.fn().mockResolvedValue([]) }, supplierCreditNote:{findMany:jest.fn().mockResolvedValue(credits)}} as never,"o",invoices,currency)
 it("subtracts posted credits from the payable amount with exact decimals",async()=>expect((await run([credit])).get("i")?.toFixed(2)).toBe("50.00"))
 it("restores the amount due after a matching posted reversal",async()=>expect((await run([credit,{...credit,id:"r",direction:"REVERSAL",reversalOfSupplierCreditNoteId:"c"}])).get("i")?.toFixed(2)).toBe("70.00"))
 it.each([{currency:"EUR"},{supplierId:"other"},{organizationId:"foreign"},{total:money("-1")},{postedBusinessEventId:null}])("rejects inconsistent credit scope or evidence",async patch=>{await expect(run([{...credit,...patch}])).rejects.toThrow(/credit evidence/)})
@@ -18,17 +18,17 @@ it.each([
   ["20.00","80.00","PAYMENT_PENDING"], ["20.00","0.00","POSTED"], ["0.01","99.99","PAYMENT_PENDING"],
 ])("classifies outstanding %s with cash paid %s as %s",(outstanding,paid,status)=>expect(supplierInvoiceBalanceStatus(money(outstanding),money(paid))).toBe(status))
 it("refreshes a credit-covered invoice without changing cash paid",async()=>{
-  const tx={supplierCreditNote:{findMany:jest.fn().mockResolvedValue([{...credit,total:money("70")}])},supplierInvoice:{update:jest.fn()}}
+  const tx={supplierInvoiceCredit: { findMany: jest.fn().mockResolvedValue([]) }, supplierCreditNote:{findMany:jest.fn().mockResolvedValue([{...credit,total:money("70")}])},supplierInvoice:{update:jest.fn()}}
   expect(await refreshSupplierInvoiceBalanceStatus(tx as never,"o",invoice)).toEqual({status:"PAID",outstanding:"0.00"})
   expect(tx.supplierInvoice.update).toHaveBeenCalledWith({where:{id:"i",organizationId:"o"},data:{status:"PAID"}})
 })
 it("reopens a covered invoice after its credit is reversed without creating a payment",async()=>{
-  const tx={supplierCreditNote:{findMany:jest.fn().mockResolvedValue([credit,{...credit,id:"r",direction:"REVERSAL",reversalOfSupplierCreditNoteId:"c"}])},supplierInvoice:{update:jest.fn()}}
+  const tx={supplierInvoiceCredit: { findMany: jest.fn().mockResolvedValue([]) }, supplierCreditNote:{findMany:jest.fn().mockResolvedValue([credit,{...credit,id:"r",direction:"REVERSAL",reversalOfSupplierCreditNoteId:"c"}])},supplierInvoice:{update:jest.fn()}}
   expect(await refreshSupplierInvoiceBalanceStatus(tx as never,"o",invoice)).toEqual({status:"PAYMENT_PENDING",outstanding:"70.00"})
   expect(tx.supplierInvoice.update).toHaveBeenCalledWith({where:{id:"i",organizationId:"o"},data:{status:"PAYMENT_PENDING"}})
 })
 it("does not change invoice state when credit evidence cannot be read",async()=>{
-  const tx={supplierCreditNote:{findMany:jest.fn().mockRejectedValue(new Error("unavailable"))},supplierInvoice:{update:jest.fn()}}
+  const tx={supplierInvoiceCredit: { findMany: jest.fn().mockResolvedValue([]) }, supplierCreditNote:{findMany:jest.fn().mockRejectedValue(new Error("unavailable"))},supplierInvoice:{update:jest.fn()}}
   await expect(refreshSupplierInvoiceBalanceStatus(tx as never,"o",invoice)).rejects.toThrow("unavailable")
   expect(tx.supplierInvoice.update).not.toHaveBeenCalled()
 })
@@ -40,7 +40,7 @@ function zeroCredit() {
   const row = { ...credit, total: money("0"), subtotal: money("0"), taxAmount: money("0"), purchaseReturnId: "return", creditDate: date, postedById: "actor", documentHash: "sha256:credit", ledgerPostingBatchId: null, journalEntryId: null, lines: [{ sourcePurchaseReturnLineId: "returned-line", sourceSupplierInvoiceLineId: "invoice-line", sourceGoodsReceiptLineId: "receipt-line", quantity: money(".3"), taxAmount: money("0"), lineTotal: money("0") }] }
   const payload = { receiptCreditRecognition: proof, ledgerStatus: "NOT_REQUIRED" }
   const event = { eventSource: "INTERNAL", schemaVersion: 1, status: "APPLIED", processedAt: date, sourceType: "SUPPLIER_CREDIT_NOTE", sourceId: "c", actorId: "actor", occurredAt: date, documentHash: row.documentHash, postingBatchId: null, payload, payloadHash: hashBusinessPayload(payload), eventType: "purchase.supplier_credit.posted" }
-  const tx = { supplierCreditNote: { findMany: jest.fn().mockResolvedValue([row]), findFirst: jest.fn().mockResolvedValue(row) }, businessEvent: { findFirst: jest.fn().mockResolvedValue(event) }, ledgerPostingBatch: { count: jest.fn().mockResolvedValue(0) }, journalEntry: { count: jest.fn().mockResolvedValue(0) }, accountingSourceLink: { count: jest.fn().mockResolvedValue(0) } }
+  const tx = { supplierInvoiceCredit: { findMany: jest.fn().mockResolvedValue([]) }, supplierCreditNote: { findMany: jest.fn().mockResolvedValue([row]), findFirst: jest.fn().mockResolvedValue(row) }, businessEvent: { findFirst: jest.fn().mockResolvedValue(event) }, ledgerPostingBatch: { count: jest.fn().mockResolvedValue(0) }, journalEntry: { count: jest.fn().mockResolvedValue(0) }, accountingSourceLink: { count: jest.fn().mockResolvedValue(0) } }
   return { row, event, tx }
 }
 it("accepts a source-proven zero credit without changing the payable amount", async () => {

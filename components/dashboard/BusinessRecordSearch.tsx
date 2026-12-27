@@ -1,12 +1,12 @@
 "use client"
 
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { localizePath } from "@/i18n/routing"
 import { searchBusinessRecordsAction } from "@/actions/search/business-record-search.actions"
 import type { RecordSearchResult } from "@/services/search/business-record-search-contracts"
 
-type PageHit = { href: string; title: string; context: string }
+type PageHit = { href: string; title: string; context: string; kind?: string }
 export function BusinessRecordSearch({ query, onQueryChange, pages, locale, authority }: {
   query: string
   onQueryChange: (query: string) => void
@@ -16,11 +16,29 @@ export function BusinessRecordSearch({ query, onQueryChange, pages, locale, auth
 }) {
   const router = useRouter()
   const listId = useId()
+  const inputRef = useRef<HTMLInputElement>(null)
   const [active, setActive] = useState(-1)
   const [retry, setRetry] = useState(0)
   const [response, setResponse] = useState<{ key: string; data: RecordSearchResult | null } | null>(null)
   const key = JSON.stringify([authority, query.trim(), locale, retry])
   const fr = locale === "fr"
+  useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return
+      if (!(event.ctrlKey || event.metaKey) || document.activeElement?.closest("[role='dialog']")) return
+      event.preventDefault()
+      inputRef.current?.focus()
+    }
+
+    window.addEventListener("keydown", focusSearch)
+    return () => window.removeEventListener("keydown", focusSearch)
+  }, [])
+
+  useEffect(() => {
+    if (active < 0) return
+    document.getElementById(`${listId}-${active}`)?.scrollIntoView?.({ block: "nearest" })
+  }, [active, listId])
+
   useEffect(() => {
     let current = true
     setActive(-1)
@@ -43,7 +61,8 @@ export function BusinessRecordSearch({ query, onQueryChange, pages, locale, auth
   const domainName = { items: fr ? "Articles" : "Items", customers: fr ? "Clients" : "Customers", purchaseOrders: fr ? "Commandes d’achat" : "Purchase orders" }
 
   return <div className="relative min-w-0">
-    <input type="search" role="combobox" aria-autocomplete="list" aria-expanded={open}
+    <input ref={inputRef} type="search" role="combobox" aria-autocomplete="list" aria-expanded={open}
+      aria-keyshortcuts="Control+K Meta+K"
       aria-controls={open ? listId : undefined}
       aria-activedescendant={open && active >= 0 && active < options.length ? `${listId}-${active}` : undefined}
       value={query} maxLength={100}
@@ -61,15 +80,16 @@ export function BusinessRecordSearch({ query, onQueryChange, pages, locale, auth
       <div id={listId} role="listbox" aria-label={fr ? "Résultats de recherche" : "Search results"}>
         <div role="group" aria-label="Pages">
           <p className="px-2 py-1 font-semibold">Pages</p>
-          {pages.map((page, index) => <button type="button" role="option" aria-selected={active === index} id={`${listId}-${index}`} key={page.href}
+          {pages.map((page, index) => <button type="button" role="option" tabIndex={-1} aria-selected={active === index} id={`${listId}-${index}`} key={page.href}
             onMouseDown={event => event.preventDefault()} onClick={() => go(page.href)}
             className={`block w-full rounded-lg px-3 py-2 text-left focus-visible:ring-2 focus-visible:ring-blue-400 ${active === index ? "bg-white/15" : "hover:bg-white/10"}`}>
-            <span className="block font-medium">{page.title}</span><span className="block text-xs text-[#9fb4bb]">{page.context}</span>
+            <span className="block break-words font-medium">{page.title}</span>
+            <span className="block break-words text-xs text-[#9fb4bb]">{page.kind ? `${page.kind} · ` : ""}{page.context}</span>
           </button>)}
         </div>
         <div role="group" aria-label={fr ? "Documents" : "Records"}>
           <p className="px-2 py-1 font-semibold">{fr ? "Documents" : "Records"}</p>
-          {records.map((record, index) => <button type="button" role="option" aria-selected={active === pages.length + index} id={`${listId}-${pages.length + index}`} key={`${record.domain}:${record.id}`}
+          {records.map((record, index) => <button type="button" role="option" tabIndex={-1} aria-selected={active === pages.length + index} id={`${listId}-${pages.length + index}`} key={`${record.domain}:${record.id}`}
             onMouseDown={event => event.preventDefault()} onClick={() => go(record.href)}
             className={`block w-full rounded-lg px-3 py-2 text-left focus-visible:ring-2 focus-visible:ring-blue-400 ${active === pages.length + index ? "bg-white/15" : "hover:bg-white/10"}`}>
             <span className="block break-words font-medium">{record.title}</span><span className="block break-all text-xs text-[#9fb4bb]">{domainName[record.domain]} · {record.reference}</span>

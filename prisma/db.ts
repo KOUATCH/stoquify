@@ -45,6 +45,18 @@ const hasModuleModels = cachedPrisma?.pictureAsset
   && cachedPrisma.firmEngagementAssignment
   && cachedPrisma.firmEngagementGrantLink
   && cachedPrisma.firmEngagementTransition
+  && cachedPrisma.commercialAgentSalePosting
+  && cachedPrisma.commercialAgentCarryover
+  && cachedPrisma.commercialAgentActivity
+  && cachedPrisma.commercialAgentCase
+  && cachedPrisma.commercialAgentChange
+  && cachedPrisma.commercialAgentShortage
+  && cachedPrisma.commercialAgentFinanceControl
+  && cachedPrisma.commercialAgentReversal
+  && cachedPrisma.commercialAgentAssignment
+  && cachedPrisma.commercialAgentRecall
+  && cachedPrisma.commercialAgentDepositAllocation
+  && cachedPrisma.commercialAgentCommissionStatement
   && cachedPrisma.tenantModuleConfigurationCommand;
 
 export const db = (hasModuleModels && cachedPrisma) || new PrismaClient(prismaOptions);

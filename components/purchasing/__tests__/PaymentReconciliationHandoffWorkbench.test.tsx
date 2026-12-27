@@ -1,3 +1,4 @@
+import { StrictMode } from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { PaymentReconciliationHandoffWorkbench, paymentReconciliationStorageKey } from "../PaymentReconciliationHandoffWorkbench"
 import { paymentReconciliationCopy } from "../payment-reconciliation-copy"
@@ -9,6 +10,7 @@ jest.mock("next-intl", () => ({ useLocale: () => mockLocale }))
 jest.mock("lucide-react", () => ({ X: () => <svg aria-hidden="true" /> }))
 jest.mock("@/actions/purchasing/payment-reconciliation.actions", () => ({ loadSupplierPaymentReconciliationSources: jest.fn(), loadSupplierPaymentReconciliation: jest.fn(), loadSupplierPaymentReconciliationChoices: jest.fn(), previewSupplierPaymentReconciliation: jest.fn(), reviewSupplierPaymentReconciliation: jest.fn(), proposeSupplierPaymentReconciliation: jest.fn(), decideSupplierPaymentReconciliation: jest.fn(), reopenSupplierPaymentReconciliation: jest.fn(), finalizeSupplierPaymentReconciliation: jest.fn() }))
 jest.mock("@/actions/security/step-up-auth.actions", () => ({ stepUpWithPasswordAction: jest.fn() }))
+jest.mock("@/actions/purchasing/supplier-payment-return.actions", () => ({ getSupplierReturnQueue: jest.fn(), getSupplierReturnReview: jest.fn(), sendSupplierReturnToFinance: jest.fn() }))
 const scope = { organizationId: "org", actorId: "actor" }, key = paymentReconciliationStorageKey("org", "actor"), revision = "b".repeat(64)
 const evidence = { kind: "CASH_VOUCHER" as const, voucherReference: "ACK-001", evidenceUri: "https://example.invalid/private/ack", evidenceSha256: "a".repeat(64), recipientName: "Recipient", acknowledgedAt: "2026-10-01T10:00:00Z", purpose: "Payment for supplied goods", acknowledgment: "RECIPIENT_ACKNOWLEDGED" as const }
 const draft = { paymentRequestId: "payment", evidence }
@@ -28,6 +30,13 @@ beforeEach(() => {
   jest.mocked(stepUpWithPasswordAction).mockResolvedValue({ success: true } as never)
   sessionStorage.setItem(key + ":draft", JSON.stringify(formDraft))
 })
+it("loads a deep-linked payment after Strict Mode restarts its initial read", async () => {
+  render(<StrictMode><PaymentReconciliationHandoffWorkbench {...scope} initialPaymentId="payment" /></StrictMode>)
+  expect(await screen.findByText(view.paymentNumber)).toBeVisible()
+  expect(actions.loadSupplierPaymentReconciliation).toHaveBeenCalledWith("payment")
+  expect(actions.proposeSupplierPaymentReconciliation).not.toHaveBeenCalled()
+})
+
 async function review(locale = "en") { const copy = paymentReconciliationCopy(locale); fireEvent.click(await screen.findByRole("button", { name: copy.preview })); return screen.findByRole("dialog") }
 async function verify(dialog: HTMLElement, locale = "en") {
   const copy = paymentReconciliationCopy(locale)
@@ -97,6 +106,27 @@ it("uses current server permissions after opening a review", async () => {
   expect(dialog).toHaveTextContent(paymentReconciliationCopy("en").readOnly)
   expect(within(dialog).getByRole("button", { name: paymentReconciliationCopy("en").approve })).toBeDisabled()
 })
+it.each(["en", "fr"])("shows both bank-local dates and the approved calendar before the reviewer confirms in %s", async locale => {
+  const copy = paymentReconciliationCopy(locale)
+  const proposed = {...view, method:"BANK_TRANSFER", status:"PROPOSED", canPropose:false, canDecide:true, fresh:true,
+    proposalId:"proposal", evidence:{kind:"BANK_STATEMENT",statementLineId:"line"}, statementEvidence:{
+      statementLineId:"line",providerName:"Fixture Bank",fileName:"november.csv",reference:"REF-42",total:"125.25",currency:"XAF",
+      occurredAt:"2026-11-03T08:00:00Z", timing:{executionLocalDate:"2026-10-30",statementLocalDate:"2026-11-03",
+        elapsedBusinessDays:1,policyReference:"BANK-CALENDAR-42",timeZone:"Africa/Douala"},
+    }}
+  for (const action of [actions.loadSupplierPaymentReconciliation, actions.reviewSupplierPaymentReconciliation])
+    jest.mocked(action).mockResolvedValue({success:true,data:proposed} as never)
+  mount(locale)
+  fireEvent.click(await screen.findByRole("button", {name:copy.approve}))
+  const dialog = within(await screen.findByRole("dialog"))
+  expect(dialog.getByText(copy.bankExecutionDate)).toBeVisible()
+  expect(dialog.getByText("2026-10-30")).toBeVisible()
+  expect(dialog.getByText(copy.bankStatementDate)).toBeVisible()
+  expect(dialog.getByText("2026-11-03")).toBeVisible()
+  expect(dialog.getByText("BANK-CALENDAR-42 · Africa/Douala")).toBeVisible()
+  expect(actions.decideSupplierPaymentReconciliation).not.toHaveBeenCalled()
+})
+
 it("keeps bank admission distinct from verified reconciliation", async () => {
   jest.mocked(actions.loadSupplierPaymentReconciliation).mockResolvedValue({ success: true, data: { ...view, method: "BANK_TRANSFER", destinationLabel: "Bank · ****1001", status: "ADMITTED", canPropose: false, canFinalize: true, fresh: true } } as never)
   mount(); await screen.findByText(paymentReconciliationCopy("en").states.ADMITTED)
@@ -122,4 +152,18 @@ it("preserves a fresh-auth-refused command and does not automatically resubmit i
   await verify(dialog)
   expect(actions.proposeSupplierPaymentReconciliation).toHaveBeenCalledTimes(1)
   expect(within(dialog).getByRole("button", { name: copy.retry })).toBeEnabled()
+})
+
+it.each(["en","fr"])("shows the owner, original payment method and retained posting history for an unsupported payment in %s",async locale=>{
+  const copy=paymentReconciliationCopy(locale)
+  const legacy={id:"legacy",number:"LEGACY-7",supplierName:"Supplier A",method:"CHEQUE",currency:"XAF",total:"123.00",status:"POSTED",reasonCode:"UNSUPPORTED_METHOD",nextActionCode:"TREASURY_REVIEW",owner:{id:"treasurer",name:"Nadia Martin"},history:{createdAt:view.checkedAt,approvedAt:view.checkedAt,recordedAt:view.checkedAt,postingBatchId:"BATCH-7"}}
+  jest.mocked(actions.loadSupplierPaymentReconciliationSources).mockResolvedValue({success:true,data:{...scope,checkedAt:view.checkedAt,rows:[],next:null,exceptions:{rows:[legacy],next:null}}} as never)
+  mount(locale)
+  const queue=within(await screen.findByRole("region",{name:copy.paymentTerms.eligibility.exceptionQueue}))
+  expect(queue.getByText("LEGACY-7 · Supplier A")).toBeVisible()
+  expect(queue.getByText(/Nadia Martin/)).toBeVisible()
+  expect(queue.getByText(copy.paymentTerms.methods.CHEQUE,{exact:false})).toBeVisible()
+  fireEvent.click(queue.getByText(copy.paymentTerms.history))
+  expect(queue.getByText("BATCH-7")).toBeVisible()
+  expect(queue.queryByRole("button",{name:copy.propose})).toBeNull()
 })

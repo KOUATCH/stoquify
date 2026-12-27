@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
@@ -15,13 +15,15 @@ export function usePurchaseOrderClone(input: { id: string; organizationId: strin
   const client = useQueryClient()
   const t = useTranslations("purchaseOrderClone")
   const requestInFlight = useRef(false)
-  const requestId = useRef<string | null>(null)
   const storageKey = `purchase-clone:${input.organizationId}:${input.actorId}:${input.id}`
-  const requestScope = useRef(storageKey)
-  if (requestScope.current !== storageKey) { requestScope.current = storageKey; requestId.current = null }
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState<"denied" | "unavailable" | "stopped" | "unknown" | null>(null)
   const mutation = useMutation({ mutationFn: (params: Parameters<typeof clonePurchaseOrder>[0]) => clonePurchaseOrder(params), retry: false })
+
+  useEffect(() => {
+    try { setFailure(sessionStorage.getItem(storageKey) ? "unknown" : null) }
+    catch { setFailure("unknown") }
+  }, [storageKey])
 
   async function clone() {
     if (requestInFlight.current) return
@@ -30,18 +32,16 @@ export function usePurchaseOrderClone(input: { id: string; organizationId: strin
     setPending(true)
     setFailure(null)
     let confirmed = false
-    let uncertain = false
     try {
       // Store only an opaque identity, never purchasing content or credentials.
-      // A previous unknown result must be resolved before any command is sent.
       const retained = sessionStorage.getItem(storageKey)
-      requestId.current ??= retained ?? crypto.randomUUID()
-      sessionStorage.setItem(storageKey, requestId.current)
-      const result = await mutation.mutateAsync({ id: input.id, organizationId: input.organizationId, requestId: requestId.current, ...(retained ? { recoverOnly: true } : {}) })
-      if (!result.success || !result.data?.id || !retained && result.data.status !== "DRAFT") {
-        const reason = retained ? "unknown" : getModuleOperationErrorReason(result) ? "stopped" : result.failure ?? "unknown"
-        uncertain = reason === "unknown"
-        if (!uncertain) sessionStorage.removeItem(storageKey)
+      const recoverOnly = Boolean(retained && !retained.startsWith("v2:"))
+      const requestId = retained ? retained.replace(/^v2:/, "") : crypto.randomUUID()
+      if (!retained) sessionStorage.setItem(storageKey, `v2:${requestId}`)
+      const result = await mutation.mutateAsync({ id: input.id, organizationId: input.organizationId, requestId, ...(recoverOnly ? { recoverOnly: true } : {}) })
+      if (!result.success || !result.data?.id || !result.data.orderNumber) {
+        const reason = getModuleOperationErrorReason(result) ? "stopped" : result.failure ?? "unknown"
+        if (!retained && reason !== "unknown") sessionStorage.removeItem(storageKey)
         setFailure(reason)
         return
       }
@@ -49,15 +49,16 @@ export function usePurchaseOrderClone(input: { id: string; organizationId: strin
       sessionStorage.removeItem(storageKey)
       void client.invalidateQueries({ queryKey: ["purchase-orders", "list"] })
       void client.invalidateQueries({ queryKey: ["purchase-orders", "summary", input.organizationId] })
-      notify.success(t("created"))
-      const destination = `/dashboard/purchase-orders/${result.data.id}${result.canEdit && result.data.status === "DRAFT" ? "/edit" : ""}`
+      notify.success(t("createdWithNumber", { number: result.data.orderNumber }))
+      const destination = result.archived
+        ? "/dashboard/purchase-orders"
+        : `/dashboard/purchase-orders/${result.data.id}${result.canEdit && result.data.status === "DRAFT" ? "/edit" : ""}`
       router.push(localizePath(destination, input.locale))
       router.refresh()
     } catch {
-      uncertain = true
       setFailure("unknown")
     } finally {
-      if (!confirmed || uncertain) setPending(false)
+      if (!confirmed) setPending(false)
       if (!confirmed) requestInFlight.current = false
     }
   }

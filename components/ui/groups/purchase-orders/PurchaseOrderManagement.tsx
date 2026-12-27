@@ -199,12 +199,13 @@ const getColumns = (
   handleViewClick: (po: PurchaseOrderData) => void,
   handleEditClick: (po: PurchaseOrderData) => void,
   handleApproveClick: (po: PurchaseOrderData) => void,
-  handleReceiveClick: (po: PurchaseOrderData) => void,
   handleCancelClick: (po: PurchaseOrderData) => void,
   handleDeleteClick: (po: PurchaseOrderData) => void,
   handleDownloadPDF: (po: PurchaseOrderData) => void,
   localizedHref: (href: string) => string,
-  approvalLabel: string
+  approvalLabel: string,
+  receivingLabel: string,
+  receivingEnabled: boolean,
 ): ColumnDef<PurchaseOrderData>[] => [
     {
       id: "select",
@@ -371,6 +372,14 @@ const getColumns = (
                 </Button>
               </Link>
             ) : null}
+            {receivingEnabled && po.capabilities.receive.allowed && (
+              <Button asChild variant="outline" size="sm" className="dashboard-button-secondary min-h-11 whitespace-nowrap">
+                <Link href={localizedHref(`/dashboard/purchase-orders/${encodeURIComponent(po.id)}?tab=receive`)}>
+                  <Package className="h-4 w-4" aria-hidden="true" />
+                  {receivingLabel}
+                </Link>
+              </Button>
+            )}
             {/* More Actions Dropdown */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -391,17 +400,6 @@ const getColumns = (
                   >
                     <CheckCircle className="mr-2 h-4 w-4" />
                     {approvalLabel}
-                  </DropdownMenuItem>
-                )}
-
-                {/* Receive Action - For APPROVED/ORDERED status */}
-                {po.capabilities.receive.allowed && (
-                  <DropdownMenuItem
-                    onClick={() => handleReceiveClick(po)}
-                    className="text-blue-700 focus:text-blue-700 dark:text-blue-300 dark:focus:text-blue-300"
-                  >
-                    <Package className="mr-2 h-4 w-4" />
-                    Receive Items
                   </DropdownMenuItem>
                 )}
 
@@ -780,6 +778,7 @@ interface PurchaseOrderManagementProps {
   initialLocationData: LocationData[]
   currency: string
   canCreate: boolean
+  receivingEnabled?: boolean
   locale?: Locale
 }
 
@@ -791,6 +790,7 @@ function PurchaseOrderManagement({
   initialLocationData,
   currency,
   canCreate,
+  receivingEnabled = true,
   locale: localeProp,
 }: PurchaseOrderManagementProps) {
   const router = useRouter()
@@ -803,6 +803,7 @@ function PurchaseOrderManagement({
   const { data: approvalSession } = useSession()
   const lifecycleText = useTranslations("purchaseOrderLifecycle")
   const approvalLabel = useTranslations("purchaseOrderApproval")("open")
+  const receivingLabel = useTranslations("purchaseReceiving")("open")
   const [approvalOrderId, setApprovalOrderId] = useState<string | null>(null)
   const receiveMutation = useReceiveItems()
 
@@ -835,14 +836,6 @@ function PurchaseOrderManagement({
   }, [localizedHref, router])
 
   const handleApproveClick = useCallback((po: PurchaseOrderData) => setApprovalOrderId(po.id), [])
-
-  const handleReceiveClick = useCallback((po: PurchaseOrderData) => {
-    // Navigate to purchase order detail page where receive functionality exists
-    router.push(localizedHref(`/dashboard/purchase-orders/${po.id}?tab=receive`))
-    notify.info("Receive Items", {
-      description: `Opening receive dialog for ${po.orderNumber}`
-    })
-  }, [localizedHref, router])
 
   const handleCancelClick = useCallback((po: PurchaseOrderData) => setLifecycle({ id: po.id, kind: "cancel" }), [])
   const handleDeleteClick = useCallback((po: PurchaseOrderData) => setLifecycle({ id: po.id, kind: "archive" }), [])
@@ -930,12 +923,13 @@ function PurchaseOrderManagement({
       handleViewClick,
       handleEditClick,
       handleApproveClick,
-      handleReceiveClick,
       handleCancelClick,
       handleDeleteClick,
       handleDownloadPDF,
       localizedHref,
-      approvalLabel
+      approvalLabel,
+      receivingLabel,
+      receivingEnabled,
     ),
     [
       formatCurrencyValue,
@@ -943,12 +937,13 @@ function PurchaseOrderManagement({
       handleViewClick,
       handleEditClick,
       handleApproveClick,
-      handleReceiveClick,
       handleCancelClick,
       handleDeleteClick,
       handleDownloadPDF,
       localizedHref,
-      approvalLabel
+      approvalLabel,
+      receivingLabel,
+      receivingEnabled,
     ]
   )
 

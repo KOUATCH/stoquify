@@ -2,6 +2,8 @@ import { render, screen } from "@testing-library/react"
 
 import { RbacError, requirePermission } from "@/lib/security/rbac"
 import { observeModuleAccess } from "@/services/modules/module-entitlement.service"
+import { getModuleNavigationSnapshot } from "@/services/modules/module-navigation.service"
+import { readPurchaseOrderAPJourney } from "@/services/purchasing/purchase-order-ap-journey.service"
 import { notFound } from "next/navigation"
 
 import PurchaseOrderDetailPage from "../page"
@@ -39,22 +41,34 @@ jest.mock("@/services/modules/module-entitlement.service", () => ({
   observeModuleAccess: jest.fn(),
 }))
 
+jest.mock("@/services/modules/module-navigation.service", () => ({ getModuleNavigationSnapshot: jest.fn() }))
+jest.mock("@/services/purchasing/purchase-order-ap-journey.service", () => ({ readPurchaseOrderAPJourney: jest.fn() }))
+
 jest.mock("@/components/purchase-orders/ModernPurchaseOrderDetailPage", () => ({
   __esModule: true,
   default: ({
     id,
     organizationId,
     requestedAction,
+    initialReceiptId,
+    canPrepareInvoice,
+    journey,
   }: {
     id: string
     organizationId?: string
     requestedAction?: "receive"
+    initialReceiptId?: string
+    canPrepareInvoice?: boolean
+    journey?: { ap: string | object }
   }) => (
     <section>
       <h1>Purchase order detail rendered</h1>
       <p>{id}</p>
       <p>{organizationId}</p>
       <p>{requestedAction ?? "no-requested-action"}</p>
+      <p>{initialReceiptId ?? "no-focused-receipt"}</p>
+      <p>{canPrepareInvoice ? "may-prepare" : "cannot-prepare"}</p>
+      <p>{typeof journey?.ap === "object" ? "ap-projection" : journey?.ap}</p>
     </section>
   ),
 }))
@@ -96,15 +110,15 @@ describe("PurchaseOrderDetailPage", () => {
       permissions: ["purchases.orders.read"],
     })
     mockObserveModuleAccess.mockResolvedValue({
-      allowed: false,
-      wouldBlock: true,
-      result: "would_block",
-      mode: "observe",
+      allowed: true,
+      wouldBlock: false,
+      result: "allowed",
+      mode: "enforce",
       moduleSlug: "purchasing",
     })
   })
 
-  it("enforces detail read RBAC, observes purchasing in report mode, and passes tenant scope to the detail component", async () => {
+  it("enforces detail read and module access and passes tenant scope to the detail component", async () => {
     render(await PurchaseOrderDetailPage({ params: params("en", "po-1") }))
 
     expect(mockRequirePermission).toHaveBeenCalledWith("purchases.orders.read", {
@@ -121,7 +135,7 @@ describe("PurchaseOrderDetailPage", () => {
         surfaceType: "page",
         surface: "/dashboard/purchase-orders/[id]",
         accessIntent: "read",
-        mode: "observe",
+        mode: "enforce",
       }),
     )
     expect(screen.getByRole("heading", { name: "Purchase order detail rendered" })).toBeInTheDocument()
@@ -148,12 +162,41 @@ describe("PurchaseOrderDetailPage", () => {
     expect(screen.getByText("receive")).toBeInTheDocument()
   })
 
+  it("passes the exact receipt to an authorized reader and keeps the AP snapshot restricted", async () => {
+    render(await PurchaseOrderDetailPage({ params: params("fr"), searchParams: Promise.resolve({ tab: "receipts", receipt: "receipt-2" }) }))
+
+    expect(screen.getByText("receipt-2")).toBeInTheDocument()
+    expect(screen.getByText("restricted")).toBeInTheDocument()
+    expect(readPurchaseOrderAPJourney).not.toHaveBeenCalled()
+  })
+
+  it("uses server identity for AP stage evidence and checks the writable module for preparation", async () => {
+    mockRequirePermission.mockResolvedValue({ orgId: "org-1", userId: "user-1", permissions: ["purchases.orders.read", "purchasing.ap.invoice.view", "purchasing.ap.invoice.prepare"] })
+    jest.mocked(getModuleNavigationSnapshot).mockResolvedValue({ visibleModules: ["purchasing"], writableModules: [], routes: [{ prefix: "/dashboard/purchases", moduleSlug: "purchasing" }] })
+    jest.mocked(readPurchaseOrderAPJourney).mockResolvedValue({ checkedAt: "2026-11-20T10:00:00.000Z", invoices: [], payments: [], moreInvoices: false, morePayments: false })
+    render(await PurchaseOrderDetailPage({ params: params(), searchParams: Promise.resolve({ tab: "receipts", receipt: ["one", "two"], organizationId: "other-org" }) }))
+
+    expect(screen.getByText("no-focused-receipt")).toBeInTheDocument()
+    expect(screen.getByText("ap-projection")).toBeInTheDocument()
+    expect(screen.getByText("cannot-prepare")).toBeInTheDocument()
+    expect(readPurchaseOrderAPJourney).toHaveBeenCalledWith("po-1", expect.objectContaining({ orgId: "org-1", userId: "user-1" }))
+  })
+
+  it("blocks deep-linked receipt and AP stage reads when purchasing is locked", async () => {
+    mockObserveModuleAccess.mockResolvedValueOnce({ allowed: false, mode: "enforce" })
+    render(await PurchaseOrderDetailPage({ params: params("fr"), searchParams: Promise.resolve({ tab: "receipts", receipt: "receipt-2" }) }))
+
+    expect(screen.getByRole("main")).toHaveAttribute("data-kind", "locked_module")
+    expect(screen.queryByText("receipt-2")).not.toBeInTheDocument()
+    expect(readPurchaseOrderAPJourney).not.toHaveBeenCalled()
+  })
+
   it("stops before module observation and detail rendering when RBAC denies access", async () => {
     mockRequirePermission.mockRejectedValue(new RbacError("Forbidden", "FORBIDDEN", 403))
 
     render(await PurchaseOrderDetailPage({ params: params("fr", "po-1") }))
 
-    expect(screen.getByRole("heading", { name: "Purchase order detail is not available for this role" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Accès aux commandes fournisseurs refusé" })).toBeInTheDocument()
     expect(screen.getByRole("main")).toHaveAttribute("data-kind", "permission_denied")
     expect(screen.getByRole("link", { name: "Back to purchase orders" })).toHaveAttribute("href", "/fr/dashboard")
     expect(mockObserveModuleAccess).not.toHaveBeenCalled()

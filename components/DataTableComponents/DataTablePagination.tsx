@@ -22,6 +22,7 @@ interface DataTablePaginationProps<TData> {
   locale?: "en" | "fr";
   showSelectionCount?: boolean;
   pageSizeOptions?: readonly number[];
+  nextPageLink?: { href: string; enhance: boolean };
   cursor?: {
     hasMore: boolean; canPrevious: boolean; canFirst: boolean; pending: boolean;
     onNext: () => void; onPrevious: () => void; onFirst: () => void; summary: string;
@@ -44,6 +45,7 @@ export function DataTablePagination<TData>({
   locale = "en",
   showSelectionCount = true,
   pageSizeOptions = [10, 20, 30, 40, 50],
+  nextPageLink,
   cursor,
   copy,
 }: DataTablePaginationProps<TData>) {
@@ -74,6 +76,7 @@ export function DataTablePagination<TData>({
   };
   const selectedRowCount = table.getFilteredSelectedRowModel().rows.length;
   const visibleRowCount = table.getFilteredRowModel().rows.length;
+  const nextPageContent = <><span className="sr-only">{paginationCopy.nextPage}</span><ChevronRightIcon className="h-4 w-4" /></>;
 
   return (
     <div className={cn("dashboard-table-pagination flex min-w-0 flex-col gap-3 px-2 sm:flex-row sm:items-center sm:justify-between", isLanding && "text-[var(--dash-text-soft)]")}>
@@ -126,15 +129,23 @@ export function DataTablePagination<TData>({
             <span className="sr-only">{paginationCopy.previousPage}</span>
             <ChevronLeftIcon className="h-4 w-4" />
           </Button>
-          <Button
+          {nextPageLink && !cursor && table.getCanNextPage() ? (
+            <Button asChild variant="outline" className={cn("h-8 w-8 p-0", isLanding && "dashboard-button-secondary rounded-lg")}>
+              <a href={nextPageLink.href} onClick={event => {
+                if (!nextPageLink.enhance || event.defaultPrevented || event.button !== 0 ||
+                  event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                table.nextPage();
+              }}>{nextPageContent}</a>
+            </Button>
+          ) : <Button
             variant="outline"
             className={cn("h-8 w-8 p-0", isLanding && "dashboard-button-secondary rounded-lg")}
             onClick={() => cursor ? cursor.onNext() : table.nextPage()}
             disabled={cursor ? !cursor.hasMore || cursor.pending : !table.getCanNextPage()}
           >
-            <span className="sr-only">{paginationCopy.nextPage}</span>
-            <ChevronRightIcon className="h-4 w-4" />
-          </Button>
+            {nextPageContent}
+          </Button>}
           {!cursor && <Button
             variant="outline"
             className={cn("h-8 w-8 p-0", !cursor && "hidden lg:flex", isLanding && "dashboard-button-secondary rounded-lg")}

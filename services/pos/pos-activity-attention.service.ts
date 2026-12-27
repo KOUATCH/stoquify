@@ -41,6 +41,16 @@ function readCursor(cursor: string, context: string, start: Date, end: Date) {
   throw new ApplicationError("VALIDATION_ERROR", "Return to the first page to refresh the list.", 400)
 }
 
+export function readPOSAttentionRegister(organizationId: string, terminalId: string, locationId?: string | null) {
+  return db.pOSStation.findFirst({
+    where: {
+      id: terminalId, organizationId, ...(locationId ? { locationId } : {}),
+      location: { organizationId },
+    },
+    select: { id: true, locationId: true },
+  })
+}
+
 export async function readPOSActivityAttention(actor: AttentionActor, input: AttentionInput) {
   const { organizationId } = actor
   const { locationId = null, terminalId = null, sessionId = null } = input

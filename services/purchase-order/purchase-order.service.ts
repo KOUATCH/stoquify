@@ -8,6 +8,9 @@ import { assertModuleNewWorkInTx } from "@/services/modules/module-admission.ser
 import { logger } from "@/lib/logger"
 import { CreatePurchaseOrderSchema, ReceiveItemsSchema, ResolveGoodsReceiptInspectionSchema, UpdatePurchaseOrderSchema } from "./purchase-order.schemas"
 import { purchaseReceivingAuthority, purchaseReceivingScopeSchema, type PurchaseReceivingScope } from "./purchase-receiving-authority"
+import { supplierDeliveryReferenceKey } from "./supplier-delivery-reference"
+import { requirePurchaseReceivingDestination } from "./purchase-receiving-destination"
+import { assertSupplierDeliveryReferenceAvailable, DuplicateSupplierDeliveryReferenceError, isSupplierDeliveryReferenceConstraint } from "./supplier-delivery-reference.server"
 import { purchaseQuantitySchema } from "./purchase-quantity"
 import { assertPurchaseOrderEditAuthority, purchaseOrderEditEventKey, purchaseOrderEditRevision, purchaseOrderEditSnapshot, replayPurchaseOrderEdit, type PurchaseOrderEditScope } from "./purchase-order-edit-record"
 import { db } from "@/prisma/db"
@@ -874,15 +877,17 @@ export async function closePurchaseOrder(id: string, organizationId: string, req
 
 // ── Receive items (goods receipt + inventory update) ──────────────────────────
 
-function receiveItemsPayloadHash(input: ReceiveItemsInput) {
+function receiveItemsPayloadHash(input: ReceiveItemsInput, rejectAtInspection = false) {
   return hashBusinessPayload({
     schemaVersion: 2,
     purchaseOrderId: input.purchaseOrderId,
     organizationId: input.organizationId,
     receivedById: input.receivedById,
     locationId: input.locationId ?? null,
+    ...(input.supplierDeliveryReference ? { supplierDeliveryReference: input.supplierDeliveryReference } : {}),
     notes: input.notes?.trim() ?? "",
     inspectionOutcome: input.inspectionOutcome,
+    ...(rejectAtInspection ? { rejectAtInspection: true } : {}),
     inspectionReason: input.inspectionReason?.trim() ?? null,
     inspectionEvidenceNotes: input.inspectionEvidenceNotes?.trim() ?? null,
     items: input.items
@@ -909,13 +914,23 @@ function assertReceiptReplay(
   }
 }
 
-export async function receiveItems(input: ReceiveItemsInput, scopeInput?: PurchaseReceivingScope, client?: Prisma.TransactionClient) {
+export async function receiveItems(
+  input: ReceiveItemsInput,
+  scopeInput?: PurchaseReceivingScope,
+  client?: Prisma.TransactionClient,
+  options?: { rejectAtInspection: true },
+) {
   input = ReceiveItemsSchema.parse(input)
+  const rejected = options?.rejectAtInspection === true
+  if (rejected && (!client || input.inspectionOutcome !== "FAILED")) {
+    throw new BusinessRuleError("A rejected allocation requires failed inspection evidence within its delivery.")
+  }
   const scope = purchaseReceivingScopeSchema.parse(scopeInput)
   if (scope.organizationId !== input.organizationId || scope.actorId !== input.receivedById) throw new ForbiddenError("The receiving actor must match the current session.")
   const transaction = <T>(work: (tx: Prisma.TransactionClient) => Promise<T>) => client ? work(client) : db.$transaction(work, { timeout: 15000 })
   logger.info("purchase-order.receive", { id: input.purchaseOrderId, orgId: input.organizationId })
-  const payloadHash = receiveItemsPayloadHash(input)
+  const payloadHash = receiveItemsPayloadHash(input, rejected)
+  const deliveryKey = input.supplierDeliveryReference && supplierDeliveryReferenceKey(input.supplierDeliveryReference)
 
   try {
     const result = await transaction(async (tx) => {
@@ -964,20 +979,20 @@ export async function receiveItems(input: ReceiveItemsInput, scopeInput?: Purcha
         include: { ...standardInclude, lines: { include: { item: true } } },
       })
       if (!po) throw new NotFoundError("Purchase order not found")
+      await assertSupplierDeliveryReferenceAvailable(tx, input.organizationId, po.id, deliveryKey)
       if (!canReceivePurchaseOrderStatus(po.status)) {
         throw new BusinessRuleError(`Cannot receive items for a purchase order with status: ${po.status}`)
       }
 
       const effectiveLocationId = input.locationId ?? po.locationId
-      const location = await tx.location.findFirst({ where: { id: effectiveLocationId, organizationId: input.organizationId, isActive: true, deletedAt: null }, select: { id: true } })
-      if (!location) throw new NotFoundError("The receiving location is unavailable in this organization.")
+      await requirePurchaseReceivingDestination(tx, input.organizationId, po.locationId, effectiveLocationId, true)
 
       const receiptNumber = await allocatePurchaseDocumentNumber(tx, {
         organizationId: input.organizationId,
         documentType: PURCHASE_DOCUMENT_TYPE.GOODS_RECEIPT,
       })
       const lineMap = new Map(po.lines.map((line) => [line.id, line]))
-      const serialUnits = input.items.reduce((sum, item) => sum + (lineMap.get(item.lineId)?.item.trackSerialNumbers ? item.receivedQuantity : 0), 0)
+      const serialUnits = rejected ? 0 : input.items.reduce((sum, item) => sum + (lineMap.get(item.lineId)?.item.trackSerialNumbers ? item.receivedQuantity : 0), 0)
       if (serialUnits > 5000) throw new BusinessRuleError("Receive at most 5000 serial-tracked units in one request.")
       const items = input.items.map((item) => {
         const line = lineMap.get(item.lineId)
@@ -991,6 +1006,7 @@ export async function receiveItems(input: ReceiveItemsInput, scopeInput?: Purcha
           ...item,
           batchNumber: item.batchNumber?.trim() || undefined,
         }
+        if (rejected) return normalizedItem
         const itemWithBatch = line.item.trackBatches && !normalizedItem.batchNumber
           ? {
               ...normalizedItem,
@@ -1045,19 +1061,19 @@ export async function receiveItems(input: ReceiveItemsInput, scopeInput?: Purcha
         if (item.serialNumbers && new Set(item.serialNumbers).size !== item.serialNumbers.length) {
           throw new ConflictError(`Duplicate serial numbers found for item ${index + 1}`)
         }
-        if (line.item.trackSerialNumbers && item.serialNumbers?.length !== item.receivedQuantity) {
+        if (!rejected && line.item.trackSerialNumbers && item.serialNumbers?.length !== item.receivedQuantity) {
           throw new BusinessRuleError(`Serial numbers required and must match received quantity for "${itemName}"`)
         }
-        if (line.item.trackBatches && !item.batchNumber) {
+        if (!rejected && line.item.trackBatches && !item.batchNumber) {
           throw new BusinessRuleError(`Batch number required for "${itemName}"`)
         }
-        if (line.item.trackExpiry && (!item.expiryDate || isNaN(new Date(item.expiryDate).getTime()))) {
+        if (!rejected && line.item.trackExpiry && (!item.expiryDate || isNaN(new Date(item.expiryDate).getTime()))) {
           throw new BusinessRuleError(`Valid expiry date required for "${itemName}"`)
         }
       }
 
       const requestedSerials = items.flatMap((item) => item.serialNumbers ?? [])
-      if (requestedSerials.length) {
+      if (!rejected && requestedSerials.length) {
         if (new Set(requestedSerials).size !== requestedSerials.length) {
           throw new ConflictError("Duplicate serial numbers found in this receipt")
         }
@@ -1075,7 +1091,7 @@ export async function receiveItems(input: ReceiveItemsInput, scopeInput?: Purcha
 
       const finalizedAt = new Date()
       const inspectionPassed = input.inspectionOutcome === "PASSED"
-      const receiptStatus: GoodsReceiptStatus = inspectionPassed ? "RECEIVED" : "HELD"
+      const receiptStatus: GoodsReceiptStatus = inspectionPassed ? "RECEIVED" : rejected ? "REJECTED" : "HELD"
       const receipt = await tx.goodsReceipt.create({
         data: {
           receiptNumber,
@@ -1087,6 +1103,7 @@ export async function receiveItems(input: ReceiveItemsInput, scopeInput?: Purcha
           status: receiptStatus,
           idempotencyKey: input.idempotencyKey,
           payloadHash,
+          ...(deliveryKey ? { supplierDeliveryReference: input.supplierDeliveryReference, supplierDeliveryReferenceKey: deliveryKey } : {}),
           finalizedAt,
           inventoryPostedAt: inspectionPassed ? finalizedAt : null,
           notes: input.notes ?? "",
@@ -1202,6 +1219,7 @@ export async function receiveItems(input: ReceiveItemsInput, scopeInput?: Purcha
     }
   } catch (error) {
     if (error instanceof ApplicationError) throw error
+    if (isSupplierDeliveryReferenceConstraint(error)) throw new DuplicateSupplierDeliveryReferenceError()
     if (client) throw error
     if (getPrismaKnownRequest(error)?.code !== "P2002") {
       throw new ApplicationError(
@@ -1579,9 +1597,15 @@ export async function bulkUpdateStatus(input: BulkStatusUpdateInput, scope?: Pur
 // ── Clone ─────────────────────────────────────────────────────────────────────
 
 export async function clonePurchaseOrder(input: ClonePurchaseOrderInput, createdById: string) {
+  return db.$transaction(tx => clonePurchaseOrderInTx(tx, input, createdById))
+}
+
+export async function clonePurchaseOrderInTx(tx: Prisma.TransactionClient, input: ClonePurchaseOrderInput, createdById: string) {
   logger.info("purchase-order.clone", { source: input.id })
 
-  const source = await db.purchaseOrder.findFirst({
+  await assertModuleNewWorkInTx(tx, { organizationId: input.organizationId, moduleSlug: "purchasing", operation: "purchasing.order.clone" })
+  await tx.$queryRaw(Prisma.sql`SELECT id FROM purchase_orders WHERE id = ${input.id} AND "organizationId" = ${input.organizationId} FOR SHARE`)
+  const source = await tx.purchaseOrder.findFirst({
     where: { id: input.id, organizationId: input.organizationId, deletedAt: null },
     include: { lines: true },
   })
@@ -1589,73 +1613,68 @@ export async function clonePurchaseOrder(input: ClonePurchaseOrderInput, created
 
   const overrides = input.overrides ?? {}
 
-  const cloned = await db.$transaction(async (tx) => {
-    await assertModuleNewWorkInTx(tx, { organizationId: input.organizationId, moduleSlug: "purchasing", operation: "purchasing.order.clone" })
+  // A clone is new work: inherited and overridden references must belong to
+  // the current tenant and remain selectable, just like the active form catalogue.
+  const supplierId = overrides.supplierId ?? source.supplierId
+  const locationId = overrides.locationId ?? source.locationId
+  const itemIds = [...new Set(source.lines.map((line) => line.itemId))]
+  const [supplier, location, items] = await Promise.all([
+    tx.supplier.findFirst({ where: { id: supplierId, organizationId: input.organizationId, isActive: true, deletedAt: null }, select: { id: true } }),
+    tx.location.findFirst({ where: { id: locationId, organizationId: input.organizationId, isActive: true, deletedAt: null }, select: { id: true } }),
+    tx.item.findMany({ where: { id: { in: itemIds }, organizationId: input.organizationId, isActive: true, deletedAt: null }, select: { id: true } }),
+  ])
+  if (!supplier) throw new NotFoundError("Supplier is unavailable for a new purchase order in this organisation.")
+  if (!location) throw new NotFoundError("Delivery location is unavailable for a new purchase order in this organisation.")
+  if (items.length !== itemIds.length) throw new NotFoundError("One or more items are unavailable for a new purchase order in this organisation.")
 
-    // A clone is new work: inherited and overridden references must belong to
-    // the current tenant and remain selectable, just like the active form catalogue.
-    const supplierId = overrides.supplierId ?? source.supplierId
-    const locationId = overrides.locationId ?? source.locationId
-    const itemIds = [...new Set(source.lines.map((line) => line.itemId))]
-    const [supplier, location, items] = await Promise.all([
-      tx.supplier.findFirst({ where: { id: supplierId, organizationId: input.organizationId, isActive: true, deletedAt: null }, select: { id: true } }),
-      tx.location.findFirst({ where: { id: locationId, organizationId: input.organizationId, isActive: true, deletedAt: null }, select: { id: true } }),
-      tx.item.findMany({ where: { id: { in: itemIds }, organizationId: input.organizationId, isActive: true, deletedAt: null }, select: { id: true } }),
-    ])
-    if (!supplier) throw new NotFoundError("Supplier is unavailable for a new purchase order in this organisation.")
-    if (!location) throw new NotFoundError("Delivery location is unavailable for a new purchase order in this organisation.")
-    if (items.length !== itemIds.length) throw new NotFoundError("One or more items are unavailable for a new purchase order in this organisation.")
-
-    const orderNumber = await allocatePurchaseDocumentNumber(tx, {
-      organizationId: input.organizationId,
-      documentType: PURCHASE_DOCUMENT_TYPE.PURCHASE_ORDER,
-    })
-    const po = await tx.purchaseOrder.create({
-      data: {
-        orderNumber,
-        organizationId:      input.organizationId,
-        supplierId:          overrides.supplierId ?? source.supplierId,
-        locationId:          overrides.locationId ?? source.locationId,
-        orderDate:           overrides.date ? new Date(overrides.date) : new Date(),
-        expectedDeliveryDate: overrides.expectedDeliveryDate ? new Date(overrides.expectedDeliveryDate) : source.expectedDeliveryDate,
-        paymentTerms:        overrides.paymentTerms ?? source.paymentTerms ?? "Net 30 days",
-        notes:               overrides.notes ?? source.notes ?? `Cloned from ${source.orderNumber}`,
-        shippingCost:        overrides.shippingCost ?? source.shippingCost ?? 0,
-        status:              "DRAFT",
-        createdById,
-        subtotal: 0, taxAmount: 0, discount: 0, total: 0,
-      },
-    })
-
-    if (source.lines.length > 0) {
-      await tx.purchaseOrderLine.createMany({
-        data: source.lines.map(l => ({
-          purchaseOrderId:  po.id,
-          itemId:           l.itemId,
-          orderedQuantity:  l.orderedQuantity,
-          unitCost:         l.unitCost,
-          discount:         l.discount ?? 0,
-          taxRate:          l.taxRate ?? 0,
-          taxAmount:        l.taxAmount ?? 0,
-          lineTotal:        l.lineTotal,
-          notes:            l.notes ?? "",
-          receivedQuantity: 0,
-        })),
-      })
-
-      const newLines = await tx.purchaseOrderLine.findMany({ where: { purchaseOrderId: po.id } })
-      const sub = newLines.reduce((sum, line) => sum.plus(purchaseMoney(new Prisma.Decimal(line.unitCost).mul(line.orderedQuantity))), purchaseMoney())
-      const tax = newLines.reduce((sum, line) => sum.plus(line.taxAmount), purchaseMoney())
-      const disc = newLines.reduce((sum, line) => sum.plus(line.discount), purchaseMoney())
-      await tx.purchaseOrder.update({
-        where: { id: po.id },
-        data: { subtotal: sub, taxAmount: tax, discount: disc, total: purchaseOrderTotal(sub, disc, tax, po.shippingCost) },
-      })
-    }
-
-    return tx.purchaseOrder.findUnique({ where: { id: po.id }, include: standardInclude })
+  const orderNumber = await allocatePurchaseDocumentNumber(tx, {
+    organizationId: input.organizationId,
+    documentType: PURCHASE_DOCUMENT_TYPE.PURCHASE_ORDER,
+  })
+  const po = await tx.purchaseOrder.create({
+    data: {
+      orderNumber,
+      organizationId:      input.organizationId,
+      supplierId:          overrides.supplierId ?? source.supplierId,
+      locationId:          overrides.locationId ?? source.locationId,
+      orderDate:           overrides.date ? new Date(overrides.date) : new Date(),
+      expectedDeliveryDate: overrides.expectedDeliveryDate ? new Date(overrides.expectedDeliveryDate) : source.expectedDeliveryDate,
+      paymentTerms:        overrides.paymentTerms ?? source.paymentTerms ?? "Net 30 days",
+      notes:               overrides.notes ?? source.notes ?? `Cloned from ${source.orderNumber}`,
+      shippingCost:        overrides.shippingCost ?? source.shippingCost ?? 0,
+      status:              "DRAFT",
+      createdById,
+      subtotal: 0, taxAmount: 0, discount: 0, total: 0,
+    },
   })
 
+  if (source.lines.length > 0) {
+    await tx.purchaseOrderLine.createMany({
+      data: source.lines.map(l => ({
+        purchaseOrderId:  po.id,
+        itemId:           l.itemId,
+        orderedQuantity:  l.orderedQuantity,
+        unitCost:         l.unitCost,
+        discount:         l.discount ?? 0,
+        taxRate:          l.taxRate ?? 0,
+        taxAmount:        l.taxAmount ?? 0,
+        lineTotal:        l.lineTotal,
+        notes:            l.notes ?? "",
+        receivedQuantity: 0,
+      })),
+    })
+
+    const newLines = await tx.purchaseOrderLine.findMany({ where: { purchaseOrderId: po.id } })
+    const sub = newLines.reduce((sum, line) => sum.plus(purchaseMoney(new Prisma.Decimal(line.unitCost).mul(line.orderedQuantity))), purchaseMoney())
+    const tax = newLines.reduce((sum, line) => sum.plus(line.taxAmount), purchaseMoney())
+    const disc = newLines.reduce((sum, line) => sum.plus(line.discount), purchaseMoney())
+    await tx.purchaseOrder.update({
+      where: { id: po.id },
+      data: { subtotal: sub, taxAmount: tax, discount: disc, total: purchaseOrderTotal(sub, disc, tax, po.shippingCost) },
+    })
+  }
+
+  const cloned = await tx.purchaseOrder.findUnique({ where: { id: po.id }, include: standardInclude })
   return transformPO(cloned!)
 }
 

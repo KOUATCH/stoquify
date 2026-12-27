@@ -58,17 +58,33 @@ test("rejects production output and paths outside the development namespace befo
   assert.deepEqual(fs.readdirSync(root), [])
 })
 
-test("real Next config keeps development cache in memory and preserves production caching", async () => {
-  const { default: config } = await import(pathToFileURL(path.resolve(__dirname, "../../next.config.mjs")))
+test("real Next config keeps development in memory and avoids extra Windows build caches", async (t) => {
+  const previousDistDir = process.env.NEXT_DIST_DIR
+  t.after(() => {
+    if (previousDistDir === undefined) delete process.env.NEXT_DIST_DIR
+    else process.env.NEXT_DIST_DIR = previousDistDir
+  })
+  const configUrl = pathToFileURL(path.resolve(__dirname, "../../next.config.mjs"))
   class IgnorePlugin {}
-  for (const isServer of [false, true]) {
-    const diskCache = { type: "filesystem", cacheDirectory: "unchanged-production-cache" }
-    const makeConfig = () => ({ context: path.resolve(__dirname, "../.."), cache: diskCache, resolve: { alias: {} }, externals: [], module: { rules: [] }, plugins: [] })
-    const context = { dir: path.resolve(__dirname, "../.."), isServer, webpack: { IgnorePlugin } }
-    const development = config.webpack(makeConfig(), { ...context, dev: true })
-    assert.deepEqual(development.cache, { type: "memory" })
-    const production = config.webpack(makeConfig(), { ...context, dev: false })
-    assert.equal(production.cache, diskCache)
+  for (const distDir of [".next", ".next-review"]) {
+    process.env.NEXT_DIST_DIR = distDir
+    configUrl.searchParams.set("distDir", distDir)
+    const { default: config } = await import(configUrl.href)
+    assert.equal(config.experimental.webpackBuildWorker, true)
+    assert.equal(config.experimental.webpackMemoryOptimizations, true)
+    if (process.platform === "win32") assert.equal(config.experimental.cpus, 2)
+    assert.notEqual(config.typescript.ignoreBuildErrors, true)
+    assert.notEqual(config.eslint?.ignoreDuringBuilds, true)
+    for (const isServer of [false, true]) {
+      const diskCache = { type: "filesystem", cacheDirectory: path.join(distDir, "cache", "webpack") }
+      const makeConfig = () => ({ context: path.resolve(__dirname, "../.."), cache: diskCache, resolve: { alias: {} }, externals: [], module: { rules: [] }, plugins: [] })
+      const context = { dir: path.resolve(__dirname, "../.."), isServer, webpack: { IgnorePlugin } }
+      const development = config.webpack(makeConfig(), { ...context, dev: true })
+      assert.deepEqual(development.cache, { type: "memory" })
+      const production = config.webpack(makeConfig(), { ...context, dev: false })
+      const expected = process.platform === "win32" && distDir !== ".next" ? false : diskCache
+      assert.equal(production.cache, expected)
+    }
   }
 })
 

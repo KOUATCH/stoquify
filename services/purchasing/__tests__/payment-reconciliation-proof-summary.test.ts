@@ -53,3 +53,10 @@ it("rejects foreign-tenant related obligations", async () => {
   tx.paymentTransaction.findMany.mockResolvedValue([{ id: "transaction", sourceId: "payment", paymentExceptions: [{ ...terminal, organizationId: "foreign", sourceType: "SUPPLIER_PAYMENT", type: "MISSING_STATEMENT_LINE", status: "RESOLVED" }] }])
   await expect(read()).rejects.toThrow(/original reconciliation obligation/)
 })
+
+it("retains the original independently reviewed cash voucher obligation after journal recovery",async()=>{
+  tx.paymentException.findMany.mockResolvedValue([terminal])
+  tx.paymentTransaction.findMany.mockResolvedValue([{id:"transaction",sourceId:"payment",paymentExceptions:[{...terminal,organizationId:"org",sourceType:"SUPPLIER_PAYMENT",type:"MANUAL_REVIEW_REQUIRED",status:"RESOLVED",metadata:{reconciliationStatus:"AWAITING_CASH_VOUCHER"}}]}])
+  await expect(read()).resolves.toEqual([proof])
+  expect(tx.paymentException.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({AND:[{OR:expect.arrayContaining([{type:"MANUAL_REVIEW_REQUIRED",metadata:{path:["reconciliationStatus"],equals:"AWAITING_CASH_VOUCHER"}}])}]})}))
+})

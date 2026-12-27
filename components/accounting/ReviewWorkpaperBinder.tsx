@@ -45,9 +45,10 @@ function WorkpaperForm({ clientOrganizationId, periodId, locale = "en" }: Props)
   const epoch = useRef(0), notice = useRef<HTMLParagraphElement>(null)
   const exportPublication = useRef<{ scope: string; key: string } | null>(null)
   useEffect(() => {
-    const hide = () => { if (document.hidden) { epoch.current++; setBinder(null); setConclusion(""); setPassword(""); setPending(null); setFresh(false); setBusy(false); setMessage("") } }
+    const invalidate = () => { epoch.current++ }
+    const hide = () => { if (document.hidden) { invalidate(); setBinder(null); setConclusion(""); setPassword(""); setPending(null); setFresh(false); setBusy(false); setMessage("") } }
     document.addEventListener("visibilitychange", hide)
-    return () => { epoch.current++; document.removeEventListener("visibilitychange", hide) }
+    return () => { invalidate(); document.removeEventListener("visibilitychange", hide) }
   }, [])
   useEffect(() => { if (message) notice.current?.focus() }, [message])
   async function load() {

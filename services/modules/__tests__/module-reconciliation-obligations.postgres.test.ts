@@ -61,10 +61,20 @@ describePostgres("reconciliation obligations on transaction-local PostgreSQL fix
       UPDATE pg_temp.match_records SET metadata = '{"supersedesProposalId":"original","evidenceRevision":"sha256:${"a".repeat(64)}"}' WHERE id = 'replacement';
       INSERT INTO pg_temp.match_records (id,"organizationId","providerAccountId","correctionOfId",status,"currencyCode","correctionReason",metadata) VALUES
         ('marker','tenant-a','provider','original','VOIDED','XAF','REPLACED_BY_CURRENT_EVIDENCE_PROPOSAL','{"replacementProposalId":"replacement"}');
+      UPDATE pg_temp.match_records SET "reconciliationRunId" = 'run-a', metadata = metadata || '{"exceptionId":"ex-a"}'::jsonb;
     `)
     const pending = async () => (await getModuleReconciliationObligations(tx, "tenant-a")).find(row => row.code === "reconciliation_matches_pending")?.count
     expect(await pending()).toBe(1)
+    await client.query(`UPDATE pg_temp.match_records SET "reconciliationRunId" = NULL, metadata = '{}' WHERE id = 'original'`)
+    expect(await pending()).toBe(1) // A linked replacement can retire an undecided legacy proposal.
+    await client.query(`UPDATE pg_temp.match_records SET "reconciliationRunId" = 'run-a', metadata = '{"exceptionId":"ex-a"}' WHERE id = 'original'`)
     for (const mutation of [
+      `UPDATE pg_temp.match_records SET "reconciliationRunId" = 'run-b' WHERE id = 'original'`,
+      `UPDATE pg_temp.match_records SET "reconciliationRunId" = 'run-b' WHERE id = 'replacement'`,
+      `UPDATE pg_temp.match_records SET "reconciliationRunId" = NULL WHERE id = 'marker'`,
+      `UPDATE pg_temp.match_records SET metadata = metadata || '{"exceptionId":"ex-b"}'::jsonb WHERE id = 'marker'`,
+      `UPDATE pg_temp.match_records SET metadata = metadata || '{"exceptionId":"ex-b"}'::jsonb WHERE id = 'original'`,
+      `UPDATE pg_temp.match_records SET metadata = metadata - 'exceptionId' WHERE id = 'replacement'`,
       `UPDATE pg_temp.match_records SET "organizationId" = 'tenant-b' WHERE id = 'marker'`,
       `UPDATE pg_temp.match_records SET "providerAccountId" = 'foreign' WHERE id = 'marker'`,
       `UPDATE pg_temp.match_records SET "matchedById" = 'other' WHERE id = 'marker'`,

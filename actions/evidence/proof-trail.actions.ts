@@ -7,12 +7,12 @@ import { protect } from "@/services/_shared/protect"
 import {
   isProofTrailSubjectType,
   SUBJECT_PERMISSION_MAP,
-  type ProofTrailResult,
+  type ProofTrailResult as ProofTrailServiceResult,
   type ProofTrailSubjectType,
 } from "@/services/evidence/evidence-contracts"
 import { getProofTrail } from "@/services/evidence/proof-trail.service"
 
-export type { ProofTrailResult }
+export type ProofTrailResult = ProofTrailServiceResult
 
 const proofTrailInputSchema = z.object({
   subjectType: z.string().min(1),

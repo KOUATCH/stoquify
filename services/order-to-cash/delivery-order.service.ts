@@ -12,8 +12,10 @@ import {
 } from "@prisma/client"
 
 import { db } from "@/prisma/db"
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
 import { BusinessRuleError, ConflictError, NotFoundError } from "@/services/_shared/action-errors"
 import { assertModuleNewWorkInTx } from "@/services/modules/module-admission.service"
+import { retainDeliveryInvoiceOriginInTx } from "./delivery-invoice-origin.service"
 import { createCustomerLedgerEntry } from "@/services/accounting/customer-ledger.service"
 import {
   CUSTOMER_RECEIVABLE_REFERENCE_TYPE,
@@ -32,14 +34,33 @@ import {
 } from "@/services/events/business-event.service"
 import {
   postDeliveryOrderReservation,
+  releaseDeliveryOrderReservation,
   postDeliveryOrderStockIssue,
 } from "@/services/inventory/inventory-stock-event.service"
 import type {
+  CancelDeliveryOrderInput,
   ConfirmDeliveryOrderInput,
   CreateDeliveryBillingOutcomeInput,
   CreateDeliveryOrderInput,
   PostDeliveryGoodsIssueInput,
 } from "./delivery-order.schemas"
+import { deliveryExternalReference } from "./delivery-order.schemas"
+import {
+  prepareQuoteConversionInTx, quoteDraftLine, retainConversionInTx,
+  type ConversionInput, type ReadyConversion,
+} from "./trade-quote-conversion.service"
+import { requireShipmentProofPathInTx, reviewQuoteOrderInTx } from "./trade-quote-fulfilment.service"
+
+import { authorizeDeliveryInTx, type DeliveryActor } from "./delivery-authority"
+import { getDeliveryCreditSnapshotInTx, lockCustomerCreditInTx, persistDeliveryCreditInTx, requireIssuedCreditInTx, reviewDeliveryCreditInTx, type DeliveryCreditHold } from "./delivery-credit.service"
+
+import { activateChargePlanForConfirmationInTx } from "./delivery-charged-shipment.service"
+import { requireWholeDeliveryModeInTx, tradeDeliveryReleasesPaused, trackedTradeReservationsEnabled } from "./delivery-release-control"
+import { resolveTradeSelections, reserveTradePicks, prepareTradeIssue, consumeTradePick, releaseTradePicks, readDeliveryPicks, linkTradePicksToInvoice } from "./delivery-tracked-picks"
+
+function requireTradeDeliveryReleasesOpen() {
+  if (tradeDeliveryReleasesPaused()) throw new BusinessRuleError("New trade orders, reservations and goods issues are paused.")
+}
 
 const DELIVERY_EVENT_SCHEMA_VERSION = 1
 
@@ -78,8 +99,9 @@ const deliveryOrderInclude = {
     include: { lines: { orderBy: { createdAt: "asc" as const } } },
     orderBy: { createdAt: "desc" as const },
   },
-  deliveryBillingOutcome: {
+  deliveryBillingOutcomes: {
     include: { lines: { orderBy: { createdAt: "asc" as const } } },
+    orderBy: [{ postedAt: "asc" as const }, { id: "asc" as const }],
   },
 } satisfies Prisma.SalesOrderInclude
 
@@ -106,22 +128,17 @@ function commandPayload(
   return { commandType, schemaVersion: DELIVERY_EVENT_SCHEMA_VERSION, ...input }
 }
 
-async function replayedCommandSource(
+export async function replayedCommandSource(
   tx: Prisma.TransactionClient,
   organizationId: string,
   commandId: string,
   payload: Record<string, unknown>,
+  actorId: string,
 ) {
-  const existing = await tx.businessEvent.findUnique({
-    where: {
-      organizationId_eventSource_idempotencyKey: {
-        organizationId,
-        eventSource: "INTERNAL",
-        idempotencyKey: commandId,
-      },
-    },
-  })
+  if (commandId.startsWith(externalReferencePrefix)) throw new BusinessRuleError("Invalid delivery command reference.")
+  const existing = await lockDeliveryCommandReceiptInTx(tx, organizationId, commandId)
   if (!existing) return null
+  if (existing.actorId !== actorId) throw new ConflictError("This delivery command belongs to a different actor.")
 
   if (existing.payloadHash !== hashBusinessPayload(payload)) {
     await recordBusinessEventInTx(tx, {
@@ -138,10 +155,62 @@ async function replayedCommandSource(
   if (existing.status !== "APPLIED" || !existing.sourceId) {
     throw new ConflictError("Delivery command exists without an applied recoverable result")
   }
-  return existing.sourceId
+  return { sourceId: existing.sourceId, creditHold: retainedCreditHold(existing.metadata) }
 }
 
-async function loadDeliveryOrderInTx(
+export async function lockDeliveryCommandReceiptInTx(tx: Prisma.TransactionClient, organizationId: string, commandId: string) {
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${organizationId + ":" + commandId}, 0))::text`
+  return tx.businessEvent.findUnique({ where: { organizationId_eventSource_idempotencyKey: {
+    organizationId, eventSource: "INTERNAL", idempotencyKey: commandId,
+  } } })
+}
+
+export async function lockAuthorizedOrder(tx: Prisma.TransactionClient, scope: DeliveryActor, id: string, permission: string) {
+  const [row] = await tx.$queryRaw<{ locationId: string }[]>`SELECT "locationId" FROM sales_orders
+    WHERE id=${id} AND "organizationId"=${scope.organizationId} AND channel='DELIVERY' AND "deletedAt" IS NULL FOR UPDATE`
+  if (!row) throw new NotFoundError("Tenant-scoped delivery order not found")
+  return authorizeDeliveryInTx(tx, scope, permission, row.locationId)
+}
+
+function retainedCreditHold(metadata: Prisma.JsonValue | null): DeliveryCreditHold | null {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null
+  return (metadata.creditHold as DeliveryCreditHold | undefined) ?? null
+}
+
+async function retainHold(
+  tx: Prisma.TransactionClient,
+  order: GovernedDeliveryOrder,
+  scope: DeliveryActor,
+  commandId: string,
+  payload: Record<string, unknown>,
+  hold: DeliveryCreditHold,
+  stage: "confirm" | "issue",
+) {
+  const event = await recordCommandEvent(tx, {
+    organizationId: order.organizationId,
+    actorId: scope.actorId,
+    locationId: order.locationId,
+    salesOrderId: order.id,
+    commandId,
+    payload,
+    eventType: "delivery.order.credit_held",
+    outboxEventName: "delivery.order.credit_held",
+    credit: { creditHold: hold, stage },
+  })
+  await persistDeliveryCreditInTx(tx, order, stage === "confirm" ? "HELD" : "RESERVED", event.event.id)
+  await auditDeliveryCommand(tx, {
+    organizationId: order.organizationId,
+    actorId: scope.actorId,
+    salesOrderId: order.id,
+    action: "DELIVERY_ORDER_CREDIT_HELD",
+    eventId: event.event.id,
+    after: { ...hold, stage },
+  })
+  await markBusinessEventAppliedInTx(tx, order.organizationId, event.event.id)
+  return { order, replayed: false, creditHold: hold }
+}
+
+export async function loadDeliveryOrderInTx(
   tx: Prisma.TransactionClient,
   organizationId: string,
   salesOrderId: string,
@@ -174,18 +243,18 @@ function assertSupportedInventoryItem(item: {
   if (!item.trackInventory) {
     throw new BusinessRuleError("Delivery orders currently require inventory-tracked items")
   }
-  if (item.trackSerialNumbers || item.trackBatches || item.trackExpiry) {
+  if ((item.trackSerialNumbers || item.trackBatches || item.trackExpiry) && !trackedTradeReservationsEnabled()) {
     throw new BusinessRuleError(
-      "Lot, serial, batch, and expiry-controlled delivery items are not supported by this slice",
+      "New reservations for serial-, lot- or expiry-controlled delivery items are paused.",
     )
   }
 }
 
-function deterministicNumber(prefix: string, organizationId: string, commandId: string) {
+export function deterministicNumber(prefix: string, organizationId: string, commandId: string) {
   return `${prefix}-${hashBusinessPayload({ organizationId, commandId }).slice(0, 14).toUpperCase()}`
 }
 
-async function recordCommandEvent(
+export async function recordCommandEvent(
   tx: Prisma.TransactionClient,
   input: {
     organizationId: string
@@ -196,8 +265,10 @@ async function recordCommandEvent(
     eventType: string
     payload: Record<string, unknown>
     outboxEventName: string
+    credit?: Record<string, unknown>
   },
 ) {
+  if (input.commandId.startsWith(externalReferencePrefix)) throw new BusinessRuleError("Invalid delivery command reference.")
   return recordBusinessEventInTx(tx, {
     organizationId: input.organizationId,
     eventType: input.eventType,
@@ -210,7 +281,7 @@ async function recordCommandEvent(
     sourceType: AccountingSourceType.DELIVERY_ORDER,
     sourceId: input.salesOrderId,
     payload: input.payload,
-    metadata: { governedSlice: "delivery-order-to-cash-v1" },
+    metadata: { governedSlice: "delivery-order-to-cash-v1", ...input.credit },
     outboxMessages: [
       {
         channel: "NOTIFICATION",
@@ -225,7 +296,7 @@ async function recordCommandEvent(
   })
 }
 
-async function auditDeliveryCommand(
+export async function auditDeliveryCommand(
   tx: Prisma.TransactionClient,
   input: {
     organizationId: string
@@ -248,8 +319,63 @@ async function auditDeliveryCommand(
   })
 }
 
+const externalReferencePrefix = "delivery-order:external-reference:"
+const externalReferenceEvent = "delivery.order.external-reference.claimed"
+
+export type DeliveryBulkDraftEvidence = {
+  requestHash: string
+  sourceHash: string
+  priceRevision: string
+  includedRows: { line: number; itemId: string; quantity: string; unit: string; unitPrice: string; taxRate: string }[]
+  excludedRows: { line: number; reason: string; issues: string[] }[]
+}
+
 export async function createDeliveryOrder(input: CreateDeliveryOrderInput) {
-  return db.$transaction(async (tx) => {
+  return db.$transaction(tx => createDeliveryOrderInTx(tx, input))
+}
+
+export async function lockDeliveryCustomerAssignmentInTx(tx: Prisma.TransactionClient, organizationId: string, locationId: string, customerId: string) {
+  const assignment = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM customer_locations
+    WHERE "organizationId" = ${organizationId} AND "customerId" = ${customerId} AND "locationId" = ${locationId} FOR SHARE`
+  if (!assignment.length) throw new NotFoundError("Customer not found at this delivery site.")
+}
+
+export async function createDeliveryOrderInTx(tx: Prisma.TransactionClient, input: CreateDeliveryOrderInput, bulkReview?: DeliveryBulkDraftEvidence) {
+  return createNativeDraftInTx(tx, input, bulkReview)
+}
+
+export async function convertTradeQuoteInTx(tx: Prisma.TransactionClient, input: ConversionInput) {
+  const approved = await prepareQuoteConversionInTx(tx, input)
+  if (approved.replayed) return approved
+  const { organizationId, locationId, actorId, sessionId, sessionToken } = input
+  const { terms, evidence } = approved
+  // Never forward caller-supplied address, charges, customer, command or line data.
+  const created = await createNativeDraftInTx(tx, {
+    organizationId, locationId, actorId, sessionId, sessionToken,
+    customerId: terms.customerId,
+    commandId: "trade-quote:" + hashBusinessPayload(evidence),
+    lines: terms.lines.map(({ itemId, quantity }) => ({ itemId, quantity })),
+  }, undefined, approved)
+  const { order } = created
+  if (created.replayed || order.organization.currency !== terms.currency || !order.subtotal.eq(terms.subtotal) ||
+      !order.taxAmount.eq(terms.tax) || !order.total.eq(terms.total)) throw new ConflictError("Review the accepted quotation.")
+  // A failed review rolls back the draft, command, audit and pending outbox together.
+  // Confirmation will still need an independent fresh decision and reservation.
+  const credit = await reviewDeliveryCreditInTx(tx, order, "confirm")
+  if (credit.hold) throw new BusinessRuleError("Review customer credit before converting the quotation.", "REVIEW_REQUIRED")
+  await retainConversionInTx(tx, input, approved, order)
+  return { orderId: order.id, orderNumber: order.orderNumber, replayed: false as const }
+}
+
+async function createNativeDraftInTx(
+  tx: Prisma.TransactionClient, input: CreateDeliveryOrderInput, bulkReview?: DeliveryBulkDraftEvidence,
+  approved?: ReadyConversion,
+) {
+    const externalReference = input.externalReference === undefined ? undefined : deliveryExternalReference.parse(input.externalReference)
+    const { siteScope } = await authorizeDeliveryInTx(tx, input, "sales.orders.create", input.locationId)
+    if (siteScope) {
+      await lockDeliveryCustomerAssignmentInTx(tx, input.organizationId, input.locationId, input.customerId)
+    }
     const payload = commandPayload("CREATE_DELIVERY_ORDER", {
       commandId: input.commandId,
       customerId: input.customerId,
@@ -258,22 +384,33 @@ export async function createDeliveryOrder(input: CreateDeliveryOrderInput) {
       deliveryAddress: input.deliveryAddress ?? null,
       notes: input.notes ?? null,
       lines: input.lines,
+      ...(externalReference === undefined ? {} : { externalReference }),
+      ...(bulkReview === undefined ? {} : { bulkReview }),
+      ...(approved && { quotation: approved.evidence }),
     })
     const replayedSourceId = await replayedCommandSource(
       tx,
       input.organizationId,
       input.commandId,
-      payload,
+      payload,input.actorId,
     )
     if (replayedSourceId) {
-      return { order: await loadDeliveryOrderInTx(tx, input.organizationId, replayedSourceId), replayed: true }
+      return { order: await loadDeliveryOrderInTx(tx, input.organizationId, replayedSourceId.sourceId), replayed: true, creditHold:replayedSourceId.creditHold }
     }
 
+    requireTradeDeliveryReleasesOpen()
     await assertModuleNewWorkInTx(tx, {
       organizationId: input.organizationId,
       moduleSlug: "sales",
       operation: "sales.delivery-order.create",
     })
+
+    const referenceKey = externalReference === undefined ? null : externalReferencePrefix + hashBusinessPayload({
+      customerId: input.customerId, reference: externalReference,
+    })
+    if (referenceKey && await lockDeliveryCommandReceiptInTx(tx, input.organizationId, referenceKey)) {
+      throw new ConflictError("A delivery draft already uses this customer order reference.")
+    }
 
     const itemIds = input.lines.map((line) => line.itemId)
     if (new Set(itemIds).size !== itemIds.length) {
@@ -303,12 +440,14 @@ export async function createDeliveryOrder(input: CreateDeliveryOrderInput) {
     if (!location) throw new NotFoundError("Tenant-scoped delivery location not found")
     if (items.length !== itemIds.length) throw new NotFoundError("One or more tenant-scoped items were not found")
     const itemsById = new Map(items.map((item) => [item.id, item]))
-    const lineData = input.lines.map((requested) => {
+    const lineData = input.lines.map((requested, index) => {
       const item = itemsById.get(requested.itemId)
       if (!item) throw new NotFoundError("Tenant-scoped delivery item not found")
       assertSupportedInventoryItem(item)
+      if (approved) return quoteDraftLine(approved.terms.lines[index])
       const quantity = decimal3(requested.quantity)
       const unitPrice = money(item.sellingPrice)
+      if (unitPrice.lt(0)) throw new BusinessRuleError("A trade delivery unit price cannot be negative.")
       const taxRate = new Prisma.Decimal(item.taxRate?.rate ?? 0).toDecimalPlaces(3)
       const subtotal = unitPrice.mul(quantity).toDecimalPlaces(2)
       const taxAmount = subtotal.mul(taxRate).div(100).toDecimalPlaces(2)
@@ -322,7 +461,14 @@ export async function createDeliveryOrder(input: CreateDeliveryOrderInput) {
         lineTotal: subtotal.plus(taxAmount).toDecimalPlaces(2),
       }
     })
-    const subtotal = lineData.reduce((sum, line) => sum.plus(line.unitPrice.mul(line.quantity)), new Prisma.Decimal(0)).toDecimalPlaces(2)
+    if (bulkReview && (lineData.length !== bulkReview.includedRows.length || lineData.some((line, index) => {
+      const checked = bulkReview.includedRows[index]
+      return line.itemId !== checked.itemId || line.quantity.toFixed(3) !== checked.quantity ||
+        line.unitPrice.toFixed(2) !== checked.unitPrice || line.taxRate.toFixed(3) !== checked.taxRate
+    }))) throw new ConflictError("The native draft prices or quantities changed. Review the order again.")
+    const subtotal = lineData.reduce((sum, line) => sum.plus(
+      approved ? line.lineTotal.minus(line.taxAmount) : line.unitPrice.mul(line.quantity),
+    ), new Prisma.Decimal(0)).toDecimalPlaces(2)
     const taxAmount = lineData.reduce((sum, line) => sum.plus(line.taxAmount), new Prisma.Decimal(0)).toDecimalPlaces(2)
     const total = subtotal.plus(taxAmount).toDecimalPlaces(2)
     const snapshotHash = hashBusinessPayload(
@@ -370,39 +516,63 @@ export async function createDeliveryOrder(input: CreateDeliveryOrderInput) {
       payload,
       outboxEventName: "delivery.order.created",
     })
+    if (referenceKey) {
+      const claim = await recordBusinessEventInTx(tx, {
+        organizationId: input.organizationId, actorId: input.actorId, locationId: input.locationId,
+        eventType: externalReferenceEvent, eventSource: "INTERNAL", schemaVersion: DELIVERY_EVENT_SCHEMA_VERSION,
+        idempotencyKey: referenceKey, sourceType: AccountingSourceType.DELIVERY_ORDER, sourceId: order.id,
+        payload: { customerId: input.customerId, reference: externalReference, salesOrderId: order.id },
+      })
+      await markBusinessEventAppliedInTx(tx, input.organizationId, claim.event.id)
+    }
     await auditDeliveryCommand(tx, {
       organizationId: input.organizationId,
       actorId: input.actorId,
       salesOrderId: order.id,
       action: "DELIVERY_ORDER_CREATED",
       eventId: event.event.id,
-      after: { orderNumber: order.orderNumber, total: total.toFixed(2), snapshotHash },
+      after: { orderNumber: order.orderNumber, total: total.toFixed(2), snapshotHash, ...(approved && { quotation: approved.evidence }) },
     })
     await markBusinessEventAppliedInTx(tx, input.organizationId, event.event.id)
     return { order, replayed: false }
-  })
 }
 
 export async function confirmDeliveryOrder(input: ConfirmDeliveryOrderInput) {
   return db.$transaction(async (tx) => {
+    const { permissions } = await lockAuthorizedOrder(tx,input,input.salesOrderId,"sales.orders.update")
+    const mayViewCreditDetails = hasRbacPermission(permissions,"customers.read") || hasRbacPermission(permissions,"accounting.journal.read")
     const payload = commandPayload("CONFIRM_DELIVERY_ORDER", {
+      ...(input.approvedChargePlanId ? { approvedChargePlanId: input.approvedChargePlanId } : {}),
       commandId: input.commandId,
       salesOrderId: input.salesOrderId,
       expectedVersion: input.expectedVersion,
+      ...(input.picks ? { picks: input.picks } : {}),
     })
-    const replayedSourceId = await replayedCommandSource(tx, input.organizationId, input.commandId, payload)
+    const replayedSourceId = await replayedCommandSource(tx, input.organizationId, input.commandId, payload,input.actorId)
     if (replayedSourceId) {
-      return { order: await loadDeliveryOrderInTx(tx, input.organizationId, replayedSourceId), replayed: true }
+      return { order: await loadDeliveryOrderInTx(tx, input.organizationId, replayedSourceId.sourceId), replayed: true, creditHold:replayedSourceId.creditHold, mayViewCreditDetails }
     }
-    const order = await loadDeliveryOrderInTx(tx, input.organizationId, input.salesOrderId)
+    requireTradeDeliveryReleasesOpen()
+    let order = await loadDeliveryOrderInTx(tx, input.organizationId, input.salesOrderId)
     assertVersion(order, input.expectedVersion)
     if (order.status !== SalesOrderStatus.DRAFT) {
       throw new BusinessRuleError("Only a draft delivery order can be confirmed")
     }
+    const quotation = await reviewQuoteOrderInTx(tx, order, { actorId: input.actorId, approvedChargePlanId: input.approvedChargePlanId })
+    if (input.approvedChargePlanId) {
+      const country = normalizeCountryCode(order.organization.countryCode)
+      if (country && salesInvoiceAuthority(country, new Date())) throw new BusinessRuleError("Finance must review country-specific freight invoicing before release.", "REVIEW_REQUIRED")
+      await activateChargePlanForConfirmationInTx(tx, { organizationId: input.organizationId, salesOrderId: order.id, actorId: input.actorId, planId: input.approvedChargePlanId })
+      order = await loadDeliveryOrderInTx(tx, input.organizationId, order.id)
+    }
     order.lines.forEach((line) => assertSupportedInventoryItem(line.item))
+    const credit = await reviewDeliveryCreditInTx(tx, order, "confirm")
+    if (credit.hold) return { ...await retainHold(tx,order,input,input.commandId,payload,credit.hold,"confirm"), mayViewCreditDetails }
+    const selected = await resolveTradeSelections(tx, order, input.picks)
     const reservationHash = hashBusinessPayload({
       salesOrderId: order.id,
       locationId: order.locationId,
+      ...(selected.length ? { picks: selected } : {}),
       lines: order.lines.map((line) => ({ id: line.id, itemId: line.itemId, quantity: line.quantity.toFixed(3) })),
     })
     const event = await recordCommandEvent(tx, {
@@ -413,8 +583,9 @@ export async function confirmDeliveryOrder(input: ConfirmDeliveryOrderInput) {
       commandId: input.commandId,
       eventType: "delivery.order.confirmed",
       payload,
-      outboxEventName: "delivery.order.confirmed",
+      outboxEventName: "delivery.order.confirmed",credit:{creditDecision:credit.evidence},
     })
+    await persistDeliveryCreditInTx(tx,order,"RESERVED",event.event.id)
     const reservation = await tx.deliveryReservation.create({
       data: {
         organizationId: input.organizationId,
@@ -434,6 +605,7 @@ export async function confirmDeliveryOrder(input: ConfirmDeliveryOrderInput) {
         },
       },
     })
+    await reserveTradePicks(tx, order, reservation.id, selected)
     await postDeliveryOrderReservation(
       {
         organizationId: input.organizationId,
@@ -470,34 +642,45 @@ export async function confirmDeliveryOrder(input: ConfirmDeliveryOrderInput) {
       },
     })
     if (transition.count !== 1) throw new ConflictError("Delivery order changed during confirmation")
+    if (quotation?.expiresAt) {
+      const [check] = await tx.$queryRaw<{ valid: boolean }[]>`SELECT clock_timestamp()<${quotation.expiresAt} AS valid`
+      if (!check.valid) throw new BusinessRuleError("Obtain renewed quotation approval before confirmation.", "REVIEW_REQUIRED")
+    }
     await auditDeliveryCommand(tx, {
       organizationId: input.organizationId,
       actorId: input.actorId,
       salesOrderId: order.id,
       action: "DELIVERY_ORDER_CONFIRMED_AND_RESERVED",
       eventId: event.event.id,
-      after: { reservationId: reservation.id, reservationHash, accountingImpact: "NONE" },
+      after: { reservationId: reservation.id, reservationHash, accountingImpact: "NONE",
+        ...(quotation && { quoteId: quotation.quoteId, version: quotation.version, pricingHash: quotation.pricingHash }) },
     })
     await markBusinessEventAppliedInTx(tx, input.organizationId, event.event.id)
-    return { order: await loadDeliveryOrderInTx(tx, input.organizationId, order.id), replayed: false }
+    return { order: await loadDeliveryOrderInTx(tx, input.organizationId, order.id), replayed: false, creditHold:null }
   })
 }
 
 export async function postDeliveryGoodsIssue(input: PostDeliveryGoodsIssueInput) {
   return db.$transaction(async (tx) => {
     const occurredAt = input.occurredAt ?? new Date()
+    const { permissions } = await lockAuthorizedOrder(tx,input,input.salesOrderId,"inventory.levels.adjust")
+    const mayViewCreditDetails = hasRbacPermission(permissions,"customers.read") || hasRbacPermission(permissions,"accounting.journal.read")
     const payload = commandPayload("POST_DELIVERY_GOODS_ISSUE", {
       commandId: input.commandId,
       salesOrderId: input.salesOrderId,
       expectedVersion: input.expectedVersion,
       occurredAt: input.occurredAt?.toISOString() ?? null,
+      ...(input.picks ? { picks: input.picks } : {}),
     })
-    const replayedSourceId = await replayedCommandSource(tx, input.organizationId, input.commandId, payload)
+    const replayedSourceId = await replayedCommandSource(tx, input.organizationId, input.commandId, payload,input.actorId)
     if (replayedSourceId) {
-      return { order: await loadDeliveryOrderInTx(tx, input.organizationId, replayedSourceId), replayed: true }
+      return { order: await loadDeliveryOrderInTx(tx, input.organizationId, replayedSourceId.sourceId), replayed: true, creditHold:replayedSourceId.creditHold, mayViewCreditDetails }
     }
+    requireTradeDeliveryReleasesOpen()
     const order = await loadDeliveryOrderInTx(tx, input.organizationId, input.salesOrderId)
     assertVersion(order, input.expectedVersion)
+    await requireShipmentProofPathInTx(tx, order)
+    await requireWholeDeliveryModeInTx(tx,order)
     if (order.status !== SalesOrderStatus.CONFIRMED) {
       throw new BusinessRuleError("Goods issue requires a confirmed delivery order")
     }
@@ -508,7 +691,10 @@ export async function postDeliveryGoodsIssue(input: PostDeliveryGoodsIssueInput)
     if (order.deliveryGoodsIssues.some((entry) => entry.kind === "ISSUE")) {
       throw new ConflictError("Delivery goods issue already exists")
     }
+    const credit = await reviewDeliveryCreditInTx(tx,order,"issue")
+    if (credit.hold) return { ...await retainHold(tx,order,input,input.commandId,payload,credit.hold,"issue"), mayViewCreditDetails }
     const issueNumber = deterministicNumber("GI", input.organizationId, input.commandId)
+    const picksByLine = await prepareTradeIssue(tx, order, reservation.id, input.picks, occurredAt)
     const issueLines = order.lines.map((line) => {
       const reserved = reservation.lines.find((entry) => entry.salesOrderLineId === line.id)
       if (!reserved || !new Prisma.Decimal(reserved.quantity).eq(line.quantity)) {
@@ -517,7 +703,10 @@ export async function postDeliveryGoodsIssue(input: PostDeliveryGoodsIssueInput)
       const unitCost = money(
         line.item.inventoryLevels.find((level) => level.locationId === order.locationId)?.averageCost ?? line.item.costPrice,
       )
-      return { line, quantity: decimal3(line.quantity), unitCost, totalCost: unitCost.mul(line.quantity).toDecimalPlaces(2) }
+      const picks = picksByLine.get(line.id) ?? []
+      const totalCost = picks.length ? picks.reduce((sum,pick) => sum.plus(pick.value),new Prisma.Decimal(0))
+        : unitCost.mul(line.quantity).toDecimalPlaces(2)
+      return { line, picks, quantity: decimal3(line.quantity), unitCost: picks.length ? totalCost.div(line.quantity).toDecimalPlaces(2) : unitCost, totalCost }
     })
     const totalCost = issueLines.reduce((sum, line) => sum.plus(line.totalCost), new Prisma.Decimal(0)).toDecimalPlaces(2)
     const documentHash = hashBusinessPayload({
@@ -525,6 +714,7 @@ export async function postDeliveryGoodsIssue(input: PostDeliveryGoodsIssueInput)
       reservationId: reservation.id,
       issueNumber,
       occurredAt: occurredAt.toISOString(),
+      ...(picksByLine.size ? { picks: [...picksByLine.values()].flat().map(p => ({ id: p.id, quantity: p.quantity, value: p.value.toFixed(2) })) } : {}),
       lines: issueLines.map(({ line, quantity, unitCost, totalCost: lineCost }) => ({
         salesOrderLineId: line.id,
         itemId: line.itemId,
@@ -541,8 +731,9 @@ export async function postDeliveryGoodsIssue(input: PostDeliveryGoodsIssueInput)
       commandId: input.commandId,
       eventType: "delivery.order.goods_issue_posted",
       payload,
-      outboxEventName: "delivery.order.goods_issue_posted",
+      outboxEventName: "delivery.order.goods_issue_posted",credit:{creditDecision:credit.evidence},
     })
+    await persistDeliveryCreditInTx(tx,order,"ISSUED",event.event.id)
     const goodsIssue = await tx.deliveryGoodsIssue.create({
       data: {
         organizationId: input.organizationId,
@@ -567,6 +758,17 @@ export async function postDeliveryGoodsIssue(input: PostDeliveryGoodsIssueInput)
         },
       },
     })
+    type MovementLine = Parameters<typeof postDeliveryOrderStockIssue>[0]["lines"][number] & {
+      pick: (typeof issueLines)[number]["picks"][number] | null
+    }
+    const movementLines = issueLines.flatMap<MovementLine>(({ line, quantity, unitCost, picks }) => {
+      const base = { salesOrderLineId: line.id, itemId: line.itemId, quantity, unitCost }
+      return picks.length ? picks.map(pick => ({
+        ...base, quantity: new Prisma.Decimal(pick.quantity), unitCost: pick.value.div(pick.quantity).toDecimalPlaces(2),
+        deliveryIssueValue: pick.value.toFixed(2), batchNumber: pick.batchNumber, serialNumbers: pick.serialNumber ? [pick.serialNumber] : [],
+        expiryDate: pick.expiry ? new Date(pick.expiry + "T00:00:00Z") : null, pick,
+      })) : [{ ...base, pick: null }]
+    })
     const stock = await postDeliveryOrderStockIssue(
       {
         organizationId: input.organizationId,
@@ -577,12 +779,7 @@ export async function postDeliveryGoodsIssue(input: PostDeliveryGoodsIssueInput)
         actorId: input.actorId,
         occurredAt,
         idempotencyKey: `delivery-goods-issue:${input.commandId}`,
-        lines: issueLines.map(({ line, quantity, unitCost }) => ({
-          salesOrderLineId: line.id,
-          itemId: line.itemId,
-          quantity,
-          unitCost,
-        })),
+        lines: movementLines,
       },
       tx,
     )
@@ -609,7 +806,11 @@ export async function postDeliveryGoodsIssue(input: PostDeliveryGoodsIssueInput)
         journalEntryId: accounting.journalEntry.id,
       },
     })
-    for (const [index, issueLine] of issueLines.entries()) {
+    for (const [index, movement] of movementLines.entries()) {
+      if (movement.pick) await consumeTradePick(tx, order, movement.pick, stock.movementTransactionIds[index])
+    }
+    for (const issueLine of issueLines) {
+      const index = movementLines.findIndex(movement => movement.salesOrderLineId === issueLine.line.id)
       await tx.deliveryGoodsIssueLine.updateMany({
         where: { goodsIssueId: goodsIssue.id, salesOrderLineId: issueLine.line.id },
         data: { inventoryTransactionId: stock.movementTransactionIds[index] ?? null },
@@ -660,7 +861,7 @@ export async function postDeliveryGoodsIssue(input: PostDeliveryGoodsIssueInput)
       },
     })
     await markBusinessEventAppliedInTx(tx, input.organizationId, event.event.id)
-    return { order: await loadDeliveryOrderInTx(tx, input.organizationId, order.id), replayed: false }
+    return { order: await loadDeliveryOrderInTx(tx, input.organizationId, order.id), replayed: false, creditHold:null }
   })
 }
 
@@ -706,12 +907,14 @@ async function createDeliveryFiscalInvoice(
     invoiceNumber: string
     actorId: string
     issueDate: Date
+    useRetainedLineAmounts?: boolean
   },
 ) {
   const countryCode = normalizeCountryCode(input.order.organization.countryCode)
   if (!countryCode) return null
   const authority = salesInvoiceAuthority(countryCode, input.issueDate)
   if (!authority) return null
+  if (input.order.shippingCost.gt(0)) throw new BusinessRuleError("Finance must review the fiscal treatment of this charged shipment.", "REVIEW_REQUIRED")
   return createFiscalDocumentFromPostedSource(
     {
       organizationId: input.order.organizationId,
@@ -742,7 +945,7 @@ async function createDeliveryFiscalInvoice(
         taxRateBps: new Prisma.Decimal(line.taxRate).mul(100).toDecimalPlaces(0).toNumber(),
         taxCode: new Prisma.Decimal(line.taxRate).gt(0) ? "VAT" : null,
         taxAmount: money(line.taxAmount).toFixed(2),
-        lineSubtotal: money(new Prisma.Decimal(line.unitPrice).mul(line.deliveredQuantity).minus(line.discount)).toFixed(2),
+        lineSubtotal: (input.useRetainedLineAmounts ? line.lineTotal.minus(line.taxAmount) : money(new Prisma.Decimal(line.unitPrice).mul(line.deliveredQuantity).minus(line.discount))).toFixed(2),
         lineTotal: money(line.lineTotal).toFixed(2),
         linePayload: { salesOrderLineId: line.id, deliveredQuantity: decimal3(line.deliveredQuantity).toFixed(3) },
       })),
@@ -760,25 +963,98 @@ async function createDeliveryFiscalInvoice(
   )
 }
 
+/** Posts one native invoice and retains its receivable, original journal, fiscal record and customer debit atomically. */
+export async function postDeliveryInvoiceEvidenceInTx(
+  tx: Prisma.TransactionClient,
+  input: { order: GovernedDeliveryOrder; billingOutcomeId: string; invoiceNumber: string; actorId: string;
+    issuedAt: Date; commandId: string; eventId: string; wholeOrder: boolean; freight?: { net: Prisma.Decimal; tax: Prisma.Decimal } },
+) {
+  const { order, billingOutcomeId, invoiceNumber, actorId, issuedAt, commandId, eventId, wholeOrder } = input
+  const accounting = await postDeliveryInvoiceAccounting(
+    {
+      organizationId: order.organizationId,
+      salesOrderId: order.id,
+      sourceId: billingOutcomeId,
+      sourceNumber: invoiceNumber,
+      actorId,
+      postingDate: issuedAt,
+      grossAmount: order.total,
+      netAmount: new Prisma.Decimal(order.total).minus(order.taxAmount).minus(input.freight?.net ?? 0).toDecimalPlaces(2),
+      taxAmount: order.taxAmount.minus(input.freight?.tax ?? 0),
+      ...(input.freight ? { freight: input.freight } : {}),
+      idempotencyKey: `delivery-invoice-accounting:${commandId}`,
+    },
+    tx,
+  )
+  const receivable = await ensurePostedCustomerReceivableDocumentInTx(tx, {
+    organizationId: order.organizationId,
+    customerId: order.customerId,
+    salesOrderId: order.id,
+    actorId,
+    issuedAt,
+    initialUnpaidAmount: order.total,
+    deliveryBillingOutcomeId: billingOutcomeId,
+    sourceEventId: eventId,
+    metadata: { source: "DELIVERY_BILLING_OUTCOME", billingOutcomeId },
+  })
+  const ledgerEntry = await createCustomerLedgerEntry(tx, {
+    customerId: order.customerId,
+    organizationId: order.organizationId,
+    type: LedgerEntryType.SALE,
+    debit: order.total,
+    // The original credit decision remains binding after the goods have shipped.
+    enforceCreditLimit: false,
+    description: `Delivery invoice ${invoiceNumber}`,
+    referenceType: CUSTOMER_RECEIVABLE_REFERENCE_TYPE,
+    referenceId: receivable.document.id,
+    entryDate: issuedAt,
+  })
+  if (wholeOrder) await persistDeliveryCreditInTx(tx,order,"CONVERTED",eventId)
+  const fiscalDocument = await createDeliveryFiscalInvoice(tx, {
+    order,
+    billingOutcomeId,
+    invoiceNumber,
+    actorId,
+    issueDate: issuedAt,
+    useRetainedLineAmounts: !wholeOrder,
+  })
+  await tx.deliveryBillingOutcome.update({
+    where: { id: billingOutcomeId },
+    data: {
+      customerReceivableDocumentId: receivable.document.id,
+      customerLedgerEntryId: ledgerEntry.id,
+      ledgerPostingBatchId: accounting.postingBatch.id,
+      journalEntryId: accounting.journalEntry.id,
+      fiscalDocumentId: fiscalDocument?.id ?? null,
+    },
+  })
+  await retainDeliveryInvoiceOriginInTx(tx, { organizationId: order.organizationId, billingOutcomeId })
+  return { receivableDocumentId: receivable.document.id, customerLedgerEntryId: ledgerEntry.id,
+    postingBatchId: accounting.postingBatch.id, journalEntryId: accounting.journalEntry.id, fiscalDocumentId: fiscalDocument?.id ?? null }
+}
+
 export async function createDeliveryBillingOutcome(input: CreateDeliveryBillingOutcomeInput) {
   return db.$transaction(async (tx) => {
     const issuedAt = input.issuedAt ?? new Date()
+    await lockAuthorizedOrder(tx,input,input.salesOrderId,"accounting.journal.post")
     const payload = commandPayload("CREATE_DELIVERY_BILLING_OUTCOME", {
       commandId: input.commandId,
       salesOrderId: input.salesOrderId,
       expectedVersion: input.expectedVersion,
       issuedAt: input.issuedAt?.toISOString() ?? null,
     })
-    const replayedSourceId = await replayedCommandSource(tx, input.organizationId, input.commandId, payload)
+    const replayedSourceId = await replayedCommandSource(tx, input.organizationId, input.commandId, payload,input.actorId)
     if (replayedSourceId) {
-      return { order: await loadDeliveryOrderInTx(tx, input.organizationId, replayedSourceId), replayed: true }
+      return { order: await loadDeliveryOrderInTx(tx, input.organizationId, replayedSourceId.sourceId), replayed: true, creditHold:replayedSourceId.creditHold }
     }
     const order = await loadDeliveryOrderInTx(tx, input.organizationId, input.salesOrderId)
     assertVersion(order, input.expectedVersion)
+    await requireShipmentProofPathInTx(tx, order)
+    await requireWholeDeliveryModeInTx(tx,order)
     if (order.status !== SalesOrderStatus.DELIVERED) {
       throw new BusinessRuleError("Billing requires a delivered order")
     }
-    if (order.deliveryBillingOutcome) throw new ConflictError("Delivery order is already billed")
+    if (order.deliveryBillingOutcomes.length) throw new ConflictError("Delivery order is already billed")
     if (!money(order.shippingCost).eq(0)) {
       throw new BusinessRuleError("Delivery shipping-charge billing is not supported by this slice")
     }
@@ -787,11 +1063,14 @@ export async function createDeliveryBillingOutcome(input: CreateDeliveryBillingO
         throw new ConflictError("Only fully delivered, unbilled quantities are eligible for billing")
       }
     }
+    await requireIssuedCreditInTx(tx,order)
     const invoiceNumber = deterministicNumber("INV", input.organizationId, input.commandId)
+    const trackedPicks = await readDeliveryPicks(tx, order)
     const documentHash = hashBusinessPayload({
       salesOrderId: order.id,
       invoiceNumber,
       deliveredAt: order.deliveredAt?.toISOString() ?? null,
+      ...(trackedPicks.length ? { picks: trackedPicks.map(p => ({ id: p.id, lineId: p.salesOrderLineId, movementId: p.issueMovementId, value: p.issuedValue?.toFixed(2) })) } : {}),
       lines: order.lines.map((line) => ({
         salesOrderLineId: line.id,
         deliveredQuantity: line.deliveredQuantity.toFixed(3),
@@ -841,58 +1120,10 @@ export async function createDeliveryBillingOutcome(input: CreateDeliveryBillingO
         },
       },
     })
-    const accounting = await postDeliveryInvoiceAccounting(
-      {
-        organizationId: input.organizationId,
-        salesOrderId: order.id,
-        sourceId: billing.id,
-        sourceNumber: invoiceNumber,
-        actorId: input.actorId,
-        postingDate: issuedAt,
-        grossAmount: order.total,
-        netAmount: new Prisma.Decimal(order.total).minus(order.taxAmount).toDecimalPlaces(2),
-        taxAmount: order.taxAmount,
-        idempotencyKey: `delivery-invoice-accounting:${input.commandId}`,
-      },
-      tx,
-    )
-    const receivable = await ensurePostedCustomerReceivableDocumentInTx(tx, {
-      organizationId: input.organizationId,
-      customerId: order.customerId,
-      salesOrderId: order.id,
-      actorId: input.actorId,
-      issuedAt,
-      initialUnpaidAmount: order.total,
-      sourceEventId: event.event.id,
-      metadata: { source: "DELIVERY_BILLING_OUTCOME", billingOutcomeId: billing.id },
-    })
-    const ledgerEntry = await createCustomerLedgerEntry(tx, {
-      customerId: order.customerId,
-      organizationId: input.organizationId,
-      type: LedgerEntryType.SALE,
-      debit: order.total,
-      enforceCreditLimit: true,
-      description: `Delivery invoice ${invoiceNumber}`,
-      referenceType: CUSTOMER_RECEIVABLE_REFERENCE_TYPE,
-      referenceId: receivable.document.id,
-      entryDate: issuedAt,
-    })
-    const fiscalDocument = await createDeliveryFiscalInvoice(tx, {
-      order,
-      billingOutcomeId: billing.id,
-      invoiceNumber,
-      actorId: input.actorId,
-      issueDate: issuedAt,
-    })
-    await tx.deliveryBillingOutcome.update({
-      where: { id: billing.id },
-      data: {
-        customerReceivableDocumentId: receivable.document.id,
-        customerLedgerEntryId: ledgerEntry.id,
-        ledgerPostingBatchId: accounting.postingBatch.id,
-        journalEntryId: accounting.journalEntry.id,
-        fiscalDocumentId: fiscalDocument?.id ?? null,
-      },
+    await linkTradePicksToInvoice(tx, order, billing.id, trackedPicks)
+    const financial = await postDeliveryInvoiceEvidenceInTx(tx, {
+      order, billingOutcomeId: billing.id, invoiceNumber, actorId: input.actorId, issuedAt,
+      commandId: input.commandId, eventId: event.event.id, wholeOrder: true,
     })
     for (const line of order.lines) {
       await tx.salesOrderLine.update({ where: { id: line.id }, data: { billedQuantity: line.deliveredQuantity } })
@@ -917,15 +1148,118 @@ export async function createDeliveryBillingOutcome(input: CreateDeliveryBillingO
         billingOutcomeId: billing.id,
         invoiceNumber,
         documentHash,
-        receivableDocumentId: receivable.document.id,
-        customerLedgerEntryId: ledgerEntry.id,
-        postingBatchId: accounting.postingBatch.id,
-        journalEntryId: accounting.journalEntry.id,
-        fiscalDocumentId: fiscalDocument?.id ?? null,
+        ...financial,
       },
     })
     await markBusinessEventAppliedInTx(tx, input.organizationId, event.event.id)
-    return { order: await loadDeliveryOrderInTx(tx, input.organizationId, order.id), replayed: false }
+    return { order: await loadDeliveryOrderInTx(tx, input.organizationId, order.id), replayed: false, creditHold:null }
+  })
+}
+
+export async function cancelDeliveryOrder(input: CancelDeliveryOrderInput) {
+  const reason = input.reason?.trim()
+  if (!reason || reason.length < 3 || reason.length > 500) {
+    throw new BusinessRuleError("Enter a cancellation reason between 3 and 500 characters.")
+  }
+  return db.$transaction(async (tx) => {
+    await lockAuthorizedOrder(tx, input, input.salesOrderId, "sales.orders.update")
+    const payload = commandPayload("CANCEL_DELIVERY_ORDER", {
+      commandId: input.commandId,
+      salesOrderId: input.salesOrderId,
+      expectedVersion: input.expectedVersion,
+      reason,
+    })
+    const replay = await replayedCommandSource(tx, input.organizationId, input.commandId, payload, input.actorId)
+    if (replay)
+      return {
+        order: await loadDeliveryOrderInTx(tx, input.organizationId, replay.sourceId),
+        replayed: true,
+        creditHold: null,
+      }
+    const order = await loadDeliveryOrderInTx(tx, input.organizationId, input.salesOrderId)
+    assertVersion(order, input.expectedVersion)
+    if (
+      (order.status !== "DRAFT" && order.status !== "CONFIRMED") ||
+      order.deliveryGoodsIssues.length ||
+      order.deliveryBillingOutcomes.length
+    )
+      throw new BusinessRuleError(
+        "Issued or billed goods cannot be cancelled. The outstanding exposure must remain until billing or a governed return.",
+      )
+    await lockCustomerCreditInTx(tx, input.organizationId, order.customerId)
+    const exposure = await getDeliveryCreditSnapshotInTx(tx, input.organizationId, order.id)
+    const reservation = order.deliveryReservations.find((r) => r.status === "ACTIVE")
+    if (
+      order.status === "CONFIRMED" &&
+      (!reservation || exposure?.state !== "RESERVED" || reservation.lines.length !== order.lines.length)
+    )
+      throw new ConflictError("The order's credit and stock reservations do not reconcile.")
+    if (order.status === "DRAFT" && (reservation || (exposure && exposure.state !== "HELD")))
+      throw new ConflictError("The draft's reservation history requires review.")
+    const event = await recordCommandEvent(tx, {
+      organizationId: input.organizationId,
+      actorId: input.actorId,
+      locationId: order.locationId,
+      salesOrderId: order.id,
+      commandId: input.commandId,
+      eventType: "delivery.order.cancelled",
+      outboxEventName: "delivery.order.cancelled",
+      payload,
+    })
+    if (reservation) {
+      const lines = order.lines.map((l) => {
+        const r = reservation.lines.find(
+          (r) =>
+            r.salesOrderLineId === l.id &&
+            r.itemId === l.itemId &&
+            r.organizationId === order.organizationId &&
+            r.locationId === order.locationId,
+        )
+        if (!r || !r.quantity.eq(l.reservedQuantity) || !r.consumedQuantity.isZero() || !l.deliveredQuantity.isZero())
+          throw new ConflictError("Only the original unconsumed order reservation may be released.")
+        return {
+          salesOrderLineId: l.id,
+          itemId: l.itemId,
+          quantity: r.quantity,
+          unitCost:
+            l.item.inventoryLevels.find((x) => x.locationId === order.locationId)?.averageCost ?? l.item.costPrice,
+        }
+      })
+      await releaseTradePicks(tx, order)
+      await releaseDeliveryOrderReservation(
+        {
+          organizationId: order.organizationId,
+          salesOrderId: order.id,
+          orderNumber: order.orderNumber,
+          locationId: order.locationId,
+          actorId: input.actorId,
+          idempotencyKey: "delivery-release:" + input.commandId,
+          lines,
+        },
+        tx,
+      )
+      await tx.salesOrderLine.updateMany({ where: { salesOrderId: order.id }, data: { reservedQuantity: 0 } })
+      await tx.deliveryReservation.update({
+        where: { id: reservation.id },
+        data: { status: "RELEASED", releasedAt: new Date(), version: { increment: 1 } },
+      })
+    }
+    if (exposure) await persistDeliveryCreditInTx(tx, order, "RELEASED", event.event.id)
+    await tx.salesOrder.update({ where: { id: order.id }, data: { status: "CANCELLED", version: { increment: 1 } } })
+    await auditDeliveryCommand(tx, {
+      organizationId: input.organizationId,
+      actorId: input.actorId,
+      salesOrderId: order.id,
+      action: "DELIVERY_ORDER_CANCELLED",
+      eventId: event.event.id,
+      after: {
+        reason,
+        stockReservationId: reservation?.id ?? null,
+        releasedCredit: exposure?.state === "RESERVED" ? exposure.amount : "0.00",
+      },
+    })
+    await markBusinessEventAppliedInTx(tx, input.organizationId, event.event.id)
+    return { order: await loadDeliveryOrderInTx(tx, input.organizationId, order.id), replayed: false, creditHold: null }
   })
 }
 

@@ -120,6 +120,7 @@ function expectNoBusinessEvent(eventType: string) {
 
 const mockTx = {
   $queryRaw: jest.fn(),
+  organizationAccountingSettings: { findUnique: jest.fn() },
   pOSCheckoutWorkspace: { findFirst: jest.fn(), updateMany: jest.fn() },
   salesOrder: {
     findFirst: jest.fn(),
@@ -390,6 +391,7 @@ describe("commitPOSSale accounting wiring", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockTx.$queryRaw.mockReset().mockResolvedValue([{ id: "payment-transaction-1" }])
+    mockTx.organizationAccountingSettings.findUnique.mockReset().mockResolvedValue({ baseCurrency: "XAF" })
     ;(assertModuleNewWorkInTx as jest.Mock).mockReset().mockResolvedValue(undefined)
     mockEnsurePostedReceivable.mockResolvedValue({
       document: { id: "receivable-document-1" },
@@ -490,6 +492,27 @@ describe("commitPOSSale accounting wiring", () => {
     })
     mockGetSalesReceipt.mockResolvedValue({ receipt: { id: "receipt-1" } })
     mockSendReceipt.mockResolvedValue(null)
+  })
+
+  it.each([
+    { currency: "XAF", settings: null },
+    { currency: "XAF", settings: { baseCurrency: "EUR" } },
+    { currency: "EUR", settings: { baseCurrency: "XAF" } },
+    { currency: "EUR", settings: { baseCurrency: "EUR" } },
+    { currency: "", settings: { baseCurrency: "XAF" } },
+  ])("refuses new sales, refunds and voids before any financial claim for %j", async ({ currency, settings }) => {
+    mockTx.organizationAccountingSettings.findUnique.mockResolvedValue(settings)
+    const organization = { country: "CM", currency }
+    const sale = { ...draftSaleFixture(), organization }
+    mockTx.salesOrder.findFirst.mockResolvedValueOnce(sale).mockResolvedValue({ ...completedSaleFixture(), organization })
+    const denied = { code: "BUSINESS_RULE_VIOLATION", message: expect.stringMatching(/XAF/) }
+    await expect(commitPOSSale({ ...commitInput(), expectedCartRevision: posCartRevision(sale), currency: "XAF" })).rejects.toMatchObject(denied)
+    await expect(refundPOSSale(correctionInput())).rejects.toMatchObject(denied)
+    await expect(voidPOSSale(correctionInput())).rejects.toMatchObject(denied)
+    expect(mockTx.organizationAccountingSettings.findUnique).toHaveBeenCalledWith({ where: { organizationId: "org-1" }, select: { baseCurrency: true } })
+    for (const effect of [mockTx.pOSCommitResult.create, mockTx.pOSSession.updateMany, mockTx.salesOrder.updateMany,
+      mockTx.inventoryTransaction.create, mockTx.cashDrawer.updateMany, mockTx.payment.create, mockTx.paymentRefund.create,
+      mockPostSale, mockPostPayment, mockPostRefund, mockPostVoid, mockTx.businessEvent.create]) expect(effect).not.toHaveBeenCalled()
   })
 
   it("P05 rejects replacing the retained commit identity before financial work", async () => {
@@ -596,6 +619,7 @@ describe("commitPOSSale accounting wiring", () => {
     expect(mockPostSale).toHaveBeenCalledWith(
       "org-1",
       expect.objectContaining({
+        currency: "XAF",
         salesOrderId: "sale-1",
         actorId: "cashier-1",
         costAmount: expect.any(Prisma.Decimal),
@@ -606,6 +630,7 @@ describe("commitPOSSale accounting wiring", () => {
     expect(mockPostPayment).toHaveBeenCalledWith(
       "org-1",
       expect.objectContaining({
+        currency: "XAF",
         paymentId: "payment-1",
         actorId: "cashier-1",
       }),
@@ -696,6 +721,7 @@ describe("commitPOSSale accounting wiring", () => {
           sourceId: "sale-1",
           postingBatchId: "batch-1",
           payload: expect.objectContaining({
+            currency: "XAF",
             fiscalization: expect.objectContaining({
               requestId: "pos-sale:sale-1:fiscalization:v1",
               status: "PENDING",
@@ -765,11 +791,13 @@ describe("commitPOSSale accounting wiring", () => {
     const stockWrites = mockTx.inventoryTransaction.create.mock.calls.length
     const ledgerWrites = mockPostSale.mock.calls.length
     mockTx.pOSCommitResult.findUnique.mockResolvedValue(existing)
+    mockTx.organizationAccountingSettings.findUnique.mockClear().mockResolvedValue(null)
     ;(assertModuleNewWorkInTx as jest.Mock).mockClear().mockRejectedValue(new Error("New work stopped"))
 
     const replay = await commitPOSSale(commitInput())
 
     expect(replay).toEqual({ ...original, replayed: true })
+    expect(mockTx.organizationAccountingSettings.findUnique).not.toHaveBeenCalled()
     expect(assertModuleNewWorkInTx).not.toHaveBeenCalled()
     expect(mockTx.salesOrder.findFirst).toHaveBeenCalledTimes(saleReads)
     expect(mockTx.payment.create).toHaveBeenCalledTimes(paymentWrites)
@@ -993,6 +1021,12 @@ describe("commitPOSSale accounting wiring", () => {
   })
 
   it("retains the on-account receivable and customer-ledger behavior", async () => {
+    // The credit check locks the customer, discovers the delivery credit view
+    // and includes pending shipments before it updates the customer balance.
+    mockTx.$queryRaw
+      .mockResolvedValueOnce([{ ...draftSaleFixture().customer, isActive: true, currency: "XAF" }])
+      .mockResolvedValueOnce([{ installed: true }])
+      .mockResolvedValueOnce([{ exposure: decimal(0), mixedCurrency: false, invalid: false }])
     mockTx.salesOrder.update.mockResolvedValueOnce({
       id: "sale-1",
       status: "COMPLETED",
@@ -1497,6 +1531,7 @@ describe("commitPOSSale accounting wiring", () => {
     expect(mockPostRefund).toHaveBeenCalledWith(
       "org-1",
       expect.objectContaining({
+        currency: "XAF",
         refundId: "refund-1",
         actorId: "cashier-1",
       }),
@@ -1522,6 +1557,7 @@ describe("commitPOSSale accounting wiring", () => {
           idempotencyKey: "pos-refund:sale-1:refund-1",
           sourceType: "POS_REFUND",
           sourceId: "sale-1",
+          payload: expect.objectContaining({ currency: "XAF" }),
           postingBatchId: "refund-batch-1",
         }),
         include: { outboxMessages: true },
@@ -1674,6 +1710,7 @@ describe("commitPOSSale accounting wiring", () => {
     expect(mockPostVoid).toHaveBeenCalledWith(
       "org-1",
       expect.objectContaining({
+        currency: "XAF",
         salesOrderId: "sale-1",
         actorId: "cashier-1",
       }),
@@ -1699,6 +1736,7 @@ describe("commitPOSSale accounting wiring", () => {
           idempotencyKey: "pos-void:sale-1:void-je-1",
           sourceType: "POS_VOID",
           sourceId: "sale-1",
+          payload: expect.objectContaining({ currency: "XAF" }),
           postingBatchId: "void-batch-1",
         }),
         include: { outboxMessages: true },

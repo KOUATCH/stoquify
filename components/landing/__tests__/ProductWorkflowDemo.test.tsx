@@ -23,6 +23,7 @@ beforeEach(() => {
   mockMotionOff = false;
   mockLocale = "en";
   nativeAnimations.length = 0;
+  window.matchMedia = jest.fn().mockReturnValue({ matches: false });
   Element.prototype.animate = jest.fn().mockImplementation(function (this: Element) {
     const animation = {
       currentTime: 0,
@@ -51,59 +52,30 @@ afterEach(() => {
 });
 const enter = () => act(() => intersect([{ isIntersecting: true }]));
 
-test.each([ ["en", false], ["fr", false], ["en", true], ["fr", true] ] as const)("waits for the complete preview entrance in %s (mobile: %s)", async (locale, mobile) => {
+test.each(["en", "fr"])("plays immediately once enough of the workflow preview is visible in %s", (locale) => {
   mockLocale = locale;
-  const property = mobile ? "--mobile-preview-opacity" : "--hero-entry-opacity";
   const { container, unmount } = render(
-    <section className="workflow-showcase" data-hero-handoff="" data-mobile-preview={mobile ? "" : undefined} style={{ "--hero-entry-opacity": "1", [property]: "0" } as React.CSSProperties}>
+    <section className="workflow-showcase">
       <ProductWorkflowDemo module="pos" />
     </section>,
   );
-  const showcase = container.querySelector(".workflow-showcase") as HTMLElement;
   const preview = container.querySelector(".product-workflow")!;
-  const reveal = async (opacity: string) => {
-    await act(async () => {
-      showcase.style.setProperty(property, opacity);
-      await Promise.resolve();
-    });
-  };
-  // Chrome may batch the initial offscreen reading with the scroll into view.
+  act(() => intersect([{ isIntersecting: true, intersectionRatio: 0.34 }]));
+  act(() => jest.advanceTimersByTime(1000));
+  expect(preview).toHaveAttribute("data-playing", "false");
+  expect(preview).toHaveAttribute("data-time", "0");
+  expect(nativeAnimations.every((animation) => animation.currentTime === 0)).toBe(true);
+
+  // Chrome may batch an offscreen reading with the new visible reading.
   act(() => intersect([
     { isIntersecting: false },
     { isIntersecting: true, intersectionRatio: 0.37 },
   ]));
-  for (const opacity of ["0", "0.5", "0.999"]) {
-    await reveal(opacity);
-    act(() => jest.advanceTimersByTime(6000));
-    expect(preview).toHaveAttribute("data-playing", "false");
-    expect(preview).toHaveAttribute("data-time", "0");
-    expect(nativeAnimations.every((animation) => animation.currentTime === 0)).toBe(true);
-  }
-  await reveal("1");
-  act(() => jest.advanceTimersByTime(399));
-  expect(preview).toHaveAttribute("data-playing", "false");
-  expect(preview).toHaveAttribute("data-time", "0");
-  expect(nativeAnimations.every((animation) => animation.currentTime === 0)).toBe(true);
-  act(() => jest.advanceTimersByTime(1));
   expect(preview).toHaveAttribute("data-playing", "true");
   expect(preview).toHaveAttribute("data-time", "0");
   act(() => jest.advanceTimersByTime(600));
   expect(preview).toHaveAttribute("data-time", "600");
-  nativeAnimations.forEach((animation) => { animation.currentTime = 650; });
-  await reveal("0.5");
-  act(() => jest.advanceTimersByTime(6000));
-  expect(preview).toHaveAttribute("data-playing", "false");
-  expect(preview).toHaveAttribute("data-time", "650");
-  await reveal("1");
-  act(() => jest.advanceTimersByTime(100));
-  expect(preview).toHaveAttribute("data-time", "750");
-  fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-  await reveal("0.5");
-  await reveal("1");
-  expect(preview).toHaveAttribute("data-playing", "false");
   unmount();
-  // Flush React's async-act microtasks before checking for leaked playback timers.
-  act(() => jest.runAllTicks());
   expect(jest.getTimerCount()).toBe(0);
 });
 
@@ -112,6 +84,7 @@ test("uses the latest visibility reading when a scroll leaves the preview", () =
   const preview = container.querySelector(".product-workflow")!;
   enter();
   act(() => jest.advanceTimersByTime(600));
+  nativeAnimations.forEach((animation) => { animation.currentTime = 600; });
   act(() => intersect([
     { isIntersecting: true },
     { isIntersecting: false },
@@ -164,44 +137,38 @@ const touch = (element: Element, type: string, overrides = {}) => {
   fireEvent(element, event);
 };
 
-test.each(["offscreen", "hidden"])("mobile reading hold waits for a visible preview after going %s", (reason) => {
-  const { container, unmount } = render(
-    <section className="workflow-showcase" data-mobile-preview="" style={{ "--mobile-preview-opacity": "1" } as React.CSSProperties}>
-      <ProductWorkflowDemo module="pos" />
-    </section>,
-  );
+test.each(["offscreen", "hidden"])("resumes from the exact frame after going %s", (reason) => {
+  const { container, unmount } = render(<ProductWorkflowDemo module="pos" />);
   const preview = container.querySelector(".product-workflow")!;
   const visibility = jest.spyOn(document, "visibilityState", "get");
   enter();
   act(() => jest.advanceTimersByTime(200));
+  nativeAnimations.forEach((animation) => { animation.currentTime = 250; });
   if (reason === "offscreen") act(() => intersect([{ isIntersecting: false }]));
   else {
     visibility.mockReturnValue("hidden");
     fireEvent(document, new Event("visibilitychange"));
   }
+  expect(preview).toHaveAttribute("data-playing", "false");
   act(() => jest.advanceTimersByTime(1000));
-  expect(preview).toHaveAttribute("data-time", "0");
+  expect(preview).toHaveAttribute("data-time", "250");
   if (reason === "offscreen") enter();
   else {
     visibility.mockReturnValue("visible");
     fireEvent(document, new Event("visibilitychange"));
   }
-  act(() => jest.advanceTimersByTime(399));
-  expect(preview).toHaveAttribute("data-playing", "false");
+  expect(preview).toHaveAttribute("data-playing", "true");
+  act(() => jest.advanceTimersByTime(100));
+  expect(preview).toHaveAttribute("data-time", "350");
   unmount();
   expect(jest.getTimerCount()).toBe(0);
 });
 
-test("hovering during the desktop reading hold delays playback until leaving and resumes without another hold", () => {
-  const { container } = render(
-    <section className="workflow-showcase" data-hero-handoff="" style={{ "--hero-entry-opacity": "1" } as React.CSSProperties}>
-      <ProductWorkflowDemo module="pos" />
-    </section>,
-  );
+test("hovering pauses playback and moving away resumes immediately", () => {
+  const { container } = render(<ProductWorkflowDemo module="pos" />);
   const preview = container.querySelector(".product-workflow")!;
-  enter();
-  act(() => jest.advanceTimersByTime(200));
   pointer(preview, "pointerover");
+  enter();
   act(() => jest.advanceTimersByTime(1000));
   expect(preview).toHaveAttribute("data-playing", "false");
   expect(preview).toHaveAttribute("data-time", "0");
@@ -219,26 +186,23 @@ test("hovering during the desktop reading hold delays playback until leaving and
   expect(preview).toHaveAttribute("data-time", "750");
 });
 
-test("tapping during the mobile reading hold keeps playback paused until another tap", () => {
-  const { container } = render(
-    <section className="workflow-showcase" data-mobile-preview="" style={{ "--mobile-preview-opacity": "1" } as React.CSSProperties}>
-      <ProductWorkflowDemo module="pos" />
-    </section>,
-  );
+test("tapping shortly after entry keeps playback paused until another tap", () => {
+  const { container } = render(<ProductWorkflowDemo module="pos" />);
   const preview = container.querySelector(".product-workflow")!;
   const viewport = container.querySelector(".workflow-viewport")!;
   enter();
   act(() => jest.advanceTimersByTime(200));
+  nativeAnimations.forEach((animation) => { animation.currentTime = 225; });
   touch(viewport, "pointerdown");
   touch(viewport, "pointerup");
   act(() => jest.advanceTimersByTime(1000));
   expect(preview).toHaveAttribute("data-playing", "false");
-  expect(preview).toHaveAttribute("data-time", "0");
+  expect(preview).toHaveAttribute("data-time", "225");
   touch(viewport, "pointerdown");
   touch(viewport, "pointerup");
   expect(preview).toHaveAttribute("data-playing", "true");
   act(() => jest.advanceTimersByTime(100));
-  expect(preview).toHaveAttribute("data-time", "100");
+  expect(preview).toHaveAttribute("data-time", "325");
 });
 
 test.each([1225, 19025])(
@@ -342,6 +306,7 @@ test("plays only in view, holds the final state for three seconds, then loops wi
   enter();
   advance();
   expect(stage()).toHaveAttribute("data-step", "1");
+  nativeAnimations.forEach((animation) => { animation.currentTime = 6000; });
   act(() => intersect([{ isIntersecting: false }]));
   advance();
   expect(stage()).toHaveAttribute("data-step", "1");
@@ -500,6 +465,7 @@ test.each(["offscreen", "hidden", "paused"])(
     const { container } = render(<ProductWorkflowDemo module="inventory" />);
     enter();
     act(() => jest.advanceTimersByTime(19000));
+    nativeAnimations.forEach((animation) => { animation.currentTime = 19000; });
     const visibility = jest.spyOn(document, "visibilityState", "get");
     if (reason === "offscreen")
       act(() => intersect([{ isIntersecting: false }]));

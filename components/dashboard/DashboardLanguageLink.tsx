@@ -6,7 +6,7 @@ import { usePathname, useSearchParams } from "next/navigation"
 import { Globe2 } from "lucide-react"
 
 /** Changes only the locale; the destination remains responsible for validating its scope. */
-export function DashboardLanguageLink({ locale }: { locale: "en" | "fr" }) {
+export function DashboardLanguageLink({ locale, prefetch }: { locale: "en" | "fr"; prefetch?: false }) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const query = searchParams.toString()
@@ -28,6 +28,7 @@ export function DashboardLanguageLink({ locale }: { locale: "en" | "fr" }) {
 
   return (
     <Link
+      prefetch={prefetch}
       href={`/${targetLocale}${path}${query ? `?${query}` : ""}${hash}`}
       className="dashboard-top-button flex h-10 w-10 shrink-0 items-center justify-center gap-2 rounded-lg px-0 text-sm font-semibold uppercase transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--product-brand-strong)] sm:w-auto sm:px-3"
       aria-label={label}

@@ -32,6 +32,7 @@ import { getOpenPeriodForDate } from "@/services/accounting/periods.service"
 import { purchaseReturnSourceInTx } from "./purchase-return-workbench.service"
 import { readInvoiceReceiptRecognition } from "./invoice-receipt-recognition"
 import { invoiceLineNet } from "./invoice-commercial-basis"
+import { readInvoiceOnlyCreditConsumption } from "./invoice-only-credit-evidence"
 import {
   postPurchaseReturnInputSchema,
   postSupplierCreditNoteInputSchema,
@@ -82,6 +83,20 @@ function prefixedHash(value: unknown) {
 
 function normalizeDocumentNumber(value: string) {
   return value.trim().replace(/\s+/g, " ").toUpperCase()
+}
+
+async function assertUnusedInvoiceCreditDocument(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  supplierId: string,
+  normalizedCreditNumber: string,
+  documentHash: string,
+) {
+  const duplicate = await tx.supplierInvoiceCredit.findFirst({
+    where: { organizationId, supplierId, OR: [{ normalizedCreditNumber }, { documentHash }] },
+    select: { id: true },
+  })
+  if (duplicate) throw new ConflictError("This supplier document has already been credited.")
 }
 
 function parseDate(value: Date | string | undefined) {
@@ -702,6 +717,8 @@ export async function postSupplierCreditNote(input: PostSupplierCreditNoteInput,
       throw new BusinessRuleError("Supplier credits can only adjust a posted supplier invoice.")
     }
     if (!invoice.supplier.isActive) throw new BusinessRuleError("Supplier is inactive.")
+    await assertUnusedInvoiceCreditDocument(tx, parsed.organizationId, invoice.supplierId, payload.creditNoteNumber, parsed.documentHash)
+    const invoiceOnlyAmounts = await readInvoiceOnlyCreditConsumption(tx, invoice)
 
     const expectedReturnLines = sourceReturn.lines.filter((line) => line.invoicedQuantity.gt(0))
     if (expectedReturnLines.length === 0) {
@@ -760,8 +777,9 @@ export async function postSupplierCreditNote(input: PostSupplierCreditNoteInput,
       const sourceCredits = priorCreditLines.filter(line => line.sourceSupplierInvoiceLineId === invoiceLine.id)
       const creditedNet = sourceCredits.reduce((sum, line) => sum.plus(line.lineTotal.minus(line.taxAmount).times(line.supplierCreditNote.direction === "REVERSAL" ? -1 : 1)), new Prisma.Decimal(0))
       const creditedTax = sourceCredits.reduce((sum, line) => sum.plus(line.taxAmount.times(line.supplierCreditNote.direction === "REVERSAL" ? -1 : 1)), new Prisma.Decimal(0))
-      const netAllocation = allocateReceiptCost({ sourceQuantity: invoiceLine.quantity, sourceValue: invoiceLine.lineTotal.minus(invoiceLine.taxAmount), consumedQuantity: netCredited, consumedValue: creditedNet, quantity: returnLine.invoicedQuantity })
-      const taxAllocation = allocateReceiptCost({ sourceQuantity: invoiceLine.quantity, sourceValue: invoiceLine.taxAmount, consumedQuantity: netCredited, consumedValue: creditedTax, quantity: returnLine.invoicedQuantity })
+      const adjustment = invoiceOnlyAmounts.get(invoiceLine.id)
+      const netAllocation = allocateReceiptCost({ sourceQuantity: invoiceLine.quantity, sourceValue: invoiceLineNet(invoiceLine).minus(adjustment?.net ?? 0), consumedQuantity: netCredited, consumedValue: creditedNet, quantity: returnLine.invoicedQuantity })
+      const taxAllocation = allocateReceiptCost({ sourceQuantity: invoiceLine.quantity, sourceValue: invoiceLine.taxAmount.minus(adjustment?.tax ?? 0), consumedQuantity: netCredited, consumedValue: creditedTax, quantity: returnLine.invoicedQuantity })
       const lineSubtotal = money(netAllocation.allocatedValue)
       const taxRate = new Prisma.Decimal(invoiceLine.taxRate).toDecimalPlaces(3)
       const taxAmount = money(taxAllocation.allocatedValue)
@@ -961,6 +979,7 @@ export async function reverseSupplierCreditNote(input: ReverseSupplierCreditNote
       throw new BusinessRuleError("Only an unreversed original supplier credit can be reversed.")
     }
     if (creditDate < original.creditDate) throw new BusinessRuleError("A reversal cannot precede its original supplier credit.")
+    await assertUnusedInvoiceCreditDocument(tx, parsed.organizationId, original.supplierId, payload.creditNoteNumber, parsed.documentHash)
     const originalRecognition = await readSupplierCreditAllocationProof(tx, original)
     // Match payment/credit lock ordering so a concurrent payment cannot observe stale coverage.
     await lockSource(tx, "supplier_invoices", parsed.organizationId, original.supplierInvoiceId)

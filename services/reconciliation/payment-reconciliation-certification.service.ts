@@ -1083,9 +1083,9 @@ export async function signReconciliationRun(
             sourceCode: "PAYMENT_RECONCILIATION_SIGNED",
             sourceId: run.id,
             periodId: period.id,
-            periodIds: affectedPeriodIds,
+            ...(run.paymentRail.type === "BANK_TRANSFER" ? {} : { periodIds: affectedPeriodIds }),
             periodStart: run.periodStart,
-            periodEnd: run.periodEnd,
+            periodEnd: run.paymentRail.type === "BANK_TRANSFER" ? new Date(+run.periodEnd - 1) : run.periodEnd,
             staleReason:
               "Payment reconciliation sign-off changed certified close evidence.",
             newEvidenceHash: certificateHash,

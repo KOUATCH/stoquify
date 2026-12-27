@@ -315,7 +315,8 @@ function CashProofLinks({ subjects, locale }: { subjects: BIProofDrawerSubject[]
   const identity = (subject: AvailableProofSubject) => JSON.stringify([subject.organizationId, subject.subjectType, subject.subjectId])
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false; request.current++ }
+    const invalidate = () => { mounted.current = false; request.current++ }
+    return invalidate
   }, [])
 
   async function open(subject: AvailableProofSubject) {

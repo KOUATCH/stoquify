@@ -1,5 +1,5 @@
 "use client"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { getFirmEngagementWorkspaceAction, executeFirmEngagementCommandAction, getFirmHandoverSummaryAction } from "@/actions/accounting/firm-engagement.actions"
 import { stepUpWithPasswordAction } from "@/actions/security/step-up-auth.actions"
@@ -11,10 +11,11 @@ const button = "dashboard-button-secondary min-h-11 rounded-lg px-3 py-2 text-sm
 const control = "dashboard-control mt-1 min-h-11 w-full min-w-0 rounded-lg px-3 [color-scheme:dark]"
 const panel = "dashboard-glass-panel min-w-0 space-y-4 rounded-lg p-5"
 type Command = Record<string, unknown> & { command: string; idempotencyKey: string }
+type Query = { after?: string; engagementId?: string }
 export function FirmEngagementWorkspace({ locale = "en" }: { locale?: "en" | "fr" }) {
   const t = firmEngagementCopy[locale]
   const [data, setData] = useState<Workspace | null>(null)
-  const [query, setQuery] = useState<{ after?: string; engagementId?: string }>({})
+  const [query, setQuery] = useState<Query>({})
   const [busy, setBusy] = useState(false), [error, setError] = useState(false), [message, setMessage] = useState("")
   const [command, setCommand] = useState<Command | null>(null), [fresh, setFresh] = useState(false)
   const [uncertain, setUncertain] = useState(false)
@@ -25,7 +26,7 @@ export function FirmEngagementWorkspace({ locale = "en" }: { locale?: "en" | "fr
   const cancel = useRef<HTMLButtonElement>(null)
   const mutating = useRef(false), commandOpen = useRef(false)
   const label = (key: string) => (t.statuses as Record<string, string>)[key] ?? key
-  async function load(next = query) {
+  const load = useCallback(async (next: Query) => {
     const revision = ++sequence.current
     setData(null); setWork(null); setWorkDenied(false); setError(false); setBusy(true)
     try {
@@ -35,20 +36,21 @@ export function FirmEngagementWorkspace({ locale = "en" }: { locale?: "en" | "fr
       else setError(true)
     } catch { if (revision === sequence.current) setError(true) }
     finally { if (revision === sequence.current) { setBusy(false); if (!commandOpen.current) heading.current?.focus() } }
-  }
+  }, [])
   useEffect(() => {
-    void load(query)
+    const invalidate = () => { ++sequence.current }
+    const refresh = () => void load(query)
+    refresh()
     const changed = () => {
-      ++sequence.current; setData(null); setWork(null)
-      if (!document.hidden && !mutating.current) void load(query)
+      invalidate(); setData(null); setWork(null)
+      if (!document.hidden && !mutating.current) refresh()
     }
-    const timer = window.setInterval(() => { if (!document.hidden && !mutating.current && !commandOpen.current) void load(query) }, 60000)
+    const timer = window.setInterval(() => { if (!document.hidden && !mutating.current && !commandOpen.current) refresh() }, 60000)
     document.addEventListener("visibilitychange", changed)
     window.addEventListener("pageshow", changed)
-    return () => { ++sequence.current; clearInterval(timer); document.removeEventListener("visibilitychange", changed); window.removeEventListener("pageshow", changed) }
+    return () => { invalidate(); clearInterval(timer); document.removeEventListener("visibilitychange", changed); window.removeEventListener("pageshow", changed) }
     // Query changes deliberately discard private workspace state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query.after, query.engagementId])
+  }, [load, query])
   function clearCommand() { commandOpen.current = false; setCommand(null) }
   function prepare(payload: Record<string, unknown> & { command: string }) {
     origin.current = document.activeElement as HTMLElement
@@ -66,7 +68,7 @@ export function FirmEngagementWorkspace({ locale = "en" }: { locale?: "en" | "fr
         setQuery(next); if (!document.hidden) await load(next)
       } else if (result.code === "FRESH_AUTH_REQUIRED") { setFresh(true); setMessage(t.fresh) }
       else if (result.retryable || result.code === "INTERNAL_ERROR") { setUncertain(true); setMessage(t.uncertain) }
-      else { setMessage(t.rejected); clearCommand(); await load() }
+      else { setMessage(t.rejected); clearCommand(); await load(query) }
     } catch { setUncertain(true); setMessage(t.uncertain) }
     finally { mutating.current = false; setBusy(false) }
   }
@@ -86,10 +88,10 @@ export function FirmEngagementWorkspace({ locale = "en" }: { locale?: "en" | "fr
       <h2 id="firm-engagement-heading" ref={heading} tabIndex={-1} className="text-xl font-semibold">{t.title}</h2>
       <p>{t.intro}</p><p className="text-sm text-[var(--dash-text-soft)]">{t.boundary}</p>
       {data && <p className="text-sm">{locale === "fr" ? "Vérifié" : "Checked"}: <time dateTime={data.asOf}>{new Date(data.asOf).toLocaleString(locale)}</time></p>}
-      <button className={button} onClick={() => void load()} disabled={busy || !!command}>{t.refresh}</button>
+      <button className={button} onClick={() => void load(query)} disabled={busy || !!command}>{t.refresh}</button>
       {busy && <p role="status">{t.loading}</p>}
       {message && !command && <p role="status">{message}</p>}
-      {error && <div role="alert"><p>{t.unavailable}</p><button className={button} onClick={() => void load()}>{t.retry}</button></div>}
+      {error && <div role="alert"><p>{t.unavailable}</p><button className={button} onClick={() => void load(query)}>{t.retry}</button></div>}
     </div>
     {data && <>
       {data.partial && <p role="status">{t.partial}</p>}

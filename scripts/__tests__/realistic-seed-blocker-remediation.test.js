@@ -16,6 +16,13 @@ describe("realistic seed blocker remediation contract", () => {
     expect(realisticSeed).toContain("LOCAL_HOSTS")
   })
 
+  test("requests the Commercial Agents and Purchasing modules for seeded organizations", () => {
+    const requestedModules = comprehensiveSeed.match(/const REGISTER_WORKFLOW_MODULES = \[([\s\S]*?)\]/)?.[1]
+    expect(requestedModules).toContain('"Commercial Agents"')
+    expect(requestedModules).toContain('"Purchasing"')
+    expect(comprehensiveSeed).toContain("requestedModules: REGISTER_WORKFLOW_MODULES")
+  })
+
   test("seeds at least twenty curated products and enforces twenty per location", () => {
     const productCatalog = comprehensiveSeed
       .split("const PRODUCT_DEFINITIONS = [")[1]

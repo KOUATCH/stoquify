@@ -1,4 +1,6 @@
 import CashDrawerManagementDashboard from "@/components/pos/CashDrawerManagementDashboard"
+import { CashDrawerClosePostingReview } from "@/components/pos/CashDrawerClosePostingReview"
+import { hasRbacPermission } from "@/lib/security/rbac-permissions"
 
 import { routeByKey, withFinanceSurfaceAccess } from "../finance-route-access"
 
@@ -12,6 +14,13 @@ export default async function FinanceCashDrawerPage({ params }: { params: Promis
   return withFinanceSurfaceAccess({
     params,
     surface,
-    onAllowed: () => <CashDrawerManagementDashboard />,
+    onAllowed: (context, locale) => (
+      <>
+        {hasRbacPermission(context.permissions, "accounting.journal.post") && (
+          <CashDrawerClosePostingReview locale={locale} />
+        )}
+        <CashDrawerManagementDashboard />
+      </>
+    ),
   })
 }

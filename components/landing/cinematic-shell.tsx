@@ -69,7 +69,6 @@ function CinematicShell({
   const [menu, setMenu] = useState<"products" | "mobile" | null>(null)
   const [light, setLight] = useState(false)
   const [query, setQuery] = useState("")
-  const [scrolled, setScrolled] = useState(false)
   const headerRef = useRef<HTMLElement>(null)
   const productsRef = useRef<HTMLButtonElement>(null)
   const mobileRef = useRef<HTMLButtonElement>(null)
@@ -90,11 +89,14 @@ function CinematicShell({
   }, [])
 
   useEffect(() => {
+    const header = headerRef.current
+    if (!header) return
     let frame = 0
     const update = () => {
-      cancelAnimationFrame(frame)
+      if (frame) return
       frame = requestAnimationFrame(() => {
-        setScrolled(window.scrollY > 24)
+        frame = 0
+        header.toggleAttribute("data-scrolled", window.scrollY > 24)
       })
     }
     const resize = () => {
@@ -149,7 +151,7 @@ function CinematicShell({
           id="header"
           ref={headerRef}
           data-landing-header
-          className={`${scrolled ? "scrolled" : ""} ${light ? "light" : ""} ${menu ? "menu-open" : ""}`}
+          className={`${light ? "light" : ""}${menu ? " menu-open" : ""}`}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget))
               setMenu(null)

@@ -1,7 +1,11 @@
 "use client"
 
+import { CollectionsFollowupQueue, InvoiceFollowupDisclosure } from "./CollectionsFollowupQueue"
+import { hasAnyRbacPermission } from "@/lib/security/rbac-permissions"
 import { OpenItemsReturnLink } from "@/components/finance/OpenItemsReturnLink"
-import { CustomerSettlementControls } from "@/components/finance/CustomerSettlementControls"
+import type { ReceivableChoice } from "./CustomerReceiptAllocations"
+import { CustomerReceiptCreditWorkspace } from "./CustomerReceiptCreditWorkspace"
+import { CustomerReceiptCreditQueue } from "./CustomerReceiptCreditQueue"
 import { useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { CalendarClock, Database, HandCoins, UserRound } from "lucide-react"
@@ -23,6 +27,10 @@ import { useAROpenItemsHistoryWorkbench } from "@/hooks/useAROpenItemsHistoryWor
 import type { AROpenItem, AROpenItemResult } from "@/services/accounting/ar-open-item.service"
 
 type ARHistoryT = ReturnType<typeof useTranslations<"arHistory">>
+
+function canWorkCollections(scope: ReturnType<typeof useAROpenItemsHistoryWorkbench>["settlementScope"]) {
+  return scope && hasAnyRbacPermission(scope.permissions, ["finance.receivables.update", "finance.receivables.collect"])
+}
 
 export function AROpenItemsHistoryWorkbench() {
   const t = useTranslations("arHistory")
@@ -49,7 +57,7 @@ export function AROpenItemsHistoryWorkbench() {
   const [pageIndex, setPageIndex] = useState(0)
   const loadedRows = result?.items ?? rows
   const filteredRows = loadedRows.filter((row) => [
-    row.documentNumber, row.customerName, formatDate(row.dueDate, locale), row.status, t(`status.${row.status}`), row.currency,
+    row.documentNumber, row.orderNumber, row.customerName, formatDate(row.dueDate, locale), row.status, t(`status.${row.status}`), row.currency,
     row.agingBucket, t(`aging.${row.agingBucket}`),
     formatMoney(row.openingAmount, locale, row.currency), formatMoney(row.openAmount, locale, row.currency), row.evidenceGrade, evidenceLabel(row, t),
   ].join(" ").toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
@@ -84,6 +92,11 @@ export function AROpenItemsHistoryWorkbench() {
       state={canonicalState}
     >
       <OpenItemsReturnLink locale={locale === "fr" ? "fr" : "en"} />
+      {!filters.dateTo && settlementScope && hasAnyRbacPermission(settlementScope.permissions, ["accounting.journal.post"]) &&
+        <CustomerReceiptCreditQueue key={JSON.stringify([settlementScope.organizationId, settlementScope.userId, settlementScope.permissions])}
+          organizationId={settlementScope.organizationId} userId={settlementScope.userId} locale={locale}/>}
+      {!filters.dateTo && settlementScope && canWorkCollections(settlementScope) && <CollectionsFollowupQueue
+        key={JSON.stringify([settlementScope.organizationId, settlementScope.userId, settlementScope.permissions])} scope={settlementScope} locale={locale}/>}
       {filters.customerId && <p className="px-4 pb-3 text-sm">{locale === "fr" ? "Filtre client appliqué. Les exports couvrent ses factures dans la période de l’historique, y compris les factures réglées. Réinitialisez les filtres pour toute l’organisation." : "Customer filter applied. Exports cover this customer’s invoices in the history scope, including settled records. Reset filters for the whole organization."}</p>}
       {filters.customerId && <Button className="mx-4 mb-3" variant="outline" disabled={isLoading} onClick={resetFilters}>{locale === "fr" ? "Effacer le filtre client" : "Clear customer filter"}</Button>}
       <TransactionHistoryWorkbenchShell
@@ -137,19 +150,21 @@ export function AROpenItemsHistoryWorkbench() {
       rows={visibleRows}
       rowIdentity={{
         id: (row) => row.referenceId,
-        title: (row) => row.orderNumber ?? row.referenceId,
-        subtitle: (row) => `${row.customerName} / ${t(`aging.${row.agingBucket}`)}`,
+        title: (row) => row.documentNumber,
+        subtitle: (row) => [row.customerName, row.orderNumber, t(`aging.${row.agingBucket}`)].filter(Boolean).join(" / "),
         status: (row) => <StateBadge state={row.status} t={t} />,
         value: (row) => <div className="space-y-2"><div>{formatMoney(row.openAmount, locale, row.currency)}</div><p className="break-words text-sm font-normal text-[var(--dash-text-soft)]">{t("drawer.evidenceGrade")}: {evidenceLabel(row, t)}</p></div>,
       }}
-      drawerTitle={(row) => row.orderNumber ?? row.referenceId}
-      drawerDescription={(row) => `${row.customerName} / ${t("drawer.documentType")}`}
+      drawerTitle={(row) => row.documentNumber}
+      drawerDescription={(row) => [row.customerName, row.orderNumber, t("drawer.documentType")].filter(Boolean).join(" / ")}
       drawerMetadata={(row) => [
         { label: t("drawer.customer"), value: row.customerName, icon: UserRound },
         { label: t("drawer.dueDate"), value: formatDate(row.dueDate, locale), icon: CalendarClock },
         { label: t("drawer.recordedThrough"), value: formatDate(result?.recordedThrough, locale), icon: Database },
       ]}
-      renderDrawer={(row) => <ARDrawer row={row} locale={locale} t={t} current={!filters.dateTo} onChanged={refetch} settlementScope={settlementScope} />}
+      renderDrawer={(row) => <ARDrawer row={row} otherInvoices={loadedRows.filter(invoice =>
+        invoice.customerId === row.customerId && invoice.currency === row.currency && invoice.referenceId !== row.referenceId).map(({ referenceId, documentNumber, openAmount }) => ({ referenceId, documentNumber, openAmount }))}
+        locale={locale} t={t} current={!filters.dateTo} onChanged={refetch} settlementScope={settlementScope} />}
       selectedRow={selectedRow}
       selectedRowId={selectedRowId}
       onFilterChange={(patch) => {
@@ -183,7 +198,7 @@ export function AROpenItemsHistoryWorkbench() {
   )
 }
 
-function ARDrawer({ row, locale, t, current, onChanged, settlementScope }: { row: AROpenItem; locale: string; t: ARHistoryT; current: boolean; onChanged: () => unknown; settlementScope: ReturnType<typeof useAROpenItemsHistoryWorkbench>["settlementScope"] }) {
+function ARDrawer({ row, otherInvoices, locale, t, current, onChanged, settlementScope }: { row: AROpenItem; otherInvoices: ReceivableChoice[]; locale: string; t: ARHistoryT; current: boolean; onChanged: () => unknown; settlementScope: ReturnType<typeof useAROpenItemsHistoryWorkbench>["settlementScope"] }) {
   return (
     <>
       <DetailSection title={t("drawer.openItem")}>
@@ -193,6 +208,9 @@ function ARDrawer({ row, locale, t, current, onChanged, settlementScope }: { row
           <DetailLine label={t("drawer.currency")} value={row.currency} />
           <DetailLine label={t("drawer.opened")} value={formatMoney(row.openingAmount, locale, row.currency)} />
           <DetailLine label={t("drawer.allocated")} value={formatMoney(row.allocatedAmount, locale, row.currency)} />
+          {(row.creditedAmount || row.appliedCustomerCreditAmount) && <DetailLine label={locale === "fr" ? "Montant encaissé" : "Cash collected"} value={formatMoney(row.paidAmount, locale, row.currency)} />}
+          {row.creditedAmount && <DetailLine label={locale === "fr" ? "Avoirs client" : "Customer credits"} value={formatMoney(row.creditedAmount, locale, row.currency)} />}
+          {row.appliedCustomerCreditAmount && <DetailLine label={locale === "fr" ? "Crédit client imputé" : "Applied customer credit"} value={formatMoney(row.appliedCustomerCreditAmount, locale, row.currency)} />}
           <DetailLine label={t("drawer.open")} value={formatMoney(row.openAmount, locale, row.currency)} />
           <DetailLine label={t("drawer.status")} value={t(`status.${row.status}`)} />
         </dl>
@@ -209,11 +227,16 @@ function ARDrawer({ row, locale, t, current, onChanged, settlementScope }: { row
       <DetailSection title={t("drawer.allocations")}>
         <dl>
           {row.allocations.length === 0 ? <DetailLine label={t("drawer.allocations")} value={t("drawer.noAllocations")} /> : row.allocations.map((allocation) => (
-            <DetailLine key={allocation.ledgerEntryId} label={t(`allocationTypes.${allocation.type}`)} value={`${formatMoney(allocation.amount, locale, row.currency)} / ${formatDate(allocation.entryDate, locale)}`} />
+            <DetailLine key={allocation.ledgerEntryId} label={allocation.receiptCreditOperation === "APPLY" ? (locale === "fr" ? "Crédit client imputé" : "Applied customer credit")
+              : allocation.receiptCreditOperation === "UNDO" ? (locale === "fr" ? "Affectation de crédit annulée" : "Credit application undone")
+                : t(`allocationTypes.${allocation.type}`)} value={`${formatMoney(allocation.amount, locale, row.currency)} / ${formatDate(allocation.entryDate, locale)}`} />
           ))}
         </dl>
       </DetailSection>
-      {current && <CustomerSettlementControls customerId={row.customerId} referenceId={row.referenceId} locale={locale} onChanged={onChanged} scope={settlementScope} />}
+      {current && settlementScope && canWorkCollections(settlementScope) && <InvoiceFollowupDisclosure
+        key={JSON.stringify([settlementScope.organizationId, settlementScope.userId, settlementScope.permissions, row.referenceId])}
+        scope={settlementScope} locale={locale} customerId={row.customerId} documentId={row.referenceId}/>}
+      {current && <CustomerReceiptCreditWorkspace customerId={row.customerId} referenceId={row.referenceId} otherInvoices={otherInvoices} locale={locale} onChanged={onChanged} scope={settlementScope} />}
     </>
   )
 }
@@ -272,7 +295,9 @@ function StateBadge({ state, t }: { state: AROpenItem["status"]; t: ARHistoryT }
 
 function formatMoney(value: string | number, locale: string, currency: string) {
   const amount = typeof value === "number" ? value : Number(value)
-  return new Intl.NumberFormat(locale, { style: "currency", currency }).format(Number.isFinite(amount) ? amount : 0)
+  return new Intl.NumberFormat(locale, { style: "currency", currency,
+    ...(Number.isFinite(amount) && !Number.isInteger(amount) ? { minimumFractionDigits: 2 } : {}),
+  }).format(Number.isFinite(amount) ? amount : 0)
 }
 
 function formatDate(value: string | null | undefined, locale: string) {

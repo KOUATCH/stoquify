@@ -13,6 +13,13 @@ describe("reviewed supplier invoice contract", () => {
     expect(invoicePreparationDraftSchema.safeParse({ ...draft(), documentReference: "javascript:alert(1)" }).success).toBe(false)
     expect(invoicePreparationDraftSchema.safeParse({ ...draft(), lines: Array(101).fill(draft().lines[0]) }).success).toBe(false)
   })
+  it("adds a scoped capture pointer without changing legacy manual drafts", () => {
+    expect(invoicePreparationDraftSchema.parse(draft())).toEqual(draft())
+    const capture = { id: "capture-1", revision: 2 }
+    expect(invoicePreparationDraftSchema.parse({ ...draft(), capture }).capture).toEqual(capture)
+    expect(invoicePreparationDraftSchema.safeParse({ ...draft(), capture: { ...capture, actorId: "other" } }).success).toBe(false)
+    expect(invoicePreparationDraftSchema.safeParse({ ...draft(), capture: { ...capture, revision: 0 } }).success).toBe(false)
+  })
   it("requires a reviewed revision and bounded stable request", () => {
     expect(invoicePreparationCommandSchema.safeParse({ draft: draft(), expectedRevision: "a".repeat(64), idempotencyKey: "request-1" }).success).toBe(true)
     expect(invoicePreparationCommandSchema.safeParse({ draft: draft(), expectedRevision: "old", idempotencyKey: "request-1" }).success).toBe(false)

@@ -1,10 +1,241 @@
 {
   "version": 1,
+  "additionalReview": {
+    "date": "2026-12-17",
+    "evidence": "what-next/commercial-agent-phase5.md",
+    "scope": "Manual UAT, command center, retention, authenticated sales and two workflow inventory verification fixtures."
+  },
   "reviewedAt": "2026-09-24T08:59:58.312Z",
   "reviewEvidence": "what-next/pos-release-gate-closure/2026-09-24-run-01/inventory-review.md",
   "verification": "what-next/pos-release-gate-closure/2026-09-24-run-01/evidence/inventory-green-tests.json",
   "note": "Engineering classification of individually reviewed synthetic fixtures only. No production approval or execution authorization. No automatic hash refresh.",
   "fixtures": [
+    {
+      "file": ".seed-artifacts/manual-uat-20261206/provision.ts",
+      "sha256": "3cc7f1a89d45497b48121ea23d51d6284591b9166cde8ca1abe80a6858fc31b2",
+      "reason": "Local synthetic manual UAT. Exact loopback database, connected identity and tenant check before provisioning.",
+      "guards": [
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "prisma/db.ts",
+          "sha256": "ee22c8c05bdf18faf404cfdcbaedc298a7a7d2d73824e983f9ce59c599c70d1e"
+        }
+      ]
+    },
+    {
+      "file": "docs/command-center/phase-10-combined-release-2026-10-25/seed-recurrence.cjs",
+      "sha256": "240639d410ff66c0c89f513d05b3fff9ee5be410e9955cf7234725182ef9fe82",
+      "reason": "Synthetic command center replay. Isolated zero projection on the verified database and owned cluster.",
+      "guards": [
+        {
+          "file": "scripts/reviewed-stock-fixture-guards.cjs",
+          "sha256": "45e6961bb907957983d22cf2a7678614fea5230422ca58b457d027bc793cc77e"
+        },
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "docs/command-center/phase-10-combined-release-2026-10-25/environment.cjs",
+          "sha256": "696e43fe46fe344fb47359e3c7aa361691410e016eac589b4afc351a9dafc587"
+        },
+        {
+          "file": "docs/command-center/phase-8-blocker-fixes-2026-10-25/environment.cjs",
+          "sha256": "c64566123a91bb9afab0014ac0866b03edb7314012885b5c70e3ccb42037cf65"
+        }
+      ]
+    },
+    {
+      "file": "docs/command-center/phase-10-combined-release-2026-10-25/seed.cjs",
+      "sha256": "6dc8ed89e67fc80d11d4fb796a9611eb7a79bd0357622e1327a172cda3a1689a",
+      "reason": "Synthetic command center replay. Isolated zero projection on the verified database and owned cluster.",
+      "guards": [
+        {
+          "file": "scripts/reviewed-stock-fixture-guards.cjs",
+          "sha256": "45e6961bb907957983d22cf2a7678614fea5230422ca58b457d027bc793cc77e"
+        },
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "docs/command-center/phase-10-combined-release-2026-10-25/environment.cjs",
+          "sha256": "696e43fe46fe344fb47359e3c7aa361691410e016eac589b4afc351a9dafc587"
+        },
+        {
+          "file": "docs/command-center/phase-8-blocker-fixes-2026-10-25/environment.cjs",
+          "sha256": "c64566123a91bb9afab0014ac0866b03edb7314012885b5c70e3ccb42037cf65"
+        }
+      ]
+    },
+    {
+      "file": "docs/command-center/phase-7-release-2026-10-24/seed.cjs",
+      "sha256": "bf17e4f38c3cb007dc65725a402d1934bbf31ac1ee8ab30a445f31e47c9aa28c",
+      "reason": "Synthetic command center replay. Isolated zero projection on the verified database and owned cluster.",
+      "guards": [
+        {
+          "file": "scripts/reviewed-stock-fixture-guards.cjs",
+          "sha256": "45e6961bb907957983d22cf2a7678614fea5230422ca58b457d027bc793cc77e"
+        },
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "docs/command-center/phase-7-release-2026-10-24/environment.cjs",
+          "sha256": "968dad30feb52defbaba0a17940cdd266e4b9cbaa6ad98e65d4d8f981c377658"
+        }
+      ]
+    },
+    {
+      "file": "docs/command-center/phase-9-parity-acceptance-2026-10-25/seed.cjs",
+      "sha256": "bead0443cfb9c362cb666dacc4a4033f93f80338f489a74c4ec83f0a92d739c6",
+      "reason": "Synthetic command center replay. Isolated zero projection on the verified database and owned cluster.",
+      "guards": [
+        {
+          "file": "scripts/reviewed-stock-fixture-guards.cjs",
+          "sha256": "45e6961bb907957983d22cf2a7678614fea5230422ca58b457d027bc793cc77e"
+        },
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "docs/command-center/phase-9-parity-acceptance-2026-10-25/environment.cjs",
+          "sha256": "760b6aaa15c99517e206c5218b60d901b13b016f5073a6bc709501996603d417"
+        },
+        {
+          "file": "docs/command-center/phase-8-blocker-fixes-2026-10-25/environment.cjs",
+          "sha256": "c64566123a91bb9afab0014ac0866b03edb7314012885b5c70e3ccb42037cf65"
+        }
+      ]
+    },
+    {
+      "file": "docs/retention/execution/P08/evidence/browser-manager.cjs",
+      "sha256": "4628cd389bfcdda9add1621232056f6f20f0bb5020a3f6de59c733d156c11c76",
+      "reason": "Retention stockout fault injection. Pinned loopback target, database identity and synthetic item ownership.",
+      "guards": [
+        {
+          "file": "scripts/reviewed-stock-fixture-guards.cjs",
+          "sha256": "45e6961bb907957983d22cf2a7678614fea5230422ca58b457d027bc793cc77e"
+        },
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "docs/retention/execution/P08/evidence/DATABASE_TARGET.json",
+          "sha256": "1f0bfc758d8f68367543699f2eb69b3c1ad02e5570e2bd764a2569008fcdb64b"
+        },
+        {
+          "file": "docs/retention/execution/P08/evidence/APPLICATION_TARGET.json",
+          "sha256": "22189da9d93eab1189eb4ffe97d56f91b47ec0f0d94b3d9f13b50dda1e345114"
+        }
+      ]
+    },
+    {
+      "file": "docs/retention/execution/P08/evidence/manager-fixture.cjs",
+      "sha256": "08135593dbe06fc19e6d1b63be12ad4eb0bf6c6c83265be7274b8739674602fe",
+      "reason": "Retention stockout fault injection. Pinned loopback target, database identity and synthetic item ownership.",
+      "guards": [
+        {
+          "file": "scripts/reviewed-stock-fixture-guards.cjs",
+          "sha256": "45e6961bb907957983d22cf2a7678614fea5230422ca58b457d027bc793cc77e"
+        },
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "docs/retention/execution/P08/evidence/DATABASE_TARGET.json",
+          "sha256": "1f0bfc758d8f68367543699f2eb69b3c1ad02e5570e2bd764a2569008fcdb64b"
+        }
+      ]
+    },
+    {
+      "file": "docs/stoquify-potential/development/authenticated-sales-accounting-2026-11-08/fixture.cjs",
+      "sha256": "c3b754f1de40ca91fe94729d3075379c6adf0771a24915bd7ab07bef9cef280d",
+      "reason": "Isolated historical sales acceptance database with matching run ID, dedicated account and connected database check.",
+      "guards": [
+        {
+          "file": "scripts/reviewed-stock-fixture-guards.cjs",
+          "sha256": "45e6961bb907957983d22cf2a7678614fea5230422ca58b457d027bc793cc77e"
+        },
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "docs/stoquify-potential/development/authenticated-sales-accounting-2026-11-08/runtime.cjs",
+          "sha256": "7065991d6e858da152010c3326282ee6be810a04f27d9f87e3e61f76ae1960cb"
+        }
+      ]
+    },
+    {
+      "file": "what-next/workflow-modernization/2026-09-05-run-01/lanes/environment/verify-inventory-close-freshness.cjs",
+      "sha256": "e9e56f7883a52d8f7f7119c736c1df7f40d325eff9cc93190d3504963882a333",
+      "reason": "Synthetic directional and close-freshness tests deliberately insert source data in the owned registration fixture. Client extension checks the disposable target, identity and ownership before each model's first operation.",
+      "guards": [
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "what-next/workflow-modernization/2026-09-05-run-01/lanes/environment/statement-recipient-fixtures.cjs",
+          "sha256": "a0f105ba977dbf723569297ae0e284ac3dd914c25f08cc14658a76eed2cbc461"
+        },
+        {
+          "file": "what-next/workflow-modernization/2026-09-05-run-01/lanes/environment/registration-local.cjs",
+          "sha256": "ed88a814134a91196b02f146941c55ca24bf4617c4f9cdacfd06b99ac4b6d467"
+        },
+        {
+          "file": "scripts/run-modern-modules-postgres-smoke.js",
+          "sha256": "c3bfcb88b36b85034c248a6818ae64df527a11644f8821f02f00a08edff06fb6"
+        },
+        {
+          "file": "scripts/modern-modules-local-verification.js",
+          "sha256": "fc2da4e39950d965c1041c40d08a3ad4bc74a66a45b30141c24ac7952a3bbc75"
+        },
+        {
+          "file": "scripts/prisma-local-fresh-bootstrap.js",
+          "sha256": "9a5a9f54e270b559334263bc398f9659e0ed408da409080b5983e1d90ed9d797"
+        }
+      ]
+    },
+    {
+      "file": "what-next/workflow-modernization/2026-09-05-run-01/lanes/environment/verify-inventory-direction.cjs",
+      "sha256": "c2b9c54d85cb6a703b324af98674f803f12adec5aa1b76a58b04167df7646ae4",
+      "reason": "Synthetic directional and close-freshness tests deliberately insert source data in the owned registration fixture. Client extension checks the disposable target, identity and ownership before each model's first operation.",
+      "guards": [
+        {
+          "file": "scripts/disposable-fixture-guard.js",
+          "sha256": "301254a3cd7950a7e395d26e998e473d1293ee0bb5781592c520a9ac6c495377"
+        },
+        {
+          "file": "what-next/workflow-modernization/2026-09-05-run-01/lanes/environment/statement-recipient-fixtures.cjs",
+          "sha256": "a0f105ba977dbf723569297ae0e284ac3dd914c25f08cc14658a76eed2cbc461"
+        },
+        {
+          "file": "what-next/workflow-modernization/2026-09-05-run-01/lanes/environment/registration-local.cjs",
+          "sha256": "ed88a814134a91196b02f146941c55ca24bf4617c4f9cdacfd06b99ac4b6d467"
+        },
+        {
+          "file": "scripts/run-modern-modules-postgres-smoke.js",
+          "sha256": "c3bfcb88b36b85034c248a6818ae64df527a11644f8821f02f00a08edff06fb6"
+        },
+        {
+          "file": "scripts/modern-modules-local-verification.js",
+          "sha256": "fc2da4e39950d965c1041c40d08a3ad4bc74a66a45b30141c24ac7952a3bbc75"
+        },
+        {
+          "file": "scripts/prisma-local-fresh-bootstrap.js",
+          "sha256": "9a5a9f54e270b559334263bc398f9659e0ed408da409080b5983e1d90ed9d797"
+        }
+      ]
+    },
     {
       "file": "scripts/boost-pos-demo-stock.ts",
       "sha256": "2e118e217a32d9d300c434582fc00e6cbfd5660f215d9969e5cbb2a53c32d83b",

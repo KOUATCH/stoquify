@@ -10,10 +10,9 @@ import { hasAnyRbacPermission } from "@/lib/security/rbac-permissions";
 import { prepareAROpenItemsExport } from "@/services/accounting/ar-open-item-export.service";
 import {
   getCustomerAROpenItems,
-  type AROpenItemResult,
 } from "@/services/accounting/ar-open-item.service";
 
-export type { AROpenItemResult };
+export type AROpenItemResult = import("@/services/accounting/ar-open-item.service").AROpenItemResult;
 
 const arHistoryFiltersSchema = z
   .object({

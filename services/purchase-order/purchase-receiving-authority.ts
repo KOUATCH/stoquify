@@ -14,6 +14,7 @@ const receivingSurface = {
   receive: "actions/purchaseOrderWorkflow/purchaseOrderSystemAction.ts:receiveItems",
   resolve: "actions/purchaseOrderWorkflow/purchaseOrderSystemAction.ts:resolveGoodsReceiptInspection",
   return: "actions/purchasing/purchase-return-credit.actions.ts:postPurchaseReturnAction",
+  correct: "actions/purchaseOrderWorkflow/posted-receipt-correction.actions.ts:approvePostedReceiptCorrectionAction",
 } as const
 
 export async function purchaseReceivingAuthority(tx: Prisma.TransactionClient, scope: PurchaseReceivingScope, operation: keyof typeof receivingSurface) {
@@ -26,7 +27,7 @@ export async function purchaseReceivingAuthority(tx: Prisma.TransactionClient, s
   const canReceive = hasRbacPermission(permissions, "purchases.orders.receive")
   const canReturn = hasRbacPermission(permissions, "purchasing.returns.post")
   if (!actor || !isUsableAccount(actor, now) || !hasRbacPermission(permissions, "purchases.orders.read")
-    || (operation === "receive" || operation === "resolve") && !canReceive || operation === "return" && !canReturn) throw new ForbiddenError("Current purchasing authority is required.")
+    || (operation === "receive" || operation === "resolve") && !canReceive || (operation === "return" || operation === "correct") && !canReturn) throw new ForbiddenError("Current purchasing authority is required.")
   await tx.$queryRaw`SELECT id FROM sessions WHERE id = ${scope.sessionId} AND "userId" = ${scope.actorId} FOR SHARE`
   const session = await tx.session.findFirst({ where: { id: scope.sessionId, token: scope.sessionToken, userId: scope.actorId, expiresAt: { gt: now } }, select: { assuranceOrganizationId: true, assuranceVerifiedAt: true, assuranceLevel: true, assuranceMethod: true, assuranceLockedUntil: true } })
   if (!session) throw new ForbiddenError("Your session expired or was revoked. Sign in again.")

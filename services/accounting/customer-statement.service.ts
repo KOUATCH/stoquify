@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client"
 
 import { db } from "@/prisma/db"
+import { retainedStatementCreditSummary, statementReceiptCreditInTx } from "./customer-receipt-credit-statement"
 import {
   ApplicationError,
   BusinessRuleError,
@@ -58,6 +59,7 @@ export type CustomerStatementSnapshotResult = {
   periodDebits: string
   periodCredits: string
   closingBalance: string
+  customerCredit?: { closing: string; netCustomerBalance: string }
   overdueBalance: string
   itemCount: number
   movementCount: number
@@ -270,6 +272,7 @@ function snapshotResult(
     periodDebits: snapshot.periodDebits.toFixed(2),
     periodCredits: snapshot.periodCredits.toFixed(2),
     closingBalance: snapshot.closingBalance.toFixed(2),
+    ...retainedStatementCreditSummary(snapshot.statementPayload),
     overdueBalance: snapshot.overdueBalance.toFixed(2),
     itemCount: snapshot.itemCount,
     movementCount: snapshot.movementCount,
@@ -503,6 +506,11 @@ export async function createCustomerStatementSnapshotInTx(
     .filter((item) => item.daysPastDue > 0)
     .reduce((total, item) => total.plus(item.openAmount), money(0))
 
+  const customerCredit = await statementReceiptCreditInTx(tx, command, closingBalance, CUSTOMER_STATEMENT_ITEM_LIMIT)
+  const sourceTables = customerCredit
+    ? [...CUSTOMER_STATEMENT_SOURCE_TABLES, "customer_receipt_credits", "customer_receipt_credit_events"]
+    : [...CUSTOMER_STATEMENT_SOURCE_TABLES]
+
   if (
     !openingBalance
       .plus(periodDebits)
@@ -569,6 +577,7 @@ export async function createCustomerStatementSnapshotInTx(
   }
   const payload = {
     schemaVersion: "customer-statement.v1",
+    ...(customerCredit ? { customerCredit } : {}),
     statement: {
       statementNumber: number,
       version,
@@ -605,7 +614,7 @@ export async function createCustomerStatementSnapshotInTx(
       contactAndAuthenticationFieldsIncluded: false,
     },
     source: {
-      tables: [...CUSTOMER_STATEMENT_SOURCE_TABLES],
+      tables: sourceTables,
       documentHashes: sourceDocumentHashes,
       stateHashes: sourceStateHashes,
       ledgerEntryIds: sourceLedgerEntryIds,
@@ -644,7 +653,7 @@ export async function createCustomerStatementSnapshotInTx(
     metadata: {
       gate: "phase-5-customer-statement-snapshot",
       truncated: false,
-      sourceTables: [...CUSTOMER_STATEMENT_SOURCE_TABLES],
+      sourceTables,
     },
     outboxMessages: [],
   })
@@ -676,7 +685,7 @@ export async function createCustomerStatementSnapshotInTx(
       organizationSnapshot: statementJson(organizationSnapshot),
       customerSnapshot: statementJson(customerSnapshot),
       statementPayload: statementJson(payload),
-      sourceTables: statementJson([...CUSTOMER_STATEMENT_SOURCE_TABLES]),
+      sourceTables: statementJson(sourceTables),
       sourceDocumentHashes: statementJson(sourceDocumentHashes),
       sourceStateHashes: statementJson(sourceStateHashes),
       sourceLedgerEntryIds: statementJson(sourceLedgerEntryIds),

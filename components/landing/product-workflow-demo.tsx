@@ -714,14 +714,9 @@ export function ProductWorkflowDemo({ module, showAccountingContext = true, stab
   const [keyboardFocused, setKeyboardFocused] = useState(false);
   const [hintPointer, setHintPointer] = useState<"mouse" | "touch">("mouse");
   const [visible, setVisible] = useState(false);
-  const [presented, setPresented] = useState(false);
-  const [entranceHoldRequired, setEntranceHoldRequired] = useState(false);
-  const [entranceHoldComplete, setEntranceHoldComplete] = useState(false);
   const [pageVisible, setPageVisible] = useState(true);
   const steps = workflows[module];
-  const motionEnabled =
-    !motionOff && !paused && !hovered && visible && presented && pageVisible &&
-    (!entranceHoldRequired || entranceHoldComplete);
+  const motionEnabled = !motionOff && !paused && !hovered && visible && pageVisible;
   const complete = time >= WORKFLOW_DURATION;
   const step = Math.min(2, Math.floor(time / 6000));
   const playing = motionEnabled;
@@ -798,33 +793,13 @@ export function ProductWorkflowDemo({ module, showAccountingContext = true, stab
 
   useEffect(() => {
     setHintPointer(window.matchMedia("(any-pointer: coarse)").matches ? "touch" : "mouse");
-    const update = () => setPageVisible(document.visibilityState !== "hidden");
+    const update = () => {
+      const isPageVisible = document.visibilityState !== "hidden";
+      if (!isPageVisible) captureFrame();
+      setPageVisible(isPageVisible);
+    };
     update();
     document.addEventListener("visibilitychange", update);
-    const showcase = root.current?.closest<HTMLElement>(".workflow-showcase");
-    const updatePresentation = () => {
-      setEntranceHoldRequired(Boolean(
-        showcase?.hasAttribute("data-hero-handoff") ||
-        showcase?.hasAttribute("data-mobile-preview"),
-      ));
-      // The staggered preview finishes only when the shared entry reaches 1.
-      // Standalone demos and static layouts have no entrance to wait for.
-      const heroReady = !showcase?.hasAttribute("data-hero-handoff") ||
-        Number(showcase.style.getPropertyValue("--hero-entry-opacity") || "1") >= 1;
-      const mobileReady = !showcase?.hasAttribute("data-mobile-preview") ||
-        Number(showcase.style.getPropertyValue("--mobile-preview-opacity") || "0") >= 1;
-      const ready = heroReady && mobileReady;
-      if (!ready) captureFrame();
-      setPresented(ready);
-    };
-    const presentationObserver = showcase
-      ? new MutationObserver(updatePresentation)
-      : null;
-    if (showcase) presentationObserver?.observe(showcase, {
-      attributes: true,
-      attributeFilter: ["style", "data-hero-handoff", "data-mobile-preview"],
-    });
-    updatePresentation();
     const observer =
       typeof IntersectionObserver === "undefined"
         ? null
@@ -832,27 +807,18 @@ export function ProductWorkflowDemo({ module, showAccountingContext = true, stab
             (entries) => {
               // A fast scroll can queue multiple readings for this preview.
               const entry = entries[entries.length - 1];
-              setVisible(
-                entry.isIntersecting && entry.intersectionRatio >= 0.35,
-              );
+              const inView = entry.isIntersecting && entry.intersectionRatio >= 0.35;
+              if (!inView) captureFrame();
+              setVisible(inView);
             },
             { threshold: 0.35 },
           );
     if (root.current) observer?.observe(root.current);
     return () => {
-      presentationObserver?.disconnect();
       observer?.disconnect();
       document.removeEventListener("visibilitychange", update);
     };
   }, [captureFrame]);
-
-  useEffect(() => {
-    if (entranceHoldComplete || !entranceHoldRequired || !presented || !visible || !pageVisible || motionOff)
-      return;
-    // Give the settled interface a short reading hold before its first playback.
-    const timer = window.setTimeout(() => setEntranceHoldComplete(true), 400);
-    return () => window.clearTimeout(timer);
-  }, [entranceHoldComplete, entranceHoldRequired, presented, visible, pageVisible, motionOff]);
 
   useEffect(() => {
     if (!playing) return;
